@@ -395,7 +395,7 @@ struct WatchedMenuItem: View {
     }
 }
 
-/// Shows and movies in every library by name (Jellyfin's search).
+/// Shows and movies by name (Jellyfin's search), in the libraries not hidden in Miru.
 struct JellyfinSearchView: View {
     @Environment(PlayerEnvironment.self) private var environment
     @Binding var playback: PlaybackSession?
@@ -445,7 +445,12 @@ struct JellyfinSearchView: View {
             try? await Task.sleep(for: .milliseconds(300))
             guard !Task.isCancelled else { return }
             do {
-                results = try await client.search(text)
+                // Libraries hidden in Miru stay out (#356); Home has usually loaded the list.
+                if environment.libraries.isEmpty, !environment.hiddenLibraries.isEmpty {
+                    environment.libraries = try await client.views()
+                }
+                results = try await LibrarySearch.run(text, client: client, libraries: environment.libraries,
+                                                      hidden: environment.hiddenLibraries)
                 error = nil
             } catch {
                 guard !error.isCancellation else { return }

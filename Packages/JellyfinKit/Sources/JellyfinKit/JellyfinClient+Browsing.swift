@@ -122,9 +122,9 @@ extension JellyfinClient {
     }
 
     /// Series and movies whose names match `query`, in every library.
-    public func search(_ query: String, limit: Int = 30) async throws(ConnectionError) -> [JellyfinItem] {
+    public func search(_ query: String, libraryId: String? = nil, limit: Int = 30) async throws(ConnectionError) -> [JellyfinItem] {
         try await get(JellyfinItemsPage.self, "Items", [
-            "userId": try requireUserId(), "searchTerm": query, "recursive": "true", "limit": String(limit),
+            "userId": try requireUserId(), "searchTerm": query, "parentId": libraryId, "recursive": "true", "limit": String(limit),
             "includeItemTypes": "Series,Movie", "fields": "PrimaryImageAspectRatio,ProductionYear,ChildCount",
             "enableUserData": "true",
         ]).items

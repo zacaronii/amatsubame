@@ -100,9 +100,12 @@ import Testing
         #expect(shelf["parentId"] == "L" && shelf["limit"] == "12" && shelf["sortOrder"] == "Descending")
         #expect(shelf["sortBy"]?.hasPrefix("DateLastContentAdded") == true && shelf["includeItemTypes"] == "Series,Movie")
         _ = try await jellyfin.search("example")
-        #expect(query(transport.requests[1])["searchTerm"] == "example")
+        #expect(query(transport.requests[1])["searchTerm"] == "example" && query(transport.requests[1])["parentId"] == nil)
         _ = try await jellyfin.nextUp(seriesId: "S", limit: 1)
         #expect(query(transport.requests[2])["seriesId"] == "S" && query(transport.requests[2])["limit"] == "1")
+        // One library's search (#356).
+        _ = try await jellyfin.search("example", libraryId: "L")
+        #expect(query(transport.requests[3])["searchTerm"] == "example" && query(transport.requests[3])["parentId"] == "L")
     }
 
     @Test func asksForATranscodeAndBuildsItsAddress() async throws {
