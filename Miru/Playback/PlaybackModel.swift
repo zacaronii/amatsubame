@@ -115,6 +115,8 @@ final class PlaybackModel {
     var showsSubtitleSearch = false
     /// The Subtitles sheet: track, timing, Jimaku and saving to Jellyfin.
     var showsSubtitlesSheet = false
+    /// The options menu is open: the controls stay up meanwhile (`PlayerOptionsMenu`).
+    var optionsMenuOpen = false
     /// The Japanese lines come from a file found on Jimaku (not Jellyfin); the timing control shows.
     private(set) var usesLocalSubtitle = false
     /// The user's timing fix for that file, in seconds (positive = later).

@@ -28,7 +28,6 @@ struct PlaybackView: View {
     @State private var pausedForHover = false
     @State private var pictureHeight: CGFloat = 0
     /// The options menu is open: the controls (it hangs from one) don't hide under it.
-    @State private var optionsOpen = false
     /// The title-and-scrubber bar's height, so the subtitles and end card sit above it.
     @State private var bottomBarHeight: CGFloat = 106
     @State private var scrub: ScrubState?
@@ -176,6 +175,10 @@ struct PlaybackView: View {
             scheduleHide()
         }
         .onChange(of: model.engine.timePosition) { model.timeChanged() }
+        // The options menu keeps the controls up while it's open (PlayerOptionsMenu).
+        .onChange(of: model.optionsMenuOpen) { _, open in
+            if open { hideTask?.cancel() } else { scheduleHide() }
+        }
         .onChange(of: model.engine.reachedEnd) { model.updateUpNext() }
         .onChange(of: model.engine.isBuffering) { model.bufferingChanged() }
         // Keys go back to the video once the cheat sheet closes.
@@ -803,128 +806,13 @@ struct PlaybackView: View {
                 .accessibilityLabel("AirPlay")
                 .accessibilityIdentifier("player.airplay")
             #endif
-            optionsMenu
+            PlayerOptionsMenu(model: model)
             roundButton("captions.bubble", label: "Subtitles", id: "player.subtitles") {
                 model.showsSubtitlesSheet = true
             }
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)
-    }
-
-    /// The subtitles' size and height, hiding them until tapped, pausing under the pointer.
-    private var subtitleLookMenu: some View {
-        let size = Binding<Double>(get: { model.look.subtitleScale }, set: { value in model.setLook { $0.subtitleScale = value } })
-        let lift = Binding<Double>(get: { model.look.subtitleLift }, set: { value in model.setLook { $0.subtitleLift = value } })
-        let conceals = Binding<Bool>(get: { model.look.concealsSubtitles }, set: { value in model.setLook { $0.concealsSubtitles = value } })
-        let hover = Binding<Bool>(get: { model.look.pausesOnHover }, set: { value in model.setLook { $0.pausesOnHover = value } })
-        return Menu("Subtitles") {
-            Picker("Size", selection: size) {
-                ForEach(PlayerSettings.subtitleScales, id: \.scale) { Text($0.name).tag($0.scale) }
-            }
-            .pickerStyle(.menu)
-            Picker("Position", selection: lift) {
-                ForEach(PlayerSettings.subtitleLifts, id: \.lift) { Text($0.name).tag($0.lift) }
-            }
-            .pickerStyle(.menu)
-            Toggle("Hide Until Tapped", isOn: conceals)
-            #if os(macOS)
-            Toggle("Pause Under the Pointer", isOn: hover)
-            #else
-            let _ = hover
-            #endif
-        }
-    }
-
-    private var sleepMenu: some View {
-        Menu(sleepTitle) {
-            ForEach([15, 30, 45, 60], id: \.self) { minutes in
-                Button("\(minutes) Minutes") { model.setSleepTimer(minutes: minutes) }
-            }
-            Button(model.item?.isEpisode == true ? "End of Episode" : "End of Movie") { model.setSleepTimer(.endOfEpisode) }
-            if model.sleepTimer != nil {
-                Divider()
-                Button("Turn Off", role: .destructive) { model.setSleepTimer(nil) }
-            }
-        }
-    }
-
-    private var sleepTitle: String {
-        switch model.sleepTimer {
-        case .minutes(_, let ends)?: "Sleep Timer · \(ends.formatted(date: .omitted, time: .shortened))"
-        case .endOfEpisode?: "Sleep Timer · End of Episode"
-        case nil: "Sleep Timer"
-        }
-    }
-
-    /// Speed, the audio track, English subtitles and pausing after lines, for a finger: they
-    /// were keys only (`[` `]` `#` `E`), which an iPhone doesn't have.
-    private var optionsMenu: some View {
-        Menu {
-            Picker("Speed", selection: Binding(get: { PlaybackModel.speeds.min { abs($0 - model.engine.speed) < abs($1 - model.engine.speed) } ?? 1 },
-                                               set: { model.chooseSpeed($0) })) {
-                ForEach(PlaybackModel.speeds, id: \.self) { speed in
-                    Text(speed == 1 ? "Normal" : String(format: "%g×", speed)).tag(speed)
-                }
-            }
-            .pickerStyle(.menu)
-            let audio = model.audioTracks
-            if audio.count > 1 {
-                Picker("Audio", selection: Binding(get: { audio.first(where: \.isSelected)?.id ?? -1 },
-                                                   set: { id in audio.first { $0.id == id }.map(model.chooseAudio) })) {
-                    ForEach(audio, id: \.id) { track in
-                        Text(PlaybackModel.describe(language: track.language, title: track.title)).tag(track.id)
-                    }
-                }
-                .pickerStyle(.menu)
-            }
-            if model.hasEnglish || model.showsEnglish {
-                Toggle("English Subtitles", isOn: Binding(get: { model.showsEnglish }, set: { _ in model.perform(.english) }))
-            }
-            if model.canChooseQuality {
-                Picker("Quality", selection: Binding(get: { model.look.maxStreamBitrate }, set: { model.chooseQuality($0) })) {
-                    ForEach(PlayerSettings.streamQualities, id: \.bitrate) { quality in
-                        Text(quality.name).tag(quality.bitrate)
-                    }
-                }
-                .pickerStyle(.menu)
-            }
-            if !model.chapters.isEmpty {
-                Button("Previous Chapter", systemImage: "backward.end") { model.perform(.previousChapter) }
-                    .accessibilityIdentifier("player.previousChapter")
-                Button("Next Chapter", systemImage: "forward.end") { model.perform(.nextChapter) }
-                    .accessibilityIdentifier("player.nextChapter")
-            }
-            subtitleLookMenu
-            sleepMenu
-            #if os(iOS)
-            if model.canPictureInPicture {
-                Button("Picture in Picture", systemImage: "pip.enter") { model.startPictureInPicture() }
-            }
-            #endif
-            // Skips the stretches with no Japanese line (this show's setting).
-            Toggle("Condensed", isOn: Binding(get: { model.condensed }, set: { model.setCondensed($0) }))
-                .disabled(model.subtitles == nil)
-                .accessibilityIdentifier("player.condensed")
-            Toggle("Pause After Each Line", isOn: Binding(get: { model.pausesAfterLines }, set: { model.setPausesAfterLines($0) }))
-                .onAppear {
-                    optionsOpen = true
-                    hideTask?.cancel()
-                }
-                .onDisappear {
-                    optionsOpen = false
-                    scheduleHide()
-                }
-        } label: {
-            Image(systemName: "slider.horizontal.3")
-                .font(.title3.weight(.semibold))
-                .frame(width: 48, height: 48)
-                .contentShape(.circle)
-        }
-        .menuIndicator(.hidden)
-        .glassEffect(in: .circle)
-        .accessibilityLabel("Playback Options")
-        .accessibilityIdentifier("player.options")
     }
 
     private func controls(size: CGSize) -> some View {
@@ -1292,7 +1180,7 @@ struct PlaybackView: View {
         guard !model.engine.isPaused else { return }
         hideTask = Task {
             try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled, scrub == nil, !model.showsSubtitlesSheet, !optionsOpen, !model.engine.isPaused else { return }
+            guard !Task.isCancelled, scrub == nil, !model.showsSubtitlesSheet, !model.optionsMenuOpen, !model.engine.isPaused else { return }
             showsControls = false
         }
     }
@@ -1428,5 +1316,125 @@ private extension SubtitleOverlay {
         overlay.concealed = model.look.concealsSubtitles
         overlay.onHover = hover
         return overlay
+    }
+}
+
+/// The player's options (speed, audio, quality, subtitles, sleep timer…), a view of its own so it
+/// only updates when what it shows changes. Built inside PlaybackView's body, it was rebuilt on
+/// every tick of the playback time (that body reads it), and on the Mac rebuilding an open menu's
+/// items closes any submenu at once: Speed, Audio, Quality, Subtitles and Sleep Timer couldn't be
+/// opened (#354). It takes only the model: closures or bindings from PlaybackView would count
+/// as changed on every tick and rebuild it again. PlaybackView follows `optionsMenuOpen` to keep
+/// the controls up while the menu is open.
+private struct PlayerOptionsMenu: View {
+    let model: PlaybackModel
+
+    /// The subtitles' size and height, hiding them until tapped, pausing under the pointer.
+    private var subtitleLookMenu: some View {
+        let size = Binding<Double>(get: { model.look.subtitleScale }, set: { value in model.setLook { $0.subtitleScale = value } })
+        let lift = Binding<Double>(get: { model.look.subtitleLift }, set: { value in model.setLook { $0.subtitleLift = value } })
+        let conceals = Binding<Bool>(get: { model.look.concealsSubtitles }, set: { value in model.setLook { $0.concealsSubtitles = value } })
+        let hover = Binding<Bool>(get: { model.look.pausesOnHover }, set: { value in model.setLook { $0.pausesOnHover = value } })
+        return Menu("Subtitles") {
+            Picker("Size", selection: size) {
+                ForEach(PlayerSettings.subtitleScales, id: \.scale) { Text($0.name).tag($0.scale) }
+            }
+            .pickerStyle(.menu)
+            Picker("Position", selection: lift) {
+                ForEach(PlayerSettings.subtitleLifts, id: \.lift) { Text($0.name).tag($0.lift) }
+            }
+            .pickerStyle(.menu)
+            Toggle("Hide Until Tapped", isOn: conceals)
+            #if os(macOS)
+            Toggle("Pause Under the Pointer", isOn: hover)
+            #else
+            let _ = hover
+            #endif
+        }
+    }
+
+    private var sleepMenu: some View {
+        Menu(sleepTitle) {
+            ForEach([15, 30, 45, 60], id: \.self) { minutes in
+                Button("\(minutes) Minutes") { model.setSleepTimer(minutes: minutes) }
+            }
+            Button(model.item?.isEpisode == true ? "End of Episode" : "End of Movie") { model.setSleepTimer(.endOfEpisode) }
+            if model.sleepTimer != nil {
+                Divider()
+                Button("Turn Off", role: .destructive) { model.setSleepTimer(nil) }
+            }
+        }
+    }
+
+    private var sleepTitle: String {
+        switch model.sleepTimer {
+        case .minutes(_, let ends)?: "Sleep Timer · \(ends.formatted(date: .omitted, time: .shortened))"
+        case .endOfEpisode?: "Sleep Timer · End of Episode"
+        case nil: "Sleep Timer"
+        }
+    }
+
+    /// Speed, the audio track, English subtitles and pausing after lines, for a finger: they
+    /// were keys only (`[` `]` `#` `E`), which an iPhone doesn't have.
+    var body: some View {
+        Menu {
+            Picker("Speed", selection: Binding(get: { PlaybackModel.speeds.min { abs($0 - model.engine.speed) < abs($1 - model.engine.speed) } ?? 1 },
+                                               set: { model.chooseSpeed($0) })) {
+                ForEach(PlaybackModel.speeds, id: \.self) { speed in
+                    Text(speed == 1 ? "Normal" : String(format: "%g×", speed)).tag(speed)
+                }
+            }
+            .pickerStyle(.menu)
+            let audio = model.audioTracks
+            if audio.count > 1 {
+                Picker("Audio", selection: Binding(get: { audio.first(where: \.isSelected)?.id ?? -1 },
+                                                   set: { id in audio.first { $0.id == id }.map(model.chooseAudio) })) {
+                    ForEach(audio, id: \.id) { track in
+                        Text(PlaybackModel.describe(language: track.language, title: track.title)).tag(track.id)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            if model.hasEnglish || model.showsEnglish {
+                Toggle("English Subtitles", isOn: Binding(get: { model.showsEnglish }, set: { _ in model.perform(.english) }))
+            }
+            if model.canChooseQuality {
+                Picker("Quality", selection: Binding(get: { model.look.maxStreamBitrate }, set: { model.chooseQuality($0) })) {
+                    ForEach(PlayerSettings.streamQualities, id: \.bitrate) { quality in
+                        Text(quality.name).tag(quality.bitrate)
+                    }
+                }
+                .pickerStyle(.menu)
+            }
+            if !model.chapters.isEmpty {
+                Button("Previous Chapter", systemImage: "backward.end") { model.perform(.previousChapter) }
+                    .accessibilityIdentifier("player.previousChapter")
+                Button("Next Chapter", systemImage: "forward.end") { model.perform(.nextChapter) }
+                    .accessibilityIdentifier("player.nextChapter")
+            }
+            subtitleLookMenu
+            sleepMenu
+            #if os(iOS)
+            if model.canPictureInPicture {
+                Button("Picture in Picture", systemImage: "pip.enter") { model.startPictureInPicture() }
+            }
+            #endif
+            // Skips the stretches with no Japanese line (this show's setting).
+            Toggle("Condensed", isOn: Binding(get: { model.condensed }, set: { model.setCondensed($0) }))
+                .disabled(model.subtitles == nil)
+                .accessibilityIdentifier("player.condensed")
+            Toggle("Pause After Each Line", isOn: Binding(get: { model.pausesAfterLines }, set: { model.setPausesAfterLines($0) }))
+                .onAppear { model.optionsMenuOpen = true }
+                .onDisappear { model.optionsMenuOpen = false }
+        } label: {
+            Image(systemName: "slider.horizontal.3")
+                .font(.title3.weight(.semibold))
+                .frame(width: 48, height: 48)
+                .contentShape(.circle)
+        }
+        .menuIndicator(.hidden)
+        .glassEffect(in: .circle)
+        .accessibilityLabel("Playback Options")
+        .accessibilityIdentifier("player.options")
     }
 }
