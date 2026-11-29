@@ -31,7 +31,7 @@ struct PlaybackView: View {
     /// The title-and-scrubber bar's height, so the subtitles and end card sit above it.
     @State private var bottomBarHeight: CGFloat = 106
     @State private var scrub: ScrubState?
-    @State private var hideTask: Task<Void, Never>?
+    @State private var hideTimer = ControlsHideTimer()
     @State private var skipVisible = false
     /// The subtitle timing steps are open.
     /// Asking before saving the Jimaku file to Jellyfin.
@@ -177,9 +177,20 @@ struct PlaybackView: View {
         .onChange(of: model.engine.timePosition) { model.timeChanged() }
         // The options menu keeps the controls up while it's open (PlayerOptionsMenu).
         .onChange(of: model.optionsMenuOpen) { _, open in
-            if open { hideTask?.cancel() } else { scheduleHide() }
+            if open { hideTimer.cancel() } else { scheduleHide() }
         }
-        .onChange(of: model.engine.reachedEnd) { model.updateUpNext() }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { note in
+            (note.object as AnyObject?).map { model.menuTracking(ObjectIdentifier($0), began: true) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSMenu.didEndTrackingNotification)) { note in
+            (note.object as AnyObject?).map { model.menuTracking(ObjectIdentifier($0), began: false) }
+        }
+        #endif
+        .onChange(of: model.engine.reachedEnd) { _, ended in
+            if ended { model.clearMenuTracking() }
+            model.updateUpNext()
+        }
         .onChange(of: model.engine.isBuffering) { model.bufferingChanged() }
         // Keys go back to the video once the cheat sheet closes.
         .onChange(of: model.showsShortcuts) { _, shows in if !shows { focused = true } }
@@ -222,7 +233,7 @@ struct PlaybackView: View {
         }
         .onChange(of: scrub) { old, new in
             if let new {
-                if old == nil { showsControls = true; hideTask?.cancel() }
+                if old == nil { showsControls = true; hideTimer.cancel() }
                 model.thumbnails?.request(new.target)
             } else {
                 model.thumbnails?.stop()
@@ -236,7 +247,7 @@ struct PlaybackView: View {
                 if !paused && showsControls { scheduleHide() }
                 return
             }
-            if paused { showsControls = true; hideTask?.cancel() } else { scheduleHide() }
+            if paused { showsControls = true; hideTimer.cancel() } else { scheduleHide() }
         }
         .onDisappear { model.close() }
         .focusedSceneValue(\.playback, model)
@@ -1176,11 +1187,10 @@ struct PlaybackView: View {
     }
 
     private func scheduleHide() {
-        hideTask?.cancel()
-        guard !model.engine.isPaused else { return }
-        hideTask = Task {
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled, scrub == nil, !model.showsSubtitlesSheet, !model.optionsMenuOpen, !model.engine.isPaused else { return }
+        guard !model.engine.isPaused else { hideTimer.cancel(); return }
+        hideTimer.schedule {
+            scrub == nil && !model.showsSubtitlesSheet && !model.optionsMenuOpen && !model.engine.isPaused
+        } hide: {
             showsControls = false
         }
     }
@@ -1325,7 +1335,7 @@ private extension SubtitleOverlay {
 /// items closes any submenu at once: Speed, Audio, Quality, Subtitles and Sleep Timer couldn't be
 /// opened (#354). It takes only the model: closures or bindings from PlaybackView would count
 /// as changed on every tick and rebuild it again. PlaybackView follows `optionsMenuOpen` to keep
-/// the controls up while the menu is open.
+/// the controls up while the menu is open (on the Mac from NSMenu's tracking notifications).
 private struct PlayerOptionsMenu: View {
     let model: PlaybackModel
 
@@ -1424,8 +1434,10 @@ private struct PlayerOptionsMenu: View {
                 .disabled(model.subtitles == nil)
                 .accessibilityIdentifier("player.condensed")
             Toggle("Pause After Each Line", isOn: Binding(get: { model.pausesAfterLines }, set: { model.setPausesAfterLines($0) }))
+                #if os(iOS)
                 .onAppear { model.optionsMenuOpen = true }
                 .onDisappear { model.optionsMenuOpen = false }
+                #endif
         } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.title3.weight(.semibold))
