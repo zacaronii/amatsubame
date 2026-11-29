@@ -131,6 +131,16 @@ final class PlaybackModel {
         if optionsMenuOpen != open { optionsMenuOpen = open }
     }
     #endif
+
+    /// Forgets the open menus: the notifications are app-wide, and a menu whose end never came
+    /// (its window closed mid-track) would otherwise keep the controls up for good. Called as the
+    /// player closes and when the video reaches its end.
+    func clearMenuTracking() {
+        #if os(macOS)
+        trackingMenus.removeAll()
+        #endif
+        if optionsMenuOpen { optionsMenuOpen = false }
+    }
     /// The Japanese lines come from a file found on Jimaku (not Jellyfin); the timing control shows.
     private(set) var usesLocalSubtitle = false
     /// The user's timing fix for that file, in seconds (positive = later).
@@ -2068,6 +2078,7 @@ final class PlaybackModel {
     }
 
     func close() {
+        clearMenuTracking()
         stuckWatch?.cancel()
         #if os(iOS)
         endAirPlayVideo(.closing)

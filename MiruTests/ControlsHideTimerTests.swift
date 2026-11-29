@@ -84,5 +84,20 @@ import Testing
         #expect(!model.optionsMenuOpen)
         _ = (menu, submenu)
     }
+
+    @Test func aMenuWhoseEndNeverComesIsForgottenOnClose() {
+        let model = PlaybackModel(session: PlaybackSession(itemId: "E1", title: "Episode 1"),
+                                  environment: PlayerEnvironment.preview(), engine: FakeEngine())
+        let menu = NSObject()
+        model.menuTracking(ObjectIdentifier(menu), began: true)
+        #expect(model.optionsMenuOpen)
+        model.clearMenuTracking()
+        #expect(!model.optionsMenuOpen)
+        // A later menu is followed afresh.
+        model.menuTracking(ObjectIdentifier(menu), began: true)
+        model.menuTracking(ObjectIdentifier(menu), began: false)
+        #expect(!model.optionsMenuOpen)
+        _ = menu
+    }
     #endif
 }

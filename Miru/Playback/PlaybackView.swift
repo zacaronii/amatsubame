@@ -187,7 +187,10 @@ struct PlaybackView: View {
             (note.object as AnyObject?).map { model.menuTracking(ObjectIdentifier($0), began: false) }
         }
         #endif
-        .onChange(of: model.engine.reachedEnd) { model.updateUpNext() }
+        .onChange(of: model.engine.reachedEnd) { _, ended in
+            if ended { model.clearMenuTracking() }
+            model.updateUpNext()
+        }
         .onChange(of: model.engine.isBuffering) { model.bufferingChanged() }
         // Keys go back to the video once the cheat sheet closes.
         .onChange(of: model.showsShortcuts) { _, shows in if !shows { focused = true } }
