@@ -35,15 +35,13 @@ import Testing
         window.orderOut(nil)
     }
 
-    /// The thumb's inset comes from AppKit's own geometry once measured (outside any update), and
-    /// the stand-in before that is the same, so the chapter marks don't move when it lands.
-    @Test func theInsetIsMeasuredAfterwardsWithoutAJump() async throws {
-        let sizes: [(CGFloat, CGFloat)] = [(287, 21), (600, 24), (1200, 29)]
-        let before = sizes.map { SliderGeometry.thumbInset(width: $0.0, height: $0.1) }
-        try await Task.sleep(for: .milliseconds(150))
-        let after = sizes.map { SliderGeometry.thumbInset(width: $0.0, height: $0.1) }
-        #expect(after.allSatisfy { $0 > 2 && $0 < 30 }, "\(after)")
-        #expect(before == after, "before \(before), after \(after)")
+    /// The stand-in the Mac uses until its inset is measured is the real inset (measured here
+    /// directly, outside any update, at several sizes), so the chapter marks don't move when the
+    /// measurement lands.
+    @Test func theStandInIsTheRealInsetAtEverySize() {
+        for (width, height) in [(287.0, 21.0), (600.0, 24.0), (1200.0, 29.0), (413.0, 32.0)] {
+            #expect(SliderGeometry.measure(CGSize(width: width, height: height)) == SliderGeometry.macStandIn, "\(width)×\(height)")
+        }
     }
 }
 #endif

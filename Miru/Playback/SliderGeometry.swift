@@ -32,15 +32,20 @@ import AppKit
             measuring = true
             DispatchQueue.main.async { macInset = measure(size) }
         }
-        return macInset ?? 10
+        return macInset ?? macStandIn
         #endif
     }
+
+    /// The inset used on the Mac until it's measured: what macOS 27 measures at every size.
+    static let macStandIn: CGFloat = 10
 
     /// The Mac's measured knob inset (the same at every size), once measured.
     private static var macInset: CGFloat?
     private static var measuring = false
 
-    private static func measure(_ size: CGSize) -> CGFloat {
+    /// The platform slider's own geometry (internal for tests; never call it from a view update
+    /// on the Mac: see `thumbInset`).
+    static func measure(_ size: CGSize) -> CGFloat {
         #if canImport(UIKit)
         let slider = UISlider(frame: CGRect(origin: .zero, size: size))
         let bounds = slider.bounds
