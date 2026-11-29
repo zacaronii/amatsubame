@@ -16,10 +16,10 @@
 
 | | App | | |
 | :-: | --- | --- | :-: |
-| <img src="docs/media/yomu-icon.png" width="64" alt=""> | **Yomu**<br>読む, to read | Manga and light novels from Kavita, with on-device text recognition and read-along | ![TestFlight soon](https://img.shields.io/badge/TestFlight-soon-lightgrey) |
-| <img src="docs/media/miru-icon.png" width="64" alt=""> | **Miru**<br>見る, to watch | Jellyfin video with tappable Japanese subtitles | ![TestFlight soon](https://img.shields.io/badge/TestFlight-soon-lightgrey) |
-| <img src="docs/media/kiku-icon.png" width="64" alt=""> | **Kiku**<br>聞く, to listen | Podcasts and audiobooks from Audiobookshelf with tappable transcripts | ![TestFlight soon](https://img.shields.io/badge/TestFlight-soon-lightgrey) |
-| <img src="docs/media/hiku-icon.png" width="64" alt=""> | **Hiku**<br>引く, to look up | Tap Japanese on any page in Safari | ![TestFlight soon](https://img.shields.io/badge/TestFlight-soon-lightgrey) |
+| <img src="docs/media/yomu-icon.png" width="64" alt=""> | **Yomu**<br>読む, to read | Manga and light novels from Kavita, with on-device text recognition and read-along | <a href="https://testflight.apple.com/join/jvyDPnb6"><img alt="Join the Yomu beta on TestFlight" src="https://img.shields.io/badge/TestFlight-Join_the_beta-0D96F6?logo=apple&logoColor=white"></a> |
+| <img src="docs/media/miru-icon.png" width="64" alt=""> | **Miru**<br>見る, to watch | Jellyfin video with tappable Japanese subtitles | <a href="https://testflight.apple.com/join/t1RGcRkN"><img alt="Join the Miru beta on TestFlight" src="https://img.shields.io/badge/TestFlight-Join_the_beta-0D96F6?logo=apple&logoColor=white"></a> |
+| <img src="docs/media/kiku-icon.png" width="64" alt=""> | **Kiku**<br>聞く, to listen | Podcasts and audiobooks from Audiobookshelf with tappable transcripts | <a href="https://testflight.apple.com/join/7nxW2jkC"><img alt="Join the Kiku beta on TestFlight" src="https://img.shields.io/badge/TestFlight-Join_the_beta-0D96F6?logo=apple&logoColor=white"></a> |
+| <img src="docs/media/hiku-icon.png" width="64" alt=""> | **Hiku**<br>引く, to look up | Tap Japanese on any page in Safari | <a href="https://testflight.apple.com/join/wq1vXjgE"><img alt="Join the Hiku beta on TestFlight" src="https://img.shields.io/badge/TestFlight-Join_the_beta-0D96F6?logo=apple&logoColor=white"></a> |
 
 **Kaku** (書く, to write down) is the optional transcription server behind Kiku's transcripts:
 [`Server/kaku`](Server/kaku). No servers of your own? Setup offers demo servers to try the apps with.
@@ -34,7 +34,7 @@
 ## Get started
 
 Guides for every app are at [amatsubame.com](https://amatsubame.com). The Mac apps are on
-[Homebrew](https://brew.sh) (the iPhone and iPad apps are on TestFlight):
+[Homebrew](https://brew.sh) (the iPhone and iPad apps are on TestFlight: the buttons in the table above):
 
     brew install --cask zacaronii/amatsubame/yomu   # or miru, kiku, hiku
 
