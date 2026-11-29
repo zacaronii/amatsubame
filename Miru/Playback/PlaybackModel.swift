@@ -2077,7 +2077,11 @@ final class PlaybackModel {
             animated: environment.animatedCardPictures)
     }
 
+    /// The player has closed: what's left of it (a menu still open, #354) does nothing more.
+    private(set) var isClosed = false
+
     func close() {
+        isClosed = true
         clearMenuTracking()
         stuckWatch?.cancel()
         #if os(iOS)

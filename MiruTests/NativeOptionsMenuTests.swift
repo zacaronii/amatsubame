@@ -2,6 +2,7 @@
 import AppKit
 import Foundation
 @testable import Miru
+import PlayerKit
 import Testing
 
 /// #354: the Mac's options menu is a native menu built as it opens.
@@ -33,6 +34,33 @@ import Testing
         let menu = NativeOptionsMenu.make(model())
         #expect(try #require(menu.item(withTitle: "Condensed")).isEnabled == false)
         #expect(try #require(menu.item(withTitle: "Pause After Each Line")).isEnabled)
+    }
+
+    @Test func audioWithSeveralTracksAndChapters() throws {
+        let engine = FakeEngine()
+        engine.tracks = [PlayerTrack(id: 1, type: "audio", language: "jpn", isSelected: true),
+                         PlayerTrack(id: 2, type: "audio", language: "eng")]
+        engine.fileChapters = [(start: 0, title: "Opening"), (start: 90, title: "Part A")]
+        let model = PlaybackModel(session: PlaybackSession(itemId: "E1", title: "Episode 1"),
+                                  environment: PlayerEnvironment.preview(), engine: engine)
+        let menu = NativeOptionsMenu.make(model)
+        #expect(menu.items.map(\.title).prefix(2) == ["Speed", "Audio"])
+        #expect(menu.item(withTitle: "Previous Chapter") != nil && menu.item(withTitle: "Next Chapter") != nil)
+        let audio = try #require(menu.item(withTitle: "Audio")?.submenu)
+        #expect(audio.items.count == 2)
+        #expect(audio.items.filter { $0.state == .on }.count == 1)
+        audio.performActionForItem(at: 1)
+        #expect(model.osd?.hasPrefix("Audio") == true)
+    }
+
+    /// Playback ended or the window closed while the menu was still open: a choice does nothing.
+    @Test func aChoiceAfterThePlayerClosedDoesNothing() throws {
+        let model = model()
+        let menu = NativeOptionsMenu.make(model)
+        model.close()
+        let speeds = try #require(menu.items.first?.submenu)
+        speeds.performActionForItem(at: try #require(speeds.items.firstIndex { $0.title == "1.5×" }))
+        #expect(model.engine.speed == 1)
     }
 
     @Test func choosingASpeedCallsTheModel() throws {

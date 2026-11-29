@@ -15,36 +15,36 @@ import SwiftUI
         menu.autoenablesItems = false
 
         menu.addItem(submenu("Speed", PlaybackModel.speeds.map { speed in
-            item(speed == 1 ? "Normal" : String(format: "%g×", speed), checked: abs(model.engine.speed - speed) < 0.001) {
+            item(model, speed == 1 ? "Normal" : String(format: "%g×", speed), checked: abs(model.engine.speed - speed) < 0.001) {
                 model.chooseSpeed(speed)
             }
         }))
         let audio = model.audioTracks
         if audio.count > 1 {
             menu.addItem(submenu("Audio", audio.map { track in
-                item(PlaybackModel.describe(language: track.language, title: track.title), checked: track.isSelected) {
+                item(model, PlaybackModel.describe(language: track.language, title: track.title), checked: track.isSelected) {
                     model.chooseAudio(track)
                 }
             }))
         }
         if model.hasEnglish || model.showsEnglish {
-            menu.addItem(item("English Subtitles", checked: model.showsEnglish) { model.perform(.english) })
+            menu.addItem(item(model, "English Subtitles", checked: model.showsEnglish) { model.perform(.english) })
         }
         if model.canChooseQuality {
             menu.addItem(submenu("Quality", PlayerSettings.streamQualities.map { quality in
-                item(quality.name, checked: model.look.maxStreamBitrate == quality.bitrate) { model.chooseQuality(quality.bitrate) }
+                item(model, quality.name, checked: model.look.maxStreamBitrate == quality.bitrate) { model.chooseQuality(quality.bitrate) }
             }))
         }
         if !model.chapters.isEmpty {
-            menu.addItem(item("Previous Chapter", symbol: "backward.end") { model.perform(.previousChapter) })
-            menu.addItem(item("Next Chapter", symbol: "forward.end") { model.perform(.nextChapter) })
+            menu.addItem(item(model, "Previous Chapter", symbol: "backward.end") { model.perform(.previousChapter) })
+            menu.addItem(item(model, "Next Chapter", symbol: "forward.end") { model.perform(.nextChapter) })
         }
         menu.addItem(subtitleLook(model))
         menu.addItem(sleep(model))
-        let condensed = item("Condensed", checked: model.condensed) { model.setCondensed(!model.condensed) }
+        let condensed = item(model, "Condensed", checked: model.condensed) { model.setCondensed(!model.condensed) }
         condensed.isEnabled = model.subtitles != nil
         menu.addItem(condensed)
-        menu.addItem(item("Pause After Each Line", checked: model.pausesAfterLines) {
+        menu.addItem(item(model, "Pause After Each Line", checked: model.pausesAfterLines) {
             model.setPausesAfterLines(!model.pausesAfterLines)
         })
         return menu
@@ -55,13 +55,13 @@ import SwiftUI
         let look = model.look
         return submenu("Subtitles", [
             submenu("Size", PlayerSettings.subtitleScales.map { size in
-                item(size.name, checked: look.subtitleScale == size.scale) { model.setLook { $0.subtitleScale = size.scale } }
+                item(model, size.name, checked: look.subtitleScale == size.scale) { model.setLook { $0.subtitleScale = size.scale } }
             }),
             submenu("Position", PlayerSettings.subtitleLifts.map { lift in
-                item(lift.name, checked: look.subtitleLift == lift.lift) { model.setLook { $0.subtitleLift = lift.lift } }
+                item(model, lift.name, checked: look.subtitleLift == lift.lift) { model.setLook { $0.subtitleLift = lift.lift } }
             }),
-            item("Hide Until Tapped", checked: look.concealsSubtitles) { model.setLook { $0.concealsSubtitles.toggle() } },
-            item("Pause Under the Pointer", checked: look.pausesOnHover) { model.setLook { $0.pausesOnHover.toggle() } },
+            item(model, "Hide Until Tapped", checked: look.concealsSubtitles) { model.setLook { $0.concealsSubtitles.toggle() } },
+            item(model, "Pause Under the Pointer", checked: look.pausesOnHover) { model.setLook { $0.pausesOnHover.toggle() } },
         ])
     }
 
@@ -71,11 +71,11 @@ import SwiftUI
         case .endOfEpisode?: "Sleep Timer · End of Episode"
         case nil: "Sleep Timer"
         }
-        var items = [15, 30, 45, 60].map { minutes in item("\(minutes) Minutes") { model.setSleepTimer(minutes: minutes) } }
-        items.append(item(model.item?.isEpisode == true ? "End of Episode" : "End of Movie") { model.setSleepTimer(.endOfEpisode) })
+        var items = [15, 30, 45, 60].map { minutes in item(model, "\(minutes) Minutes") { model.setSleepTimer(minutes: minutes) } }
+        items.append(item(model, model.item?.isEpisode == true ? "End of Episode" : "End of Movie") { model.setSleepTimer(.endOfEpisode) })
         if model.sleepTimer != nil {
             items.append(.separator())
-            items.append(item("Turn Off") { model.setSleepTimer(nil) })
+            items.append(item(model, "Turn Off") { model.setSleepTimer(nil) })
         }
         return submenu(title, items)
     }
@@ -89,9 +89,11 @@ import SwiftUI
         return parent
     }
 
-    private static func item(_ title: String, checked: Bool = false, symbol: String? = nil,
+    /// A choice that does nothing once the player has closed (playback ended or the window
+    /// closed while the menu was still open).
+    private static func item(_ model: PlaybackModel, _ title: String, checked: Bool = false, symbol: String? = nil,
                              _ action: @escaping @MainActor () -> Void) -> NSMenuItem {
-        let target = ActionTarget(action)
+        let target = ActionTarget { if !model.isClosed { action() } }
         let item = NSMenuItem(title: title, action: #selector(ActionTarget.run), keyEquivalent: "")
         item.target = target
         // The item holds its target (an item's target is weak).
