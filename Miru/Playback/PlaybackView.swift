@@ -817,7 +817,11 @@ struct PlaybackView: View {
                 .accessibilityLabel("AirPlay")
                 .accessibilityIdentifier("player.airplay")
             #endif
+            #if os(macOS)
+            NativeOptionsButton(model: model)
+            #else
             PlayerOptionsMenu(model: model)
+            #endif
             roundButton("captions.bubble", label: "Subtitles", id: "player.subtitles") {
                 model.showsSubtitlesSheet = true
             }
@@ -1329,13 +1333,13 @@ private extension SubtitleOverlay {
     }
 }
 
-/// The player's options (speed, audio, quality, subtitles, sleep timer…), a view of its own so it
-/// only updates when what it shows changes. Built inside PlaybackView's body, it was rebuilt on
-/// every tick of the playback time (that body reads it), and on the Mac rebuilding an open menu's
-/// items closes any submenu at once: Speed, Audio, Quality, Subtitles and Sleep Timer couldn't be
-/// opened (#354). It takes only the model: closures or bindings from PlaybackView would count
-/// as changed on every tick and rebuild it again. PlaybackView follows `optionsMenuOpen` to keep
-/// the controls up while the menu is open (on the Mac from NSMenu's tracking notifications).
+#if os(iOS)
+/// The player's options (speed, audio, quality, subtitles, sleep timer…) on iOS and the iPad, a
+/// view of its own so it only updates when what it shows changes (built inside PlaybackView's
+/// body, it was rebuilt on every tick of the playback time). It takes only the model: closures or
+/// bindings from PlaybackView would count as changed on every tick. PlaybackView follows
+/// `optionsMenuOpen` to keep the controls up while it's open. The Mac uses a native menu instead
+/// (`NativeOptionsMenu`, #354).
 private struct PlayerOptionsMenu: View {
     let model: PlaybackModel
 
@@ -1344,7 +1348,6 @@ private struct PlayerOptionsMenu: View {
         let size = Binding<Double>(get: { model.look.subtitleScale }, set: { value in model.setLook { $0.subtitleScale = value } })
         let lift = Binding<Double>(get: { model.look.subtitleLift }, set: { value in model.setLook { $0.subtitleLift = value } })
         let conceals = Binding<Bool>(get: { model.look.concealsSubtitles }, set: { value in model.setLook { $0.concealsSubtitles = value } })
-        let hover = Binding<Bool>(get: { model.look.pausesOnHover }, set: { value in model.setLook { $0.pausesOnHover = value } })
         return Menu("Subtitles") {
             Picker("Size", selection: size) {
                 ForEach(PlayerSettings.subtitleScales, id: \.scale) { Text($0.name).tag($0.scale) }
@@ -1355,11 +1358,6 @@ private struct PlayerOptionsMenu: View {
             }
             .pickerStyle(.menu)
             Toggle("Hide Until Tapped", isOn: conceals)
-            #if os(macOS)
-            Toggle("Pause Under the Pointer", isOn: hover)
-            #else
-            let _ = hover
-            #endif
         }
     }
 
@@ -1434,10 +1432,8 @@ private struct PlayerOptionsMenu: View {
                 .disabled(model.subtitles == nil)
                 .accessibilityIdentifier("player.condensed")
             Toggle("Pause After Each Line", isOn: Binding(get: { model.pausesAfterLines }, set: { model.setPausesAfterLines($0) }))
-                #if os(iOS)
                 .onAppear { model.optionsMenuOpen = true }
                 .onDisappear { model.optionsMenuOpen = false }
-                #endif
         } label: {
             Image(systemName: "slider.horizontal.3")
                 .font(.title3.weight(.semibold))
@@ -1450,3 +1446,4 @@ private struct PlayerOptionsMenu: View {
         .accessibilityIdentifier("player.options")
     }
 }
+#endif
