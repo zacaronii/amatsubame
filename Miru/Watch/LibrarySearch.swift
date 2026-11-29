@@ -3,16 +3,24 @@ import JellyfinKit
 /// Which libraries Watch ▸ Search asks, so the ones hidden in Miru stay out of it (#356).
 enum LibrarySearch {
     /// nil: nothing that's hidden is on the server, so one search of everything. Otherwise the
-    /// visible libraries to search one by one, in Home's order (empty when all are hidden).
+    /// visible libraries to search, in Home's order (empty when all are hidden).
     static func scope(libraries: [JellyfinItem], hidden: Set<String>) -> [String]? {
         guard libraries.contains(where: { hidden.contains($0.id) }) else { return nil }
         return libraries.map(\.id).filter { !hidden.contains($0) }
     }
 
-    /// Each library's results in library order, each show or movie once, at most `limit`.
+    /// The libraries' results taken in turn (the first of each, then the second of each, …), so a
+    /// library with many matches can't crowd the others out; each show or movie once, at most `limit`.
     static func merge(_ pages: [[JellyfinItem]], limit: Int) -> [JellyfinItem] {
         var seen = Set<String>()
-        return Array(pages.joined().filter { seen.insert($0.id).inserted }.prefix(limit))
+        var merged: [JellyfinItem] = []
+        for rank in 0..<(pages.map(\.count).max() ?? 0) {
+            for page in pages where rank < page.count && seen.insert(page[rank].id).inserted {
+                merged.append(page[rank])
+                if merged.count == limit { return merged }
+            }
+        }
+        return merged
     }
 
     /// The search, scoped as above.
