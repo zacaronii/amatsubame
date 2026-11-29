@@ -110,7 +110,9 @@ struct WatchView: View {
                 }
             }
             .navigationDestination(for: JellyfinItem.self) { WatchDestination(item: $0, playback: $playback) }
-            .navigationDestination(for: JellyfinSearchRoute.self) { _ in JellyfinSearchView(playback: $playback) }
+            .navigationDestination(for: JellyfinSearchRoute.self) { _ in
+                JellyfinSearchView(playback: $playback) { path.append($0) }
+            }
         }
         .playbackPresentation($playback)
         .onChange(of: environment.openSeriesRequest, initial: true) { _, series in
@@ -399,6 +401,8 @@ struct WatchedMenuItem: View {
 struct JellyfinSearchView: View {
     @Environment(PlayerEnvironment.self) private var environment
     @Binding var playback: PlaybackSession?
+    /// Pushes a result onto the Watch tab's path.
+    var open: (JellyfinItem) -> Void
     @State private var query = ""
     @State private var searching = false
     @State private var opened = false
@@ -411,19 +415,18 @@ struct JellyfinSearchView: View {
                 Label(error, systemImage: "wifi.exclamationmark").foregroundStyle(.secondary)
             }
             ForEach(results) { item in
-                NavigationLink(value: item) {
-                    HStack(spacing: 12) {
-                        JellyfinImage(itemId: item.id, tag: item.imageTags?["Primary"], aspectRatio: 2 / 3, placeholder: "tv")
-                            .frame(width: 44)
-                        VStack(alignment: .leading) {
-                            Text(item.name)
-                            if let year = item.productionYear {
-                                Text(String(year)).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
+                #if os(macOS)
+                // A button, not a link: the Mac's list kept a link's row selected after Back, and
+                // tapping the selected row again did nothing (#357).
+                Button { open(item) } label: {
+                    row(item).frame(maxWidth: .infinity, alignment: .leading).contentShape(.rect)
                 }
+                .buttonStyle(.plain)
                 .accessibilityIdentifier("search.result")
+                #else
+                NavigationLink(value: item) { row(item) }
+                    .accessibilityIdentifier("search.result")
+                #endif
             }
         }
         .overlay {
@@ -455,6 +458,19 @@ struct JellyfinSearchView: View {
             } catch {
                 guard !error.isCancellation else { return }
                 self.error = error.localizedDescription
+            }
+        }
+    }
+
+    private func row(_ item: JellyfinItem) -> some View {
+        HStack(spacing: 12) {
+            JellyfinImage(itemId: item.id, tag: item.imageTags?["Primary"], aspectRatio: 2 / 3, placeholder: "tv")
+                .frame(width: 44)
+            VStack(alignment: .leading) {
+                Text(item.name)
+                if let year = item.productionYear {
+                    Text(String(year)).font(.caption).foregroundStyle(.secondary)
+                }
             }
         }
     }
