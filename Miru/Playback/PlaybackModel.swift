@@ -115,8 +115,22 @@ final class PlaybackModel {
     var showsSubtitleSearch = false
     /// The Subtitles sheet: track, timing, Jimaku and saving to Jellyfin.
     var showsSubtitlesSheet = false
-    /// The options menu is open: the controls stay up meanwhile (`PlayerOptionsMenu`).
+    /// A menu is open (the options menu, or on the Mac any menu while the player is up): the
+    /// controls stay up meanwhile, since hiding them would close it (#354).
     var optionsMenuOpen = false
+    #if os(macOS)
+    /// The menus being tracked now, from NSMenu's notifications (submenus and the menu bar
+    /// included, so begins and ends needn't pair up by count).
+    @ObservationIgnored private var trackingMenus: Set<ObjectIdentifier> = []
+
+    /// NSMenu's didBeginTracking / didEndTracking. A SwiftUI menu's items appearing isn't a
+    /// reliable sign of it opening or closing on the Mac (#354).
+    func menuTracking(_ menu: ObjectIdentifier, began: Bool) {
+        if began { trackingMenus.insert(menu) } else { trackingMenus.remove(menu) }
+        let open = !trackingMenus.isEmpty
+        if optionsMenuOpen != open { optionsMenuOpen = open }
+    }
+    #endif
     /// The Japanese lines come from a file found on Jimaku (not Jellyfin); the timing control shows.
     private(set) var usesLocalSubtitle = false
     /// The user's timing fix for that file, in seconds (positive = later).
