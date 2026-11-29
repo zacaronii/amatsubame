@@ -8,14 +8,36 @@
   browser.storage.local.get(['enabled', 'japaneseOnly']).then((stored) => {
     enabled = stored.enabled !== false;
     japaneseOnly = stored.japaneseOnly !== false;
+    updateHover();
   });
   browser.storage.onChanged.addListener((changes) => {
     if (changes.enabled) {
       enabled = changes.enabled.newValue !== false;
       if (!enabled) hide();
+      updateHover();
     }
     if (changes.japaneseOnly) japaneseOnly = changes.japaneseOnly.newValue !== false;
   });
+
+  // Look Up on Hover (Settings ▸ Popup ▸ Pointer in the apps, shared; Shift by default, as in
+  // Yomitan): the tap bridge scans under the pointer while the key is held. Asked again when
+  // the tab comes back, so a changed setting applies without reloading the page.
+  let hoverMode = 'off';
+  function updateHover() {
+    const apply = () => window.lookupBridge?.setHover(enabled ? hoverMode : 'off');
+    if (!enabled) return apply();
+    browser.runtime.sendMessage({action: 'pointer'}).then((response) => {
+      hoverMode = typeof response?.hover === 'string' ? response.hover : 'off';
+      apply();
+    }, apply);
+  }
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) updateHover(); });
+
+  /// Typing in a field: Shift types capitals, so pointing doesn't look anything up meanwhile.
+  function typing() {
+    const field = document.activeElement;
+    return !!field && (field.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(field.tagName));
+  }
 
   // Kana (half-width too), kanji, 々〆ヶ, ー and full-width letters and digits.
   const japanese = /[\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Han}\u3005\u3006\u30FC\uFF70\uFF10-\uFF19\uFF21-\uFF3A\uFF41-\uFF5A]/u;
@@ -72,7 +94,9 @@
   window.lookupBridgePost = (message) => {
     if (message.kind === 'miss') return hide();
     if (message.kind !== 'tap') return;
-    if (japaneseOnly && !isJapaneseAt(message.text, message.offset)) return hide();
+    if (message.hover && typing()) return;
+    // Pointing at English or a word with no entry leaves the popup that's open; only a tap closes it.
+    if (japaneseOnly && !isJapaneseAt(message.text, message.offset)) return message.hover ? undefined : hide();
     const current = ++request;
     // The first lookup prepares the dictionaries, which can take a while.
     const slow = setTimeout(() => current === request && say('Looking up… (the first time prepares the dictionaries)'), 700);
@@ -87,7 +111,7 @@
         say('Hiku: ' + (response?.error ?? 'no answer from the extension'), 4000);
         return;
       }
-      if (!response.found) return hide();
+      if (!response.found) return message.hover ? undefined : hide();
       window.lookupBridge?.highlight(message.offset, response.matchLength);
       // Pages don't have the apps' highlight style; colour the marks directly.
       for (const mark of document.querySelectorAll('span.lookup-highlight')) {

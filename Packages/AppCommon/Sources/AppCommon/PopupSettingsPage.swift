@@ -87,7 +87,7 @@ public struct PopupSettingsPage: View {
             } header: {
                 Text("Pointer")
             } footer: {
-                Text("Point at a word in Yomu (books and manga pages), Miru\u{2019}s subtitles or Kiku\u{2019}s transcript to look it up without clicking: while holding the key, or just by resting on it. Clicking a word always works.\n\nWith Close When the Pointer Leaves, moving the pointer into the popup and out again closes it, in every app. Clicking elsewhere and Esc still do too.")
+                Text("Point at a word in Yomu (books and manga pages), Miru\u{2019}s subtitles, Kiku\u{2019}s transcript or a page in Safari (Hiku) to look it up without clicking: while holding the key, or just by resting on it. Clicking a word always works.\n\nWith Close When the Pointer Leaves, moving the pointer into the popup and out again closes it, in every app. Clicking elsewhere and Esc still do too.")
             }
             #endif
             Section {

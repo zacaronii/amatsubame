@@ -57,12 +57,23 @@ public final class BrowserService {
 
 
 
+    /// Look Up on Hover for the content script: the mode `TextTapBridge.setHover` takes
+    /// ('off', 'shift', 'option', 'control', 'command' or 'always').
+    public nonisolated static func pointer(_ settings: PopupSettings) -> [String: Any] {
+        ["hover": settings.hoverLookup.rawValue]
+    }
+
     public static func make(bundledDictionaries: [URL]) -> BrowserService {
         BrowserService(common: BrowserEnvironment.make(), bundledDictionaries: bundledDictionaries)
     }
 
     public func handle(_ message: Any?) async -> [String: Any] {
         guard let request = BrowserRequest(message) else { return ["error": "Unknown message"] }
+        // Only a setting: answered without preparing the dictionaries.
+        if request == .pointer {
+            common.lookup.reloadPopupSettings()
+            return Self.pointer(common.lookup.popupSettings)
+        }
         let started = ContinuousClock.now
         do {
             let prepared = try await prepare()
@@ -99,6 +110,8 @@ public final class BrowserService {
                 return await saveAnki(url: url, apiKey: apiKey, deck: deck)
             case .marks(let texts):
                 return await marks(texts)
+            case .pointer:
+                return Self.pointer(common.lookup.popupSettings)
             case .wordStatus(let id, let index, let status):
                 guard let result = result(id, index) else { return ["error": "Look the word up again."] }
                 common.lookup.reloadWordStatuses()
