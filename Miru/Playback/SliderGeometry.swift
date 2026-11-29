@@ -15,10 +15,30 @@ import AppKit
         let size = CGSize(width: width.rounded(), height: height.rounded())
         guard size.width > 1, size.height > 1 else { return 0 }
         if let inset = insets[size] { return inset }
+        #if canImport(UIKit)
         let inset = measure(size)
         insets[size] = inset
         return inset
+        #else
+        // Don't measure here. Callers ask from inside a SwiftUI update (a GeometryReader), and on
+        // macOS 27.2 an NSSlider's knob rect runs an AppKit animation group that renders the
+        // view graph again from within that update: AttributeGraph aborts with "setting value
+        // during update", and Miru crashed the moment play was pressed (#349). Keep this
+        // deferred: measure once, on the next turn of the main run loop, outside any update.
+        // The Mac's knob inset doesn't change with the slider's size (10 pt at every size on
+        // macOS 27), so one measurement serves every size, and until it lands the same 10 pt
+        // stands in: the chapter marks don't move when the real value arrives.
+        if macInset == nil && !measuring {
+            measuring = true
+            DispatchQueue.main.async { macInset = measure(size) }
+        }
+        return macInset ?? 10
+        #endif
     }
+
+    /// The Mac's measured knob inset (the same at every size), once measured.
+    private static var macInset: CGFloat?
+    private static var measuring = false
 
     private static func measure(_ size: CGSize) -> CGFloat {
         #if canImport(UIKit)
