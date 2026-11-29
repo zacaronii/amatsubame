@@ -34,9 +34,13 @@
   document.addEventListener('visibilitychange', () => { if (!document.hidden) updateHover(); });
 
   /// Typing in a field: Shift types capitals, so pointing doesn't look anything up meanwhile.
+  /// Only fields that take text: a focused checkbox, button or radio doesn't count.
+  const textInputs = /^(text|search|email|url|tel|password|number|date|datetime-local|month|week|time)$/;
   function typing() {
     const field = document.activeElement;
-    return !!field && (field.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(field.tagName));
+    if (!field) return false;
+    if (field.isContentEditable || field.tagName === 'TEXTAREA') return true;
+    return field.tagName === 'INPUT' && textInputs.test((field.type || 'text').toLowerCase());
   }
 
   // Kana (half-width too), kanji, 々〆ヶ, ー and full-width letters and digits.
