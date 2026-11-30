@@ -57,10 +57,11 @@ public final class BrowserService {
 
 
 
-    /// Look Up on Hover for the content script: the mode `TextTapBridge.setHover` takes
-    /// ('off', 'shift', 'option', 'control', 'command' or 'always').
+    /// Settings ▸ Popup ▸ Pointer for the content script: Look Up on Hover's mode as
+    /// `TextTapBridge.setHover` takes it ('off', 'shift', 'option', 'control', 'command' or
+    /// 'always'), and Close When the Pointer Leaves.
     public nonisolated static func pointer(_ settings: PopupSettings) -> [String: Any] {
-        ["hover": settings.hoverLookup.rawValue]
+        ["hover": settings.hoverLookup.rawValue, "closeOnPointerExit": settings.closeOnPointerExit]
     }
 
     public static func make(bundledDictionaries: [URL]) -> BrowserService {

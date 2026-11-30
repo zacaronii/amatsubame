@@ -24,8 +24,8 @@ public enum BrowserRequest: Equatable, Sendable {
     case marks(texts: [String])
     /// A result's Known or Ignore button: toggles the word's mark.
     case wordStatus(id: String, index: Int, status: WordStatus)
-    /// Look Up on Hover (Settings ▸ Popup ▸ Pointer, shared with the apps): which key, if any,
-    /// makes pointing at a word look it up.
+    /// Settings ▸ Popup ▸ Pointer (shared with the apps): which key, if any, makes pointing at
+    /// a word look it up (Look Up on Hover), and whether leaving the popup closes it.
     case pointer
 
     /// Paragraphs per marks message, and the most of each that's split into words.
