@@ -8,30 +8,61 @@
   browser.storage.local.get(['enabled', 'japaneseOnly']).then((stored) => {
     enabled = stored.enabled !== false;
     japaneseOnly = stored.japaneseOnly !== false;
-    updateHover();
+    updatePointer();
   });
   browser.storage.onChanged.addListener((changes) => {
     if (changes.enabled) {
       enabled = changes.enabled.newValue !== false;
       if (!enabled) hide();
-      updateHover();
+      updatePointer();
     }
     if (changes.japaneseOnly) japaneseOnly = changes.japaneseOnly.newValue !== false;
   });
 
-  // Look Up on Hover (Settings ▸ Popup ▸ Pointer in the apps, shared; Shift by default, as in
-  // Yomitan): the tap bridge scans under the pointer while the key is held. Asked again when
-  // the tab comes back, so a changed setting applies without reloading the page.
+  // Settings ▸ Popup ▸ Pointer in the apps (shared). Look Up on Hover (Shift by default, as in
+  // Yomitan): the tap bridge scans under the pointer while the key is held. Close When the
+  // Pointer Leaves: see `pointerLeft`. Asked again when the tab comes back, so a changed
+  // setting applies without reloading the page.
   let hoverMode = 'off';
-  function updateHover() {
+  let closesOnPointerExit = false;
+  function updatePointer() {
     const apply = () => window.lookupBridge?.setHover(enabled ? hoverMode : 'off');
     if (!enabled) return apply();
     browser.runtime.sendMessage({action: 'pointer'}).then((response) => {
       hoverMode = typeof response?.hover === 'string' ? response.hover : 'off';
+      closesOnPointerExit = response?.closeOnPointerExit === true;
       apply();
     }, apply);
   }
-  document.addEventListener('visibilitychange', () => { if (!document.hidden) updateHover(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) updatePointer(); });
+
+  // Close When the Pointer Leaves, as in the apps: once the pointer has been in the popup,
+  // leaving it closes it after a moment's grace (a slip over the edge comes back in time).
+  // Moving from the word to the popup never closes it: it hasn't been in yet. The popup is a
+  // frame, so the page sees the pointer enter and leave the frame's element, and any pointer
+  // movement on the page itself while "inside" means it left (a missed leave).
+  let pointerInside = false;
+  let leaving = null;
+  function pointerEntered() {
+    clearTimeout(leaving);
+    leaving = null;
+    pointerInside = true;
+  }
+  function pointerLeft() {
+    if (!pointerInside || !closesOnPointerExit || leaving) return;
+    leaving = setTimeout(() => {
+      leaving = null;
+      if (!pointerInside) return;
+      request++;
+      hide();
+    }, 250);
+  }
+  document.addEventListener('mousemove', (event) => {
+    if (!pointerInside || !host) return;
+    const box = host.getBoundingClientRect();
+    const over = event.clientX >= box.left && event.clientX <= box.right && event.clientY >= box.top && event.clientY <= box.bottom;
+    if (!over) pointerLeft();
+  }, true);
 
   /// Typing in a field: Shift types capitals, so pointing doesn't look anything up meanwhile.
   /// Only fields that take text: a focused checkbox, button or radio doesn't count.
@@ -137,6 +168,9 @@
   }
 
   function hide() {
+    clearTimeout(leaving);
+    leaving = null;
+    pointerInside = false;
     window.lookupBridge?.clearHighlight();
     if (host) host.style.setProperty('display', 'none', 'important');
   }
@@ -180,7 +214,13 @@
       frame.setAttribute('style', 'border:0;width:100%;height:100%;border-radius:12px;background:transparent;color-scheme:light dark;');
       shadow.append(frame);
       document.documentElement.append(host);
+      host.addEventListener('mouseenter', pointerEntered);
+      host.addEventListener('mouseleave', pointerLeft);
     }
+    // A new word's popup: the pointer is on the word, not in it yet.
+    clearTimeout(leaving);
+    leaving = null;
+    pointerInside = false;
     const width = Math.min(420, window.innerWidth - 16);
     const height = Math.min(Math.round(window.innerHeight * 0.45), 420);
     const left = Math.max(8, Math.min(rect.x + window.scrollX - width / 2, window.scrollX + window.innerWidth - width - 8));

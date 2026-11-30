@@ -37,6 +37,14 @@ import Testing
         #expect(BrowserService.pointer(settings)["hover"] as? String == "off")
     }
 
+    /// Close When the Pointer Leaves goes along with it (off by default, as in the apps).
+    @Test func pointerAnswersCloseOnPointerExit() {
+        #expect(BrowserService.pointer(PopupSettings())["closeOnPointerExit"] as? Bool == false)
+        var settings = PopupSettings()
+        settings.closeOnPointerExit = true
+        #expect(BrowserService.pointer(settings)["closeOnPointerExit"] as? Bool == true)
+    }
+
     @Test func badMessagesAreRejected() {
         #expect(BrowserRequest(nil) == nil)
         #expect(BrowserRequest(["action": "lookup", "text": "映画", "offset": 5]) == nil)
