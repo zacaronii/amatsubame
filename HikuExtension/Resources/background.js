@@ -32,6 +32,7 @@ browser.runtime.onMessage.addListener((message) => {
     case 'saveAnki':
     case 'marks':
     case 'wordStatus':
+    case 'pointer':
       return native(message);
   }
 });

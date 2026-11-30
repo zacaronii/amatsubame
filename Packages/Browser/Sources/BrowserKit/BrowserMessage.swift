@@ -24,6 +24,9 @@ public enum BrowserRequest: Equatable, Sendable {
     case marks(texts: [String])
     /// A result's Known or Ignore button: toggles the word's mark.
     case wordStatus(id: String, index: Int, status: WordStatus)
+    /// Look Up on Hover (Settings ▸ Popup ▸ Pointer, shared with the apps): which key, if any,
+    /// makes pointing at a word look it up.
+    case pointer
 
     /// Paragraphs per marks message, and the most of each that's split into words.
     static let maxMarkTexts = 40
@@ -51,6 +54,8 @@ public enum BrowserRequest: Equatable, Sendable {
             self = .send(jobId: Int64(jobId))
         case "status":
             self = .status
+        case "pointer":
+            self = .pointer
         case "saveAnki":
             guard let url = string("url") else { return nil }
             self = .saveAnki(url: url, apiKey: string("apiKey") ?? "", deck: string("deck") ?? "")

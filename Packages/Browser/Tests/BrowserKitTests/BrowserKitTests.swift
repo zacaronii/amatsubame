@@ -23,6 +23,18 @@ import Testing
         #expect(BrowserRequest(["action": "undo", "jobId": 7]) == .undo(jobId: 7))
         #expect(BrowserRequest(["action": "send", "jobId": 7]) == .send(jobId: 7))
         #expect(BrowserRequest(["action": "status"]) == .status)
+        #expect(BrowserRequest(["action": "pointer"]) == .pointer)
+    }
+
+    /// The content script turns hover scanning on with the shared setting's mode, as named in
+    /// TextTapBridge.js (Shift by default, as in Yomitan).
+    @Test func pointerAnswersTheHoverMode() {
+        #expect(BrowserService.pointer(PopupSettings())["hover"] as? String == "shift")
+        var settings = PopupSettings()
+        settings.hoverLookup = .always
+        #expect(BrowserService.pointer(settings)["hover"] as? String == "always")
+        settings.hoverLookup = .off
+        #expect(BrowserService.pointer(settings)["hover"] as? String == "off")
     }
 
     @Test func badMessagesAreRejected() {

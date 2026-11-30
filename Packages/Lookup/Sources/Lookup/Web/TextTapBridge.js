@@ -105,7 +105,8 @@
       const r = range.getBoundingClientRect();
       return {x: r.left, y: r.top, width: r.width, height: r.height};
     })();
-    post({kind: 'tap', text: textWithoutRuby(block), offset, rect});
+    // `hover` tells a hover from a tap (Hiku ignores one while a text field has focus).
+    post({kind: 'tap', text: textWithoutRuby(block), offset, rect, ...(hovering ? {hover: true} : {})});
   }
 
   // Text as read, without furigana (<rt>/<rp>), so offsets line up with the base text.
