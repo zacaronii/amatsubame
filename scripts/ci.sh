@@ -25,10 +25,22 @@ common=(-derivedDataPath "$derived" -clonedSourcePackagesDirPath "$spm" -skipPac
         # new file times (the rest of DerivedData doesn't): it's what CI keeps between runs.
         COMPILATION_CACHE_ENABLE_CACHING=YES)
 
+# Resolves the packages first, retrying: GitHub's release downloads (the binary targets) fail
+# now and then on the runners.
+resolve() {
+  for try in 1 2 3; do
+    xcodebuild -resolvePackageDependencies -quiet -scheme "$1" "${common[@]}" && return 0
+    echo "::warning::resolving the packages failed (try $try of 3)"
+    sleep $((try * 20))
+  done
+  return 1
+}
+
 step=${1:-}
 case "$step" in
   build)
     for app in Yomu Miru Kiku Hiku; do
+      resolve "$app"
       echo "::group::$app (iOS Simulator)"
       xcodebuild build -quiet -scheme "$app" -destination 'generic/platform=iOS Simulator' "${common[@]}"
       echo "::endgroup::"
@@ -59,6 +71,7 @@ case "$step" in
     simulator=${CI_SIMULATOR:-iPhone 17}
     results="build.noindex/ci-results/$app.xcresult"
     rm -rf "${results:?}"
+    resolve "$app"
     # Left out: the UI sweep (screenshots and accessibility audits for the device matrix; it
     # reports, never fails, and takes minutes) and Hiku's extension lookups, which need the
     # extension turned on in the simulator's Settings first (docs/hiku.md).

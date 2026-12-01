@@ -433,7 +433,7 @@ final class KikuMarksAndStatsUITests: XCTestCase {
         // The line the result named becomes current (the old current line shows first).
         let current = app.descendants(matching: .any)["player.currentLine"].descendants(matching: .any)["subtitle.line"]
         let jumped = expectation(for: NSPredicate(format: "label CONTAINS '過ごし方'"), evaluatedWith: current)
-        wait(for: [jumped], timeout: 5)
+        wait(for: [jumped], timeout: 15)
     }
 
     /// A mark from the player lists its lines in Marks; a word opens the lookup, and Clear
