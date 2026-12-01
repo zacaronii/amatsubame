@@ -1,0 +1,77 @@
+#!/bin/bash
+# The pull-request checks (.github/workflows/ci.yml), runnable the same way on a Mac:
+#
+#   scripts/ci.sh build            the four apps for the iOS Simulator and for macOS
+#   scripts/ci.sh packages         `swift test` in every package that has tests
+#   scripts/ci.sh test <App>       the app's scheme tests (unit and UI) on an iOS simulator,
+#                                  without the UI sweep and Hiku's extension lookups
+#
+# The builds aren't signed (CODE_SIGNING_ALLOWED=NO), the tests only ad hoc, and no secrets are
+# read: the tests that need `.env`, a live server or real dictionaries skip themselves without
+# their variables, and TEST_RUNNER_UITEST_OFFLINE=1 skips the demo servers too. Run `xcodegen` first.
+#
+# Output goes in build.noindex/ci (DerivedData; CI keeps its CompilationCache.noindex),
+# build.noindex/ci-spm (the app's package checkouts, kept too) and build.noindex/ci-packages/<Package>
+# (each package's own build).
+# CI_SIMULATOR picks the simulator for `test` (default: iPhone 17 on the newest iOS).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+derived=build.noindex/ci
+spm=build.noindex/ci-spm
+common=(-derivedDataPath "$derived" -clonedSourcePackagesDirPath "$spm" -skipPackagePluginValidation
+        -skipMacroValidation CODE_SIGNING_ALLOWED=NO COMPILER_INDEX_STORE_ENABLE=NO ARCHS=arm64
+        # Xcode's compilation cache is keyed by content, so it still hits after a fresh checkout's
+        # new file times (the rest of DerivedData doesn't): it's what CI keeps between runs.
+        COMPILATION_CACHE_ENABLE_CACHING=YES)
+
+step=${1:-}
+case "$step" in
+  build)
+    for app in Yomu Miru Kiku Hiku; do
+      echo "::group::$app (iOS Simulator)"
+      xcodebuild build -quiet -scheme "$app" -destination 'generic/platform=iOS Simulator' "${common[@]}"
+      echo "::endgroup::"
+      echo "::group::$app (macOS)"
+      # arm64 only: the OCR code's Float16 doesn't exist on Intel.
+      xcodebuild build -quiet -scheme "$app" -destination 'platform=macOS,arch=arm64' "${common[@]}"
+      echo "::endgroup::"
+    done
+    ;;
+  packages)
+    failed=()
+    for dir in Packages/*/; do
+      name=$(basename "$dir")
+      [ -d "$dir/Tests" ] || continue
+      echo "::group::$name"
+      if ! swift test --package-path "$dir" --scratch-path "build.noindex/ci-packages/$name"; then
+        failed+=("$name")
+      fi
+      echo "::endgroup::"
+    done
+    if [ ${#failed[@]} -gt 0 ]; then
+      echo "::error::swift test failed in: ${failed[*]}"
+      exit 1
+    fi
+    ;;
+  test)
+    app=${2:?usage: scripts/ci.sh test <Yomu|Miru|Kiku|Hiku>}
+    simulator=${CI_SIMULATOR:-iPhone 17}
+    results="build.noindex/ci-results/$app.xcresult"
+    rm -rf "${results:?}"
+    # Left out: the UI sweep (screenshots and accessibility audits for the device matrix; it
+    # reports, never fails, and takes minutes) and Hiku's extension lookups, which need the
+    # extension turned on in the simulator's Settings first (docs/hiku.md).
+    skip=(-skip-testing:"${app}UITests/SweepUITests")
+    [ "$app" = Hiku ] && skip+=(-skip-testing:HikuUITests/ExtensionLookupUITests)
+    # Signed ad hoc ("Sign to Run Locally": no certificate, no team) rather than not at all: the
+    # simulator then grants the App Group, which the shared setup and Hiku's Settings need.
+    TEST_RUNNER_UITEST_OFFLINE=1 xcodebuild test -scheme "$app" \
+      -destination "platform=iOS Simulator,name=$simulator,OS=latest" \
+      -resultBundlePath "$results" "${skip[@]}" "${common[@]}" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
+    ;;
+  *)
+    sed -n '2,15p' "$0"
+    exit 2
+    ;;
+esac

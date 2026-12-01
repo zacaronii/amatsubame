@@ -36,8 +36,8 @@ final class LinesAndSettingsUITests: XCTestCase {
         app.launchEnvironment["UITEST_TRANSCRIPT"] = "1"
         app.launch()
         app.tabBars.buttons["Lines"].tap()
-        let field = app.searchFields.firstMatch
-        XCTAssertTrue(field.waitForExistence(timeout: 10))
+        let field = app.revealedSearchField()
+        XCTAssertTrue(field.exists)
         field.tap()
         let noResults = app.descendants(matching: .any)["lines.noResults"].firstMatch
         // A word the saved subtitles have: "No Results" never shows while the search runs.

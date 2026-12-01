@@ -1,0 +1,129 @@
+# The pull-request checks: the four apps build for the iOS Simulator and for macOS, every package's
+# `swift test`, and each app's unit and UI tests on a simulator. The steps are scripts/ci.sh, which
+# runs the same way on a Mac. No secrets are used and nothing is signed with a certificate (the
+# builds not at all, the tests ad hoc): tests that need `.env`, a live server or real dictionaries
+# skip themselves, and TEST_RUNNER_UITEST_OFFLINE=1 skips the demo servers.
+#
+# Caches (saved from dev only, so pull requests read them without adding their own): the app's
+# package checkouts (saved by the build job), each job's Xcode compilation cache, and SwiftPM's
+# download cache for the package tests.
+name: CI
+
+on:
+  pull_request:
+    branches: [dev]
+  push:
+    branches: [dev]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  XCODE: /Applications/Xcode_27.2.app
+  XCODEGEN_VERSION: 2.49.0
+  XCODEGEN_SHA256: ae5598b33a19ad1e23e775d6648f97375c3529c970905f489358a21055b65e53
+  SAVE_CACHES: ${{ github.event_name == 'push' && github.ref == 'refs/heads/dev' }}
+
+jobs:
+  build:
+    name: Build (iOS Simulator, macOS)
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - &setup
+        name: Xcode and XcodeGen
+        run: |
+          sudo xcode-select -s "$XCODE"
+          xcodebuild -version
+          curl -fsSL -o "$RUNNER_TEMP/xcodegen.zip" "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
+          echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
+      - &xcodegen
+        name: Generate the project
+        run: xcodegen
+      - &restore-spm
+        name: Restore the package checkouts
+        id: spm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build.noindex/ci-spm
+          key: spm-${{ hashFiles('project.yml', 'Packages/*/Package.swift', 'Packages/*/Package.resolved') }}
+          restore-keys: spm-
+      - &restore-compilation
+        name: Restore the compilation cache
+        id: compilation
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build.noindex/ci/CompilationCache.noindex
+          key: compilation-${{ github.job }}${{ matrix.app && format('-{0}', matrix.app) || '' }}-${{ github.sha }}
+          restore-keys: compilation-${{ github.job }}${{ matrix.app && format('-{0}', matrix.app) || '' }}-
+      - name: Build the four apps
+        run: scripts/ci.sh build
+      - name: Save the package checkouts
+        if: env.SAVE_CACHES == 'true' && steps.spm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build.noindex/ci-spm
+          key: ${{ steps.spm.outputs.cache-primary-key }}
+      - &save-compilation
+        name: Save the compilation cache
+        if: env.SAVE_CACHES == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: build.noindex/ci/CompilationCache.noindex
+          key: ${{ steps.compilation.outputs.cache-primary-key }}
+
+  packages:
+    name: Package tests
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *setup
+      - name: Restore SwiftPM's downloads
+        id: swiftpm
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: swiftpm-${{ hashFiles('Packages/*/Package.swift', 'Packages/*/Package.resolved') }}
+          restore-keys: swiftpm-
+      - name: swift test in every package
+        run: scripts/ci.sh packages
+      - name: Save SwiftPM's downloads
+        if: env.SAVE_CACHES == 'true' && steps.swiftpm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/Library/Caches/org.swift.swiftpm
+          key: ${{ steps.swiftpm.outputs.cache-primary-key }}
+
+  test:
+    name: Tests (${{ matrix.app }})
+    runs-on: xcode-27
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [Yomu, Miru, Kiku, Hiku]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - *setup
+      - *xcodegen
+      - *restore-spm
+      - *restore-compilation
+      - name: Unit and UI tests
+        run: scripts/ci.sh test ${{ matrix.app }}
+      - name: Keep the test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.app }}-results
+          path: build.noindex/ci-results/${{ matrix.app }}.xcresult
+          retention-days: 7
+      - *save-compilation

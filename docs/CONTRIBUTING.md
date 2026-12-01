@@ -18,3 +18,20 @@ branch → pull request → `dev`, and `dev` goes to `main` when it has been tri
   Revert button on the pull request) and redone.
 - **An urgent fix for a release** is a branch from `main` and a pull request into it; `main` is then
   merged into `dev`.
+
+## Checks
+
+Every pull request into `dev`, and every push to it, runs `.github/workflows/ci.yml` on GitHub's
+macOS runners (Xcode 27.2):
+- the four apps build for the iOS Simulator and for macOS;
+- every package's `swift test`;
+- each app's unit and UI tests on an iPhone simulator.
+
+The steps are `scripts/ci.sh` (`build`, `packages`, `test <App>`), so `xcodegen && scripts/ci.sh test Miru`
+runs the same check on a Mac. CI uses no secrets and no certificate.
+
+Tests that need `.env`, a live server or real dictionaries skip themselves without their variables,
+and `TEST_RUNNER_UITEST_OFFLINE=1` skips the demo servers. Run those on a Mac as the app docs
+describe, along with the UI sweep and Hiku's extension lookups, which CI leaves out.
+
+A failed run keeps the app's `.xcresult` (screenshots and recordings) as an artifact for a week.

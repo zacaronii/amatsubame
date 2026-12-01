@@ -5,6 +5,11 @@ import XCTest
 enum DemoServers {
     static let address = URL(string: "https://demo.amatsubame.com/config.json")!
 
+    /// CI sets `TEST_RUNNER_UITEST_OFFLINE=1`: no test there reaches a server, the demo included.
+    static func skipWhenOffline() throws {
+        if ProcessInfo.processInfo.environment["UITEST_OFFLINE"] != nil { throw XCTSkip("Offline run (UITEST_OFFLINE): no demo servers.") }
+    }
+
     private struct Config: Decodable {
         struct Kavita: Decodable { let url: String; let apiKey: String }
         struct SignIn: Decodable { let url: String; let user: String; let password: String }
@@ -14,6 +19,7 @@ enum DemoServers {
     }
 
     private static func config() throws -> Config {
+        try skipWhenOffline()
         guard let data = try? Data(contentsOf: address), let config = try? JSONDecoder().decode(Config.self, from: data) else {
             throw XCTSkip("The demo servers' config.json (\(address.absoluteString)) can't be read.")
         }
@@ -76,6 +82,7 @@ extension XCTestCase {
     /// The real demo: signs in from the published config without typing anything, and goes on
     /// to the libraries step. Skips while config.json can't be read.
     func checkDemoSignIn(_ app: XCUIApplication, server: String) throws {
+        try DemoServers.skipWhenOffline()
         guard (try? Data(contentsOf: DemoServers.address)) != nil else {
             throw XCTSkip("The demo servers' config.json can't be read yet.")
         }
