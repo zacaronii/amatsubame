@@ -429,11 +429,20 @@ final class KikuMarksAndStatsUITests: XCTestCase {
         let result = app.buttons["marks.result"].firstMatch
         XCTAssertTrue(result.waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["In episodes you've played · 1"].exists)
+        let tapped = Date()
         result.tap()
-        // The line the result named becomes current (the old current line shows first).
-        let current = app.descendants(matching: .any)["player.currentLine"].descendants(matching: .any)["subtitle.line"]
-        let jumped = expectation(for: NSPredicate(format: "label CONTAINS '過ごし方'"), evaluatedWith: current)
-        wait(for: [jumped], timeout: 15)
+        // The player opens at the result's line (0:07) and plays on, so by the time a slow runner
+        // looks, a later line may be current. It sat paused at the start before, so a current line
+        // from 0:07 on that isn't further than the time since the tap allows came from the jump.
+        let time = app.descendants(matching: .any)["player.currentLine"].buttons["player.lineTime"]
+        XCTAssertTrue(time.waitForExistence(timeout: 15), "the player shows its current line")
+        let label = time.label
+        let waited = Date().timeIntervalSince(tapped)
+        let clock = label.split(separator: " ").last?.split(separator: ":").compactMap { Int($0) } ?? []
+        XCTAssertEqual(clock.count, 2, "the line's time: \(label)")
+        let start = clock.count == 2 ? clock[0] * 60 + clock[1] : -1
+        XCTAssertGreaterThanOrEqual(start, 7, "the current line (\(label)) is the result's or after it")
+        XCTAssertLessThanOrEqual(Double(start), 7 + waited + 2, "the current line (\(label)) is no later than playback from 0:07 reaches")
     }
 
     /// A mark from the player lists its lines in Marks; a word opens the lookup, and Clear
