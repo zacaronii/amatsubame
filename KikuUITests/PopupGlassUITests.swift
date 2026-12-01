@@ -15,7 +15,8 @@ final class PopupGlassUITests: XCTestCase {
                     app.launch()
                     let results = app.webViews.matching(identifier: "lookup.results").firstMatch
                     XCTAssertTrue(results.waitForExistence(timeout: 15), "the popup shows")
-                    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'to eat'")).firstMatch.waitForExistence(timeout: 10))
+                    XCTAssertTrue(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'to eat'")).firstMatch.waitForExistence(timeout: 30),
+                                  "the definition shows (the first launch's WebKit can be slow on CI)")
                     sleep(1)
                     let shot = XCTAttachment(screenshot: app.screenshot())
                     shot.name = "\(backdrop)-\(appearance == .dark ? "dark" : "light")-\(opacity)"
