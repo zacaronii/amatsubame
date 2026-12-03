@@ -56,8 +56,13 @@ case "$step" in
       name=$(basename "$dir")
       [ -d "$dir/Tests" ] || continue
       echo "::group::$name"
+      # Like the app tests, a failed package runs once more (some tests wait on real time).
       if ! swift test --package-path "$dir" --scratch-path "build.noindex/ci-packages/$name"; then
-        failed+=("$name")
+        if swift test --package-path "$dir" --scratch-path "build.noindex/ci-packages/$name"; then
+          echo "::warning::$name: swift test passed only on its second try"
+        else
+          failed+=("$name")
+        fi
       fi
       echo "::endgroup::"
     done

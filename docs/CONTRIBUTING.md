@@ -34,4 +34,7 @@ Tests that need `.env`, a live server or real dictionaries skip themselves witho
 and `TEST_RUNNER_UITEST_OFFLINE=1` skips the demo servers. Run those on a Mac as the app docs
 describe, along with the UI sweep and Hiku's extension lookups, which CI leaves out.
 
-A failed run keeps the app's `.xcresult` (screenshots and recordings) as an artifact for a week.
+The runners are slower than a Mac, so a failed test (or package) runs once more: failing twice
+fails the run, and passing only on the second try shows as a warning naming the test, so one
+that keeps needing it gets fixed. A failed run keeps the app's `.xcresult` (screenshots and
+recordings) as an artifact for a week.
