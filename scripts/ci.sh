@@ -79,9 +79,23 @@ case "$step" in
     [ "$app" = Hiku ] && skip+=(-skip-testing:HikuUITests/ExtensionLookupUITests)
     # Signed ad hoc ("Sign to Run Locally": no certificate, no team) rather than not at all: the
     # simulator then grants the App Group, which the shared setup and Hiku's Settings need.
+    # A failed test runs once more: CI's runners are slow enough that a UI test sometimes misses
+    # a wait it makes on a Mac. One that fails twice fails the run; one that passed only on its
+    # second try is named as a warning, so a test that keeps needing it gets looked at.
+    log="build.noindex/ci-results/$app.log"
+    status=0
     TEST_RUNNER_UITEST_OFFLINE=1 xcodebuild test -scheme "$app" \
       -destination "platform=iOS Simulator,name=$simulator,OS=latest" \
-      -resultBundlePath "$results" "${skip[@]}" "${common[@]}" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-
+      -retry-tests-on-failure -test-iterations 2 \
+      -resultBundlePath "$results" "${skip[@]}" "${common[@]}" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
+      2>&1 | tee "$log" || status=$?
+    grep -oE "Test Case '-\[[^]]+\]' failed" "$log" | sed -E "s/Test Case '-\[([^]]+)\]' failed/\1/" | sort -u |
+      while read -r test; do
+        if grep -qF "Test Case '-[$test]' passed" "$log"; then
+          echo "::warning::$app: $test passed only on its second try"
+        fi
+      done
+    exit "$status"
     ;;
   *)
     sed -n '2,15p' "$0"
