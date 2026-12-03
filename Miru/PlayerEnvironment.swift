@@ -47,13 +47,14 @@ final class PlayerEnvironment {
 
     init(database: AppDatabase, secrets: any SecretStore, mediaDirectory: URL, dictionaryDirectory: URL,
          downloadsDirectory: URL = URL.applicationSupportDirectory.appending(path: "Downloads"), backgroundDownloads: Bool = true,
-         startupError: String? = nil, sendsProgress: Bool = true, sendsCards: Bool = true, sharedSetup: SharedSetup? = nil) {
+         startupError: String? = nil, sendsProgress: Bool = true, sendsCards: Bool = true, sharedSetup: SharedSetup? = nil,
+         http: HTTPClient = HTTPClient()) {
         // Made here on the main actor (it reads the device name); the outbox handler sends off it.
         let identity = JellyfinIdentity.make(secrets: secrets)
         self.identity = identity
         common = CommonEnvironment(
             database: database, secrets: secrets, mediaDirectory: mediaDirectory, dictionaryDirectory: dictionaryDirectory,
-            startupError: startupError, sendsCards: sendsCards, sharedSetup: sharedSetup,
+            http: http, startupError: startupError, sendsCards: sendsCards, sharedSetup: sharedSetup,
             appHandlers: { context in
                 guard sendsProgress else { return [] }
                 let makeClient = Self.jellyfinClientFactory(
@@ -131,12 +132,24 @@ final class PlayerEnvironment {
         let env = ProcessInfo.processInfo.environment
         guard env["UITEST_PLAYER"] != nil else { return nil }
         let temp = URL.temporaryDirectory.appending(path: "UITest-\(UUID().uuidString)")
+        // UITEST_THEMES: signed in to a stand-in Jellyfin with one show that has openings and
+        // endings (its page opens at launch).
+        let themes = env["UITEST_THEMES"] != nil
         let environment = PlayerEnvironment(
             database: try! AppDatabase.inMemory(), secrets: InMemorySecretStore(),
             mediaDirectory: temp.appending(path: "Media"), dictionaryDirectory: temp.appending(path: "Dictionaries"),
             downloadsDirectory: temp.appending(path: "Downloads"), backgroundDownloads: false,
-            sendsProgress: false, sendsCards: false
+            sendsProgress: false, sendsCards: false,
+            http: themes ? HTTPClient(transport: UITestJellyfinThemesTransport()) : HTTPClient()
         )
+        if themes {
+            try? environment.common.secrets.setSecret("uitest", for: .jellyfinAccessToken)
+            try? environment.common.accounts.save(ServerAccount(kind: .jellyfin, baseURL: URL(string: "https://jellyfin.uitest.invalid")!,
+                                                                username: "uitest", userId: "uitest-user", serverName: "UI Test"))
+            if let series = try? JellyfinClient.decoder.decode(JellyfinItem.self, from: Data(UITestJellyfinThemesTransport.series.utf8)) {
+                environment.openSeries(series)
+            }
+        }
         if env["UITEST_TRANSCRIPT"] != nil {
             // A saved transcript, so Lines can be tested without Jellyfin.
             try? environment.transcripts.save(
@@ -294,6 +307,43 @@ final class PlayerEnvironment {
 }
 
 #if DEBUG
+/// UI tests (`UITEST_THEMES`): a Jellyfin with one show of two seasons. The show has two
+/// openings and an ending; its first season has an ending of its own.
+private struct UITestJellyfinThemesTransport: HTTPTransport {
+    static let series = #"{"Id":"uitest-series","Name":"UI Test Show","Type":"Series","ChildCount":2}"#
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = request.url ?? URL(string: "https://jellyfin.uitest.invalid")!
+        let path = url.path()
+        let theme = { (id: String, name: String) in #"{"Id":"\#(id)","Name":"\#(name)","Type":"Video","MediaType":"Video","ExtraType":"ThemeVideo","RunTimeTicks":900000000}"# }
+        let page = { (items: [String]) in #"{"Items":[\#(items.joined(separator: ","))],"TotalRecordCount":\#(items.count)}"# }
+        let themeMedia = { (items: [String]) in #"{"ThemeVideosResult":\#(page(items)),"ThemeSongsResult":{"Items":[]}}"# }
+        var status = 200
+        var body = page([])
+        if path.hasSuffix("/Items/uitest-series/ThemeMedia") {
+            body = themeMedia([theme("uitest-ed1", "Ending"), theme("uitest-op2", "Opening 2"), theme("uitest-op1", "Opening")])
+        } else if path.hasSuffix("/Items/uitest-s1/ThemeMedia") {
+            body = themeMedia([theme("uitest-s1-ed", "Ending 2")])
+        } else if path.hasSuffix("/ThemeMedia") {
+            body = themeMedia([])
+        } else if path.hasSuffix("/Items/uitest-series") {
+            body = Self.series
+        } else if path.hasSuffix("/Shows/uitest-series/Seasons") {
+            body = page([#"{"Id":"uitest-s1","Name":"Season 1","Type":"Season","IndexNumber":1}"#,
+                         #"{"Id":"uitest-s2","Name":"Season 2","Type":"Season","IndexNumber":2}"#])
+        } else if path.hasSuffix("/Shows/uitest-series/Episodes") {
+            let season = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "seasonId" }?.value ?? "uitest-s1"
+            body = page([#"{"Id":"\#(season)-e1","Name":"First Episode","Type":"Episode","SeriesId":"uitest-series","SeriesName":"UI Test Show","IndexNumber":1,"ParentIndexNumber":\#(season == "uitest-s2" ? 2 : 1),"RunTimeTicks":14400000000}"#])
+        } else if path.contains("/Images/") {
+            status = 404
+            body = ""
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                       headerFields: ["Content-Type": "application/json"])!
+        return (Data(body.utf8), response)
+    }
+}
+
 /// UI tests: Jimaku as if it had one show with two files for any episode (one SRT, one RAR).
 private struct UITestJimakuTransport: HTTPTransport {
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {

@@ -1,0 +1,14 @@
+{
+  "ThemeVideosResult": {
+    "OwnerId": "series1",
+    "TotalRecordCount": 3,
+    "StartIndex": 0,
+    "Items": [
+      {"Id": "theme-ed", "Name": "Ending", "Type": "Video", "MediaType": "Video", "ExtraType": "ThemeVideo", "RunTimeTicks": 900000000},
+      {"Id": "theme-op2", "Name": "Opening 2", "Type": "Video", "MediaType": "Video", "ExtraType": "ThemeVideo", "RunTimeTicks": 900000000},
+      {"Id": "theme-op1", "Name": "Opening", "Type": "Video", "MediaType": "Video", "ExtraType": "ThemeVideo", "RunTimeTicks": 900000000}
+    ]
+  },
+  "ThemeSongsResult": {"OwnerId": "series1", "TotalRecordCount": 0, "StartIndex": 0, "Items": []},
+  "SoundtrackSongsResult": {"OwnerId": "series1", "TotalRecordCount": 0, "StartIndex": 0, "Items": []}
+}
