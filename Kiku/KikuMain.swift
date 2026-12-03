@@ -46,6 +46,7 @@ struct KikuApp: App {
                 environment.common.syncNow(retryWaiting: true)
                 environment.retryConnections()
                 Task { await environment.renewDemo() }
+                Task { await environment.renewAudiobookshelfSignIn() }
             case .background:
                 scheduleOutboxRefresh()
                 environment.common.statsSync.send()

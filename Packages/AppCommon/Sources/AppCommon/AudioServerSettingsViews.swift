@@ -25,6 +25,15 @@ public struct AudiobookshelfSettingsView: View {
                     .urlEntry()
                     .disabled(model.isSignedIn)
             }
+            if model.sessionExpired {
+                Section {
+                    Label("Your sign-in expired", systemImage: "person.crop.circle.badge.exclamationmark")
+                        .foregroundStyle(.orange)
+                        .accessibilityIdentifier("audiobookshelf.sessionExpired")
+                } footer: {
+                    Text("Audiobookshelf no longer accepts the sign-in \(appName) kept. Sign in again to carry on; downloads, progress waiting to be sent and settings are kept. An API key never expires this way.")
+                }
+            }
             if !model.isSignedIn {
                 Section {
                     Picker("Sign In With", selection: $model.method) {
@@ -60,12 +69,15 @@ public struct AudiobookshelfSettingsView: View {
                     ConnectionTestRow(status: model.status, disabled: model.status == .working) { Task { await model.testConnection() } }
                     ConfirmedRemoveButton.signOut("Audiobookshelf") { model.signOut() }
                 } else {
-                    Button("Sign In") { Task { await model.signIn() } }
+                    Button(model.sessionExpired ? "Sign In Again" : "Sign In") { Task { await model.signIn() } }
                         .textButtonTint()
                         .disabled(!model.canSignIn)
                         .accessibilityIdentifier("audiobookshelf.signIn")
                     ConnectionTestRow(status: model.status, disabled: model.urlText.isEmpty || model.status == .working) {
                         Task { await model.testConnection() }
+                    }
+                    if model.sessionExpired {
+                        ConfirmedRemoveButton.signOut("Audiobookshelf") { model.signOut() }
                     }
                 }
             }

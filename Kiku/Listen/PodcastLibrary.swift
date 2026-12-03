@@ -57,6 +57,9 @@ final class PodcastLibrary {
     private(set) var error: String?
     /// Audiobookshelf couldn't be reached: the shelves are the saved copy, and only downloads play.
     private(set) var isOffline = false
+    /// Audiobookshelf refused the sign-in Kiku kept (`ConnectionError.sessionExpired`): signing
+    /// in again in Settings brings everything back.
+    private(set) var sessionExpired = false
     /// Shows with unplayed episodes since the newest one started, from the newest episodes list.
     private(set) var newCounts: [String: Int] = [:]
     @ObservationIgnored private weak var environment: KikuEnvironment?
@@ -168,6 +171,7 @@ final class PodcastLibrary {
         newCounts = [:]
         error = nil
         isOffline = false
+        sessionExpired = false
         restored = true
     }
 
@@ -215,6 +219,7 @@ final class PodcastLibrary {
             }
             error = nil
             isOffline = false
+            sessionExpired = false
             await loadStatuses(newEpisodes.map(\.episode) + continueListening.map(\.episode))
             save()
             environment.autoDownloads.schedule()
@@ -223,6 +228,7 @@ final class PodcastLibrary {
         } catch let failure {
             if !failure.isCancellation { error = failure.localizedDescription }
             isOffline = Self.isOffline(failure)
+            noteSignIn(failure)
         }
     }
 
@@ -249,6 +255,10 @@ final class PodcastLibrary {
         if let data = try? JSONEncoder().encode(saved) { try? cache.save(data, for: "home") }
     }
 
+    private func noteSignIn(_ failure: any Error) {
+        if (failure as? ConnectionError) == .sessionExpired { sessionExpired = true }
+    }
+
     private static func isOffline(_ error: any Error) -> Bool {
         switch error as? ConnectionError {
         case .unreachable, .timeout: true
@@ -270,6 +280,7 @@ final class PodcastLibrary {
             let episodes = (item.media.episodes ?? []).sorted { ($0.publishedAt ?? 0) > ($1.publishedAt ?? 0) }
             showEpisodes[itemId] = episodes
             isOffline = false
+            sessionExpired = false
             if let data = try? JSONEncoder().encode(episodes) { try? cache.save(data, for: "show:\(itemId)") }
             item.media.episodes = nil
             if let index = shows.firstIndex(where: { $0.id == itemId }) { shows[index] = item } else { shows.append(item) }
@@ -277,6 +288,7 @@ final class PodcastLibrary {
         } catch let failure {
             if !failure.isCancellation { error = failure.localizedDescription }
             isOffline = Self.isOffline(failure)
+            noteSignIn(failure)
             if showEpisodes[itemId] == nil {
                 showEpisodes[itemId] = environment.downloadedEntries.filter { $0.itemId == itemId }.map(\.episode)
             }
@@ -306,6 +318,7 @@ final class PodcastLibrary {
             if let data = try? JSONEncoder().encode(book) { try? cache.save(data, for: "book:\(itemId)") }
         } catch let failure {
             if !failure.isCancellation { isOffline = Self.isOffline(failure) }
+            noteSignIn(failure)
         }
         return bookDetails[itemId]
     }
