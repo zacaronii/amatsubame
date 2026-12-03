@@ -65,6 +65,24 @@ import WebKit
         _ = try await view.evaluateJavaScript("\(Self.host).dispatchEvent(new MouseEvent('\(event)')); true")
     }
 
+    /// Waits (up to 5 s) for the popup to close: on a busy machine the grace timer can fire late.
+    func closes(_ view: WKWebView) async throws -> Bool {
+        for _ in 0..<100 {
+            if try await !isOpen(view) { return true }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        return false
+    }
+
+    /// Runs `then` in the page `delay` ms after the pointer leaves the popup. The page's own timer
+    /// keeps the order against the grace timer however slowly this test's round trips go.
+    func leave(_ view: WKWebView, thenAfter delay: Int, _ then: String) async throws {
+        _ = try await view.evaluateJavaScript("""
+            (() => { const h = \(Self.host); h.dispatchEvent(new MouseEvent('mouseleave'));
+              setTimeout(() => { \(then) }, \(delay)); return true; })()
+            """)
+    }
+
     /// Moves the pointer on the page itself, well away from the popup.
     func moveOnPage(_ view: WKWebView) async throws {
         _ = try await view.evaluateJavaScript("""
@@ -75,19 +93,15 @@ import WebKit
     @Test func leavingAfterBeingInsideCloses() async throws {
         let view = try await page(closeOnPointerExit: true)
         try await send(view, "mouseenter")
-        try await send(view, "mouseleave")
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(try await isOpen(view), "a moment's grace first")
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(try await !isOpen(view))
+        try await leave(view, thenAfter: 100, "window.openDuringGrace = \(Self.host).style.display !== 'none';")
+        #expect(try await closes(view))
+        #expect(try await view.evaluateJavaScript("window.openDuringGrace === true") as? Bool == true, "a moment's grace first")
     }
 
     @Test func comingBackInTimeKeepsItOpen() async throws {
         let view = try await page(closeOnPointerExit: true)
         try await send(view, "mouseenter")
-        try await send(view, "mouseleave")
-        try await Task.sleep(for: .milliseconds(100))
-        try await send(view, "mouseenter")
+        try await leave(view, thenAfter: 100, "\(Self.host).dispatchEvent(new MouseEvent('mouseenter'));")
         try await Task.sleep(for: .milliseconds(400))
         #expect(try await isOpen(view))
     }
@@ -106,8 +120,7 @@ import WebKit
         let view = try await page(closeOnPointerExit: true)
         try await send(view, "mouseenter")
         try await moveOnPage(view)
-        try await Task.sleep(for: .milliseconds(400))
-        #expect(try await !isOpen(view))
+        #expect(try await closes(view))
     }
 
     @Test func offByTheSettingStaysOpen() async throws {
