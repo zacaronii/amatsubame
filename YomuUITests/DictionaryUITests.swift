@@ -39,7 +39,9 @@ final class DictionaryUITests: XCTestCase {
 
         let results = app.webViews.firstMatch
         XCTAssertTrue(results.waitForExistence(timeout: 20))
-        XCTAssertTrue(results.staticTexts["causative"].waitForExistence(timeout: 20), "deinflection trace shown")
+        // iOS 27's WebKit reads the whole trace ("causative « potential or passive « …") as one text.
+        XCTAssertTrue(results.staticTexts.matching(NSPredicate(format: "label CONTAINS 'causative'")).firstMatch.waitForExistence(timeout: 20),
+                      "deinflection trace shown")
         XCTAssertTrue(results.staticTexts.matching(NSPredicate(format: "label CONTAINS 'べる'")).firstMatch.exists, "headword 食べる shown")
         XCTAssertTrue(results.staticTexts["[2]"].exists, "pitch accent shown")
         if !usesRealDictionaries {
@@ -62,7 +64,8 @@ final class DictionaryUITests: XCTestCase {
         app.buttons["search.sentenceDone"].tap()
 
         let text = app.webViews.staticTexts["昨日映画を見た"].firstMatch
-        XCTAssertTrue(text.waitForExistence(timeout: 10))
+        // A cold WebKit start can take a while on CI before the page's text is reachable.
+        XCTAssertTrue(text.waitForExistence(timeout: 30), "the sentence shows")
         // 映 is the third of seven characters.
         text.coordinate(withNormalizedOffset: CGVector(dx: 2.5 / 7, dy: 0.5)).tap()
         let popup = app.webViews.element(boundBy: 1)

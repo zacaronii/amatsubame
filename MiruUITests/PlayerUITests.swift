@@ -144,8 +144,8 @@ final class PlayerUITests: XCTestCase {
         XCTAssertEqual(lines.element(boundBy: 2).label, "どこで生れたかとんと見当がつかぬ。", "line breaks dropped for lookups")
 
         app.navigationBars.buttons.firstMatch.tap()
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 5))
+        let search = app.revealedSearchField(timeout: 5)
+        XCTAssertTrue(search.exists)
         search.tap()
         search.typeText("見当")
         let result = app.descendants(matching: .any)["lines.result"].firstMatch

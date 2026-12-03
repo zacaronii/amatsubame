@@ -230,8 +230,12 @@ struct HangingHandler: OutboxHandler {
 
         let before = Date()
         await worker.drain()
+        let after = Date()
         let retry = try #require(await worker.scheduledRetry)
-        #expect(abs(retry.timeIntervalSince(before) - OutboxStore.backoff(afterAttempts: 1)) < 5)
+        // The backoff from the failed send, which happened during the drain (however long a busy
+        // machine makes that).
+        let backoff = OutboxStore.backoff(afterAttempts: 1)
+        #expect(retry >= before.addingTimeInterval(backoff - 1) && retry <= after.addingTimeInterval(backoff + 1))
         #expect(try store.nextAttemptDate(kinds: [.ankiNote]) == retry)
         #expect(try store.nextAttemptDate(kinds: [.kavitaProgress]) == nil)
     }
