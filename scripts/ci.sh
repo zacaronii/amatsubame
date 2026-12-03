@@ -83,6 +83,7 @@ case "$step" in
     # a wait it makes on a Mac. One that fails twice fails the run; one that passed only on its
     # second try is named as a warning, so a test that keeps needing it gets looked at.
     log="build.noindex/ci-results/$app.log"
+    mkdir -p build.noindex/ci-results
     status=0
     TEST_RUNNER_UITEST_OFFLINE=1 xcodebuild test -scheme "$app" \
       -destination "platform=iOS Simulator,name=$simulator,OS=latest" \
@@ -94,7 +95,7 @@ case "$step" in
         if grep -qF "Test Case '-[$test]' passed" "$log"; then
           echo "::warning::$app: $test passed only on its second try"
         fi
-      done
+      done || true
     exit "$status"
     ;;
   *)
