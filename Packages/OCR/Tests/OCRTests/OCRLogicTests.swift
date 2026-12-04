@@ -507,3 +507,36 @@ import CoreML
         #expect(exact == 13, "\(exact) of 13 taps land with the measured places")
     }
 }
+
+/// The decoder's loops (made-up token ids): cut back, while real repeats are left alone.
+@Suite struct DecodingLoopTests {
+    @Test func aLongRunOfOneTokenIsCutBack() {
+        // に ゃ then 〜 two hundred times.
+        let tokens: [Int32] = [10, 11] + Array(repeating: 12, count: 200)
+        #expect(DecodingLoop.trimmed(tokens) == [10, 11, 12, 12, 12])
+    }
+
+    @Test func aLoopingUnitOfSeveralTokensIsCutBack() {
+        // 「お」 then ア ッ repeating.
+        let tokens: [Int32] = [5] + Array(repeating: [20, 21], count: 40).flatMap { $0 }
+        #expect(DecodingLoop.trimmed(tokens) == [5, 20, 21, 20, 21, 20, 21])
+        let units: [Int32] = [7, 8] + Array(repeating: [30, 31, 32, 33], count: 6).flatMap { $0 }
+        #expect(DecodingLoop.trimmed(units) == [7, 8] + Array(repeating: [30, 31, 32, 33], count: 3).flatMap { $0 })
+    }
+
+    @Test func realRepeatsAreKept() {
+        // ぎ ゃ then ten あ: a scream.
+        let scream: [Int32] = [40, 41] + Array(repeating: 42, count: 10) + [43, 43]
+        #expect(DecodingLoop.loop(in: scream) == nil)
+        #expect(DecodingLoop.trimmed(scream) == scream)
+        // は × 19 and ドキ × 9: just under the run.
+        let laugh: [Int32] = Array(repeating: 50, count: 19)
+        #expect(DecodingLoop.trimmed(laugh) == laugh)
+        let heart: [Int32] = Array(repeating: [60, 61], count: 9).flatMap { $0 }
+        #expect(DecodingLoop.trimmed(heart) == heart)
+        // A loop only counts at the end (what the decoder is still producing).
+        let ended: [Int32] = Array(repeating: 70, count: 25) + [71]
+        #expect(DecodingLoop.loop(in: ended) == nil)
+        #expect(DecodingLoop.trimmed([]) == [])
+    }
+}

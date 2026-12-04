@@ -162,7 +162,8 @@ public actor OCRPipeline {
         return tokenizer.decode(try decode(hidden))
     }
 
-    /// Greedy decoding: feed the tokens so far, take the most likely next token, stop at [SEP].
+    /// Greedy decoding: feed the tokens so far, take the most likely next token, stop at [SEP],
+    /// or when the decoder has fallen into a loop (cut back to a few repeats).
     func decode(_ hidden: MLMultiArray, maxLength: Int = 300) throws -> [Int32] {
         var ids: [Int32] = [MangaOCRTokenizer.startToken]
         while ids.count < maxLength {
@@ -181,8 +182,9 @@ public actor OCRPipeline {
             for index in scores.indices where scores[index] > scores[Int(next)] { next = Int32(index) }
             if next == MangaOCRTokenizer.endToken { break }
             ids.append(next)
+            if DecodingLoop.loop(in: Array(ids.dropFirst())) != nil { break }
         }
-        return Array(ids.dropFirst())
+        return DecodingLoop.trimmed(Array(ids.dropFirst()))
     }
 }
 
