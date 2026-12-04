@@ -69,6 +69,10 @@ public struct OCRBlock: Codable, Equatable, Hashable, Sendable {
     /// Whether `cells` were all found in the lettering (they can be drawn on the page) or are
     /// a best guess (enough to aim a tap by).
     public var cellsExact: Bool?
+    /// Which characters' places were found in the lettering when not all were (a line that fit
+    /// glyph for glyph in a block that didn't): one per `Character` of `text`. Nil on pages
+    /// measured before this was kept.
+    public var exactCells: [Bool]?
     /// The `TextLines.version` that measured `lines` and `cells`.
     public var measured: Int?
 
@@ -77,7 +81,17 @@ public struct OCRBlock: Codable, Equatable, Hashable, Sendable {
         lines = layout.lines.map(NormalizedRect.init)
         cells = layout.cells.map(NormalizedRect.init)
         cellsExact = layout.exact
+        exactCells = layout.exactCells.isEmpty ? nil : layout.exactCells
         measured = TextLines.version
+    }
+
+    /// Whether the places of characters `range` were all found in the lettering, so they can
+    /// be marked on the page.
+    public func cellsAreExact(_ range: Range<Int>) -> Bool {
+        guard let cells, cells.count == text.count, !range.isEmpty, range.upperBound <= cells.count else { return false }
+        if cellsExact == true { return true }
+        guard let exactCells, exactCells.count == cells.count else { return false }
+        return range.allSatisfy { exactCells[$0] }
     }
 
     /// Where each character is, measured if it was and estimated otherwise: what taps are
