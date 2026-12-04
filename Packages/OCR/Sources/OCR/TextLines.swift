@@ -7,7 +7,7 @@ import Foundation
 /// over the box is wrong whenever the columns differ in length or there's furigana.
 public enum TextLines {
     /// Raised when the measuring changes, so pages measured by an older one are measured again.
-    public static let version = 3
+    public static let version = 4
 
     /// The block's picture as ink, addressed across the lines (`a`: x for vertical text) and
     /// along them (`l`).
@@ -223,22 +223,45 @@ public enum TextLines {
     }
 
     /// `exact` when every line had exactly as many glyphs as characters, so nothing was guessed.
-    static func cellsByGaps(ink: Ink, lines: [CGRect], count: Int) -> (cells: [CGRect], exact: Bool) {
-        guard count > 0, !lines.isEmpty, lines.count <= count else { return ([], false) }
+    /// `exactCells` marks the characters of the lines that did, when they are certainly those
+    /// lines' characters: every line before (or every line after) fit as well, so none of the
+    /// text was given to the wrong line.
+    /// `text`, when given, shares the characters among the lines by length with 『』、。 counted
+    /// as half a square, as they're drawn; without it each character counts as a square.
+    /// `squares`: each line's squares on the grid, when one was found: a line then fits only if
+    /// they agree with its characters as well (the squares go by the pitch, so a character in
+    /// pieces, ニ, doesn't throw them off as it does the gaps).
+    static func cellsByGaps(ink: Ink, lines: [CGRect], count: Int, text: [Character] = [], squares: [Int]? = nil)
+        -> (cells: [CGRect], exact: Bool, exactCells: [Bool]) {
+        // 『』、。 are drawn half a square long in some lettering and a whole square in other:
+        // the characters are shared among the lines both ways, and the way more lines fit wins.
+        let lengths = lines.map { ink.vertical ? $0.height : $0.width }
+        let plain = cellsByGaps(ink: ink, lines: lines, count: count, text: text, squares: squares,
+                                counts: TextLayout.characterCounts(lengths, total: count))
+        guard text.count == count, text.contains(where: isShort) else { return plain }
+        let halves = cellsByGaps(ink: ink, lines: lines, count: count, text: text, squares: squares,
+                                 counts: sharedByLength(lengths, weights: text.map { isShort($0) ? 0.5 : 1 }))
+        return halves.exactCells.filter { $0 }.count > plain.exactCells.filter { $0 }.count ? halves : plain
+    }
+
+    /// The places with `counts` characters on each line.
+    private static func cellsByGaps(ink: Ink, lines: [CGRect], count: Int, text: [Character], squares: [Int]?, counts: [Int])
+        -> (cells: [CGRect], exact: Bool, exactCells: [Bool]) {
+        let none: ([CGRect], Bool, [Bool]) = ([], false, [])
+        guard count > 0, !lines.isEmpty, lines.count <= count else { return none }
         let vertical = ink.vertical
         let across = ink.across, along = ink.along
         func isInk(_ a: Int, _ l: Int) -> Bool { ink.isInk(a, l) }
-        var exact = true
-        let counts = TextLayout.characterCounts(lines.map { vertical ? $0.height : $0.width }, total: count)
-        var cells: [CGRect] = []
-        for (line, characters) in zip(lines, counts) {
+        // Each line's span and its glyphs along it: stretches with ink, parted by places with
+        // none across the line's whole thickness.
+        struct Measured { var line: CGRect, a0: Int, a1: Int, l0: Int, l1: Int, profile: [Int], glyphs: [ClosedRange<Int>] }
+        var measured: [Measured] = []
+        for line in lines {
             let a0 = max(0, Int(((vertical ? line.minX : line.minY) * CGFloat(across)).rounded()))
             let a1 = min(across, Int(((vertical ? line.maxX : line.maxY) * CGFloat(across)).rounded()))
             let l0 = max(0, Int(((vertical ? line.minY : line.minX) * CGFloat(along)).rounded()))
             let l1 = min(along, Int(((vertical ? line.maxY : line.maxX) * CGFloat(along)).rounded()))
-            guard characters > 0, a1 > a0, l1 > l0 else { return ([], false) }
-            // The glyphs along the line: stretches with ink, parted by places with none across
-            // the line's whole thickness.
+            guard a1 > a0, l1 > l0 else { return none }
             var profile = [Int](repeating: 0, count: l1 - l0)
             for l in l0..<l1 {
                 for a in a0..<a1 where isInk(a, l) { profile[l - l0] += 1 }
@@ -254,12 +277,31 @@ public enum TextLines {
                 }
             }
             if let from = start { glyphs.append(from...(l1 - 1)) }
-            guard !glyphs.isEmpty else { return ([], false) }
-            if glyphs.count != characters { exact = false }
+            guard !glyphs.isEmpty else { return none }
+            measured.append(Measured(line: line, a0: a0, a1: a1, l0: l0, l1: l1, profile: profile, glyphs: glyphs))
+        }
+        guard counts.count == lines.count, counts.reduce(0, +) == count else { return none }
+        var fits: [Bool] = []
+        var cells: [CGRect] = []
+        var first = 0
+        for (item, characters) in zip(measured, counts) {
+            // A wave dash is often hand-drawn in pieces, which can make up for a misread
+            // character: a line with one is never taken as fitting by its gaps.
+            let own = text.count == count ? Array(text[first..<(first + characters)]) : []
+            let waved = own.contains { "〜～〰".contains($0) }
+            let number = fits.count
+            let onGrid = squares.map { squares in
+                number < squares.count && abs(Double(squares[number]) - own.reduce(0.0) { $0 + squareShare($1) }) <= 0.5
+            } ?? true
+            first += characters
+            let (line, l0, l1, profile) = (item.line, item.l0, item.l1, item.profile)
+            var glyphs = item.glyphs
+            guard characters > 0 else { return none }
+            let pieces = glyphs.count
             // More pieces than characters: some characters are in parts (い, ふ, 二, a colon
             // after its word). The parts of one character are the closest together, and together
             // no longer than a character is: the line is about one character thick.
-            let thickness = a1 - a0
+            let thickness = item.a1 - item.a0
             while glyphs.count > characters {
                 func gap(_ index: Int) -> Int { glyphs[index + 1].lowerBound - glyphs[index].upperBound }
                 func whole(_ index: Int) -> Int { glyphs[index + 1].upperBound - glyphs[index].lowerBound + 1 }
@@ -269,6 +311,9 @@ public enum TextLines {
                 glyphs[index] = glyphs[index].lowerBound...glyphs[index + 1].upperBound
                 glyphs.remove(at: index + 1)
             }
+            // It fits only when every character is a glyph of its own: merging pieces could as
+            // well hide a character that was misread.
+            fits.append(pieces == characters && !waved && onGrid)
             // Fewer: some glyphs touch (bold lettering). Each stretch holds its share of the
             // characters by its length, cut where the ink is thinnest near an even cut.
             let shares = glyphs.count == characters
@@ -289,7 +334,7 @@ public enum TextLines {
                 // To the middle of the gap before the next stretch.
                 cuts.append(index < glyphs.count - 1 ? Double(glyph.upperBound + 1 + glyphs[index + 1].lowerBound) / 2 : Double(l1))
             }
-            guard cuts.count == characters + 1 else { return ([], false) }
+            guard cuts.count == characters + 1 else { return none }
             for index in 0..<characters {
                 let from = CGFloat(min(cuts[index], Double(l1))) / CGFloat(along)
                 let to = CGFloat(min(max(cuts[index + 1], cuts[index]), Double(l1))) / CGFloat(along)
@@ -298,7 +343,13 @@ public enum TextLines {
                     : CGRect(x: from, y: line.minY, width: to - from, height: line.height))
             }
         }
-        return cells.count == count ? (cells, exact) : ([], false)
+        guard cells.count == count else { return none }
+        let exact = !fits.contains(false)
+        let exactCells = zip(counts, fits.indices).flatMap { characters, line in
+            let trusted = fits[line] && (!fits[..<line].contains(false) || !fits[(line + 1)...].contains(false))
+            return Array(repeating: trusted, count: characters)
+        }
+        return (cells, exact, exactCells)
     }
 
     /// The lines of a block cut out of its page.
@@ -313,6 +364,13 @@ public enum TextLines {
         /// Whether every character was found in the lettering (the places can be drawn on the
         /// page), or the places are a best guess (good enough to aim a tap by).
         public var exact = false
+        /// Which characters' places were found in the lettering, one per cell: all of them when
+        /// `exact`, else the lines that fit glyph for glyph (and whose characters are certainly
+        /// theirs). Those can be marked on the page even when the block as a whole can't.
+        public var exactCells: [Bool] = []
+
+        /// How many characters' places were found.
+        var exactCount: Int { exact ? cells.count : exactCells.filter { $0 }.count }
     }
 
     /// A block's orientation, text and layout. `TextOrientation` guesses from the box's shape and
@@ -348,6 +406,14 @@ public enum TextLines {
         let width = max(4, Int(padded.width * scale)), height = max(4, Int(padded.height * scale))
         guard let gray = ImagePreprocessing.grayPixels(crop, width: width, height: height) else { return Layout() }
         var layout = layout(gray: gray, width: width, height: height, vertical: vertical, text: text, clearingEdges: true)
+        // Lettering on black or on tone is often dark strokes in a thick white halo: the halos
+        // are then the smaller side, and taken for the ink they join a whole line into one.
+        // Measured the other way round, the strokes are the ink. (Never on a light picture: the
+        // other way round, the holes in the letters would be taken for ink.)
+        if !layout.exact, !text.isEmpty, !inkIsDark(gray) {
+            let other = Self.layout(gray: gray, width: width, height: height, vertical: vertical, text: text, clearingEdges: true, inverted: true)
+            if other.exactCount > layout.exactCount { layout = other }
+        }
         // From the larger picture's unit square back to the block's.
         func inBlock(_ rect: CGRect) -> CGRect {
             let x = (rect.minX * padded.width + padded.minX - pixels.minX) / pixels.width
@@ -360,13 +426,18 @@ public enum TextLines {
         // A place wholly outside the block isn't one a tap can reach or a mark can show.
         layout.cells = cells.contains { $0.isNull || $0.isEmpty } ? [] : cells
         if layout.cells.isEmpty { layout.exact = false }
+        layout.exactCells = layout.cells.isEmpty ? [] : layout.exact ? Array(repeating: true, count: layout.cells.count)
+            : layout.exactCells.count == layout.cells.count ? layout.exactCells : Array(repeating: false, count: layout.cells.count)
         return layout
     }
 
-    public static func layout(gray: [UInt8], width: Int, height: Int, vertical: Bool, text: String, clearingEdges: Bool = false) -> Layout {
+    /// `inverted` takes the larger side of the threshold as the ink (dark strokes in white halos
+    /// on black), keeping only what doesn't run off the picture's edge.
+    public static func layout(gray: [UInt8], width: Int, height: Int, vertical: Bool, text: String, clearingEdges: Bool = false,
+                              inverted: Bool = false) -> Layout {
         guard width > 2, height > 2, gray.count == width * height else { return Layout() }
-        var mask = inkMask(gray)
-        if clearingEdges { clearEdges(&mask, width: width, height: height) }
+        var mask = inkMask(gray, inverted: inverted)
+        if clearingEdges { clearEdges(&mask, width: width, height: height, anyPaper: inverted) }
         let ink = Ink(mask: mask, width: width, height: height, vertical: vertical)
         let characters = Array(text)
         var (lines, size) = found(in: ink, characterCount: characters.count)
@@ -418,6 +489,17 @@ public enum TextLines {
             // Nearly: the squares are still where the characters are, give or take one.
             let squares = grid.cells.count, count = characters.count
             if squares > 0, abs(squares - count) <= max(1, count / 6) {
+                // Some lines may still fit glyph for glyph, and agree with their squares (a line
+                // with 『』 drawn half a square long throws the grid off, not its neighbours):
+                // those can be marked.
+                let byGaps = cellsByGaps(ink: ink, lines: layout.lines, count: count, text: characters,
+                                         squares: lines.indices.map { line in grid.cells.filter { $0.line == line }.count })
+                if byGaps.exactCells.contains(true) {
+                    layout.cells = byGaps.cells
+                    layout.exact = byGaps.exact
+                    layout.exactCells = byGaps.exactCells
+                    return layout
+                }
                 layout.cells = rects((0..<count).map { index in
                     let square = grid.cells[min(squares - 1, index * squares / count)]
                     return Place(across: square.across, from: square.from, to: square.to)
@@ -427,9 +509,10 @@ public enum TextLines {
         }
         // Lettering that isn't on a grid (Latin letters, a hand-drawn title), or text that was
         // read differently from what's drawn: the glyphs by the gaps between them.
-        let byGaps = cellsByGaps(ink: ink, lines: layout.lines, count: characters.count)
+        let byGaps = cellsByGaps(ink: ink, lines: layout.lines, count: characters.count, text: characters)
         layout.cells = byGaps.cells
         layout.exact = byGaps.exact
+        layout.exactCells = byGaps.exactCells
         return layout
     }
 
@@ -519,8 +602,8 @@ public enum TextLines {
     }
 
     /// The text's characters matched to the grid's squares. Most take a square each; a few are
-    /// set otherwise: a row of dots is drawn as … in a square (or two), and ！？ or two digits
-    /// share one. Nil when the text and the squares can't be matched, so one was misread.
+    /// set otherwise: a row of dots is drawn as … in a square (or two), and ！？ or up to four
+    /// digits share one. Nil when the text and the squares can't be matched, so one was misread.
     static func placed(_ characters: [Character], in squares: [Square], pitch: Double, vertical: Bool) -> (places: [Place], cost: Int)? {
         // Units of the text, each with the numbers of squares it may take (likeliest first).
         struct Unit {
@@ -544,13 +627,19 @@ public enum TextLines {
                 // Three dots to a square is how … is drawn; a dot to a square is the other way.
                 let few = Int((Double(count) / 3).rounded(.up))
                 units.append(Unit(count: count, squares: (few...count).map { ($0, $0 == few || $0 == count ? 0 : $0 == few + 1 ? 1 : 2) }, dots: true))
-            } else if vertical, isMark(characters[index]), end < characters.count, isMark(characters[end]) {
+            } else if isMark(characters[index]), end < characters.count, isMark(characters[end]) {
+                // ！！ or ！？ in one square: side by side across a column, one after the other
+                // along a row.
                 end += 1
-                units.append(Unit(count: 2, squares: [(1, 0), (2, 0)], sideBySide: true))
-            } else if vertical, isDigit(characters[index]), end < characters.count, isDigit(characters[end]),
-                      end + 1 >= characters.count || !isDigit(characters[end + 1]) {
-                end += 1
-                units.append(Unit(count: 2, squares: [(1, 0), (2, 0)], sideBySide: true))
+                units.append(Unit(count: 2, squares: [(1, 0), (2, 0)], sideBySide: vertical))
+            } else if vertical, isDigit(characters[index]) {
+                // Two to four digits set across in one square of a column (100円, 1800円), or a
+                // square each.
+                while end < characters.count, isDigit(characters[end]) { end += 1 }
+                let count = end - index
+                units.append(count == 1 ? Unit(count: 1, squares: [(1, 0)])
+                    : count <= 4 ? Unit(count: count, squares: [(1, 0), (count, 0)], sideBySide: true)
+                    : Unit(count: count, squares: [(count, 0)]))
             } else if isDash(characters[index]) {
                 // A long dash is often drawn two squares long.
                 units.append(Unit(count: 1, squares: [(1, 0), (2, 1)]))
@@ -601,7 +690,7 @@ public enum TextLines {
                 // A long dash: its squares together.
                 places.append(Place(across: first.across, from: first.from, to: last.to))
             } else {
-                // Dots: shares of their squares along the line.
+                // Dots, or ！？ in a row: shares of their squares along the line.
                 let length = (last.to - first.from) / CGFloat(unit.count)
                 places += (0..<unit.count).map { Place(across: first.across, from: first.from + length * CGFloat($0), to: first.from + length * CGFloat($0 + 1)) }
             }
@@ -612,7 +701,9 @@ public enum TextLines {
     /// Leaves only the lettering's ink: not what runs off the picture's edge (the bubble's
     /// outline, the art around it), and not what's beyond it (screen tone past the outline in
     /// the block's corners), which doesn't touch the paper the lettering is on.
-    static func clearEdges(_ mask: inout [Bool], width: Int, height: Int) {
+    /// `anyPaper`: ink next to any background counts as on paper (the halos round dark strokes
+    /// on black are many separate pieces of paper).
+    static func clearEdges(_ mask: inout [Bool], width: Int, height: Int, anyPaper: Bool = false) {
         // The paper: the largest stretch of background.
         var label = [Int32](repeating: 0, count: mask.count)
         var paper: Int32 = 0, most = 0, next: Int32 = 0
@@ -650,7 +741,7 @@ public enum TextLines {
                         let other = (y + dy) * width + x + dx
                         if mask[other] {
                             if !seen[other] { seen[other] = true; stack.append(other) }
-                        } else if label[other] == paper {
+                        } else if anyPaper || label[other] == paper {
                             onPaper = true
                         }
                     }
@@ -662,9 +753,53 @@ public enum TextLines {
         }
     }
 
+    /// The number of characters on each line when they're shared by length and each takes
+    /// `weights` squares: the text is cut where its running length is nearest each line's end.
+    /// Every line gets at least one.
+    static func sharedByLength(_ lengths: [CGFloat], weights: [Double]) -> [Int] {
+        let total = lengths.reduce(0, +), weight = weights.reduce(0, +)
+        guard total > 0, !lengths.isEmpty, weights.count >= lengths.count else { return [] }
+        var running = [0.0]
+        for w in weights { running.append(running.last! + w) }
+        var cuts = [0], reached: CGFloat = 0
+        for (line, length) in lengths.enumerated().dropLast() {
+            reached += length
+            let target = weight * Double(reached / total)
+            let low = cuts.last! + 1, high = weights.count - (lengths.count - 1 - line)
+            let cut = (low...max(low, high)).min { abs(running[$0] - target) < abs(running[$1] - target) } ?? low
+            cuts.append(cut)
+        }
+        cuts.append(weights.count)
+        return zip(cuts, cuts.dropFirst()).map { $1 - $0 }
+    }
+
+    /// How much of a square a character usually takes: half for 『』、。, a third for a dot of
+    /// …, else one.
+    static func squareShare(_ character: Character) -> Double {
+        isShort(character) ? 0.5 : "．.・…‥".contains(character) ? 1.0 / 3 : 1
+    }
+
+    /// Characters set half a square long in vertical lettering.
+    static func isShort(_ character: Character) -> Bool { "『』「」（）〈〉《》【】〔〕、。".contains(character) }
+
+    /// Whether Otsu's threshold takes the dark side as the ink (dark lettering on a light picture).
+    static func inkIsDark(_ gray: [UInt8]) -> Bool {
+        let threshold = otsu(gray)
+        return gray.reduce(0) { $0 + ($1 <= threshold ? 1 : 0) } * 2 <= gray.count
+    }
+
     /// True where a pixel is lettering: the darker or lighter side of Otsu's threshold,
-    /// whichever is the smaller part of the picture (white text on black counts too).
-    static func inkMask(_ gray: [UInt8]) -> [Bool] {
+    /// whichever is the smaller part of the picture (white text on black counts too), or with
+    /// `inverted` the larger.
+    static func inkMask(_ gray: [UInt8], inverted: Bool = false) -> [Bool] {
+        let threshold = otsu(gray)
+        let dark = gray.reduce(0) { $0 + ($1 <= threshold ? 1 : 0) }
+        let inkIsDark = (dark * 2 <= gray.count) != inverted
+        return gray.map { ($0 <= threshold) == inkIsDark }
+    }
+
+    /// Otsu's threshold: the gray level that best parts the picture in two.
+    static func otsu(_ gray: [UInt8]) -> Int {
         var histogram = [Int](repeating: 0, count: 256)
         for value in gray { histogram[Int(value)] += 1 }
         let total = gray.count
@@ -682,8 +817,6 @@ public enum TextLines {
                 threshold = level
             }
         }
-        let dark = gray.reduce(0) { $0 + ($1 <= threshold ? 1 : 0) }
-        let inkIsDark = dark * 2 <= total
-        return gray.map { ($0 <= threshold) == inkIsDark }
+        return threshold
     }
 }

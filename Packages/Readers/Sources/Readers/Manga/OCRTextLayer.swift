@@ -145,9 +145,9 @@ extension OCRTextLayer {
     /// The rects to tint for characters `range` of a block drawn in `rect`: one per line the
     /// word runs over, a little larger than the ink.
     static func marks(_ block: OCRBlock, range: Range<Int>, in rect: CGRect) -> [CGRect] {
-        // Only where each character's place was measured in the lettering: a mark that's a
-        // guess is worse than none.
-        guard block.cellsExact == true, let measured = block.cells, measured.count == block.text.count else { return [] }
+        // Only where each of the word's characters was found in the lettering (the whole block,
+        // or the lines of it that fit glyph for glyph): a mark that's a guess is worse than none.
+        guard block.cellsAreExact(range), let measured = block.cells, measured.count == block.text.count else { return [] }
         let cells = measured.map(\.cgRect)
         var marks: [CGRect] = []
         for index in range where cells.indices.contains(index) {
