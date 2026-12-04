@@ -159,6 +159,74 @@ import Testing
         #expect(await service.cachedPage(chapterId: 7, page: 0) == measured, "and kept")
     }
 
+    /// A page read before decoder loops were cut keeps them in its cached text: opening it cuts
+    /// them back as the decoder now does and measures that block again, with no models; the
+    /// page's other blocks are left as they were.
+    @Test func pagesReadBeforeHaveTheirLoopsCut() async throws {
+        let cache = OCRCache(database: try AppDatabase.inMemory(), modelVersion: "v1")
+        let service = OCRService(cache: cache, storeDirectory: FileManager.default.temporaryDirectory.appending(path: "no-models-\(UUID())"))
+        let width = 2 * 48 + 26 + 48, height = 6 * 51 + 48
+        let context = SyntheticPage.context(width: width, height: height)
+        SyntheticPage.draw("今日はいい天", in: context, at: CGPoint(x: Double(width - 24 - 48), y: 24), vertical: true, height: height)
+        SyntheticPage.draw("ねこ〜", in: context, at: CGPoint(x: 24, y: 24), vertical: true, height: height)
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        let image = context.makeImage()!
+        // Both blocks measured by this version; the second read with a runaway 〜.
+        func block(_ text: String, _ box: NormalizedRect) -> OCRBlock {
+            var block = OCRBlock(box: box, text: text, vertical: true, kind: .bubbleText)
+            block.place(TextLines.layout(of: box, in: image, vertical: true, text: text))
+            return block
+        }
+        let fine = block("今日はいい天", NormalizedRect(x: 0.5, y: 0, width: 0.5, height: 1))
+        let looping = block("ねこ" + String(repeating: "〜", count: 290), NormalizedRect(x: 0, y: 0, width: 0.45, height: 1))
+        try cache.store(OCRPage(imageWidth: width, imageHeight: height, blocks: [fine, looping], read: nil), chapterId: 8, page: 0)
+
+        #expect(await service.cachedPage(chapterId: 8, page: 0) == nil, "read before: not used as it is")
+        let updated = try await service.page(chapterId: 8, page: 0, imageData: data as Data).page
+        #expect(updated.read == RecognizedText.version)
+        #expect(updated.blocks.map(\.text) == ["今日はいい天", "ねこ〜〜〜"])
+        #expect(updated.blocks[0] == fine, "the other block untouched")
+        #expect(updated.blocks[1].measured == TextLines.version && updated.blocks[1].cells?.count == 5, "the cut one measured again")
+        #expect(await service.cachedPage(chapterId: 8, page: 0) == updated, "and kept")
+    }
+
+    /// A page from before both changes (read with a loop, measured by an older version) gets
+    /// both on one opening: the loop cut and every block measured by this version.
+    @Test func aPageNeedingBothIsBroughtUpToDateAtOnce() async throws {
+        let cache = OCRCache(database: try AppDatabase.inMemory(), modelVersion: "v1")
+        let service = OCRService(cache: cache, storeDirectory: FileManager.default.temporaryDirectory.appending(path: "no-models-\(UUID())"))
+        let width = 2 * 48 + 26 + 48, height = 6 * 51 + 48
+        let context = SyntheticPage.context(width: width, height: height)
+        SyntheticPage.draw("今日はいい天", in: context, at: CGPoint(x: Double(width - 24 - 48), y: 24), vertical: true, height: height)
+        SyntheticPage.draw("ねこ〜", in: context, at: CGPoint(x: 24, y: 24), vertical: true, height: height)
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        func old(_ text: String, _ box: NormalizedRect) -> OCRBlock {
+            var block = OCRBlock(box: box, text: text, vertical: true, kind: .bubbleText)
+            block.cells = Array(Array(text).indices.map { _ in NormalizedRect(x: 0, y: 0, width: 1, height: 0.1) })
+            block.cellsExact = false
+            block.measured = TextLines.version - 1
+            return block
+        }
+        let page = OCRPage(imageWidth: width, imageHeight: height, blocks: [
+            old("今日はいい天", NormalizedRect(x: 0.5, y: 0, width: 0.5, height: 1)),
+            old("ねこ" + String(repeating: "〜", count: 290), NormalizedRect(x: 0, y: 0, width: 0.45, height: 1)),
+        ], read: nil)
+        try cache.store(page, chapterId: 9, page: 0)
+
+        let updated = try await service.page(chapterId: 9, page: 0, imageData: data as Data).page
+        #expect(updated.read == RecognizedText.version)
+        #expect(updated.blocks.map(\.text) == ["今日はいい天", "ねこ〜〜〜"])
+        #expect(updated.blocks.allSatisfy { $0.measured == TextLines.version }, "both measured by this version")
+        #expect(updated.blocks[0].cellsExact == true)
+        #expect(await service.cachedPage(chapterId: 9, page: 0) == updated, "kept, so the next opening uses it as it is")
+    }
+
     @Test func blockHitTesting() {
         let block = OCRBlock(box: NormalizedRect(x: 0.5, y: 0.1, width: 0.1, height: 0.3), text: "あ", vertical: true, kind: .bubbleText)
         let page = OCRPage(imageWidth: 1, imageHeight: 1, blocks: [block])
@@ -506,6 +574,39 @@ import CoreML
             }
         }
         #expect(exact == 13, "\(exact) of 13 taps land with the measured places")
+    }
+}
+
+/// The decoder's loops (made-up token ids): cut back, while real repeats are left alone.
+@Suite struct DecodingLoopTests {
+    @Test func aLongRunOfOneTokenIsCutBack() {
+        // に ゃ then 〜 two hundred times.
+        let tokens: [Int32] = [10, 11] + Array(repeating: 12, count: 200)
+        #expect(DecodingLoop.trimmed(tokens) == [10, 11, 12, 12, 12])
+    }
+
+    @Test func aLoopingUnitOfSeveralTokensIsCutBack() {
+        // 「お」 then ア ッ repeating.
+        let tokens: [Int32] = [5] + Array(repeating: [20, 21], count: 40).flatMap { $0 }
+        #expect(DecodingLoop.trimmed(tokens) == [5, 20, 21, 20, 21, 20, 21])
+        let units: [Int32] = [7, 8] + Array(repeating: [30, 31, 32, 33], count: 6).flatMap { $0 }
+        #expect(DecodingLoop.trimmed(units) == [7, 8] + Array(repeating: [30, 31, 32, 33], count: 3).flatMap { $0 })
+    }
+
+    @Test func realRepeatsAreKept() {
+        // ぎ ゃ then ten あ: a scream.
+        let scream: [Int32] = [40, 41] + Array(repeating: 42, count: 10) + [43, 43]
+        #expect(DecodingLoop.loop(in: scream) == nil)
+        #expect(DecodingLoop.trimmed(scream) == scream)
+        // は × 19 and ドキ × 9: just under the run.
+        let laugh: [Int32] = Array(repeating: 50, count: 19)
+        #expect(DecodingLoop.trimmed(laugh) == laugh)
+        let heart: [Int32] = Array(repeating: [60, 61], count: 9).flatMap { $0 }
+        #expect(DecodingLoop.trimmed(heart) == heart)
+        // A loop only counts at the end (what the decoder is still producing).
+        let ended: [Int32] = Array(repeating: 70, count: 25) + [71]
+        #expect(DecodingLoop.loop(in: ended) == nil)
+        #expect(DecodingLoop.trimmed([Int32]()) == [])
     }
 }
 
