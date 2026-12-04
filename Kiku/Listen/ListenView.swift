@@ -55,6 +55,8 @@ struct ListenView: View {
     @State private var path: [ListenRoute] = []
     /// The account the library on screen was loaded for.
     @State private var shownAccount: String?
+    /// Signing in again after Audiobookshelf refused the kept sign-in.
+    @State private var signingIn = false
 
     /// The Audiobookshelf server and user ("" signed out).
     private var account: String {
@@ -132,6 +134,18 @@ struct ListenView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active { loadToday() }
         }
+        .sheet(isPresented: $signingIn, onDismiss: { Task { await library.refresh() } }) {
+            NavigationStack {
+                AudiobookshelfSettingsView(environment: environment.common, tokens: environment.tokens, appName: "Kiku")
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("Done") { signingIn = false }
+                                .accessibilityIdentifier("signIn.done")
+                        }
+                    }
+            }
+            .frame(minWidth: 420, minHeight: 480)
+        }
         .onChange(of: environment.playback?.audio.isPlaying) {
             today = TodaySummary.load(kind: .listening, environment: environment.common)
         }
@@ -147,6 +161,9 @@ struct ListenView: View {
         let kinds = library.shownKinds()
         return ScrollView {
             VStack(alignment: .leading, spacing: 24) {
+                if library.sessionExpired {
+                    SessionExpiredBanner { signingIn = true }
+                }
                 if library.isOffline {
                     Label("Can't reach Audiobookshelf. Your library is from the last time it loaded, and downloaded episodes play.",
                           systemImage: "wifi.slash")
@@ -195,7 +212,7 @@ struct ListenView: View {
                         header("Recently Added", library: true)
                         if library.isLoading {
                             ProgressView().frame(maxWidth: .infinity).padding(.vertical)
-                        } else if let error = library.error, !library.isOffline {
+                        } else if let error = library.error, !library.isOffline, !library.sessionExpired {
                             Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary).padding(.vertical)
                         }
                     }
@@ -207,9 +224,9 @@ struct ListenView: View {
                             Group {
                                 if library.isLoading {
                                     ProgressView().frame(maxWidth: .infinity)
-                                } else if let error = library.error, !library.isOffline {
+                                } else if let error = library.error, !library.isOffline, !library.sessionExpired {
                                     Label(error, systemImage: "exclamationmark.triangle").foregroundStyle(.secondary)
-                                } else if !library.isOffline {
+                                } else if !library.isOffline, !library.sessionExpired {
                                     Text("You're up to date.").foregroundStyle(.secondary)
                                 }
                             }
@@ -376,5 +393,29 @@ private struct SearchResults: View {
                 ContentUnavailableView.search(text: query)
             }
         }
+    }
+}
+
+/// Audiobookshelf refused the sign-in Kiku kept: what still works, and the way back.
+private struct SessionExpiredBanner: View {
+    let signIn: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Your Audiobookshelf sign-in expired", systemImage: "person.crop.circle.badge.exclamationmark")
+                .font(.headline)
+            Text("Downloaded episodes still play, and your progress is kept to send once you're signed in again.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+            Button("Sign In Again", action: signIn)
+                .buttonStyle(.borderedProminent)
+                .filledButtonTint()
+                .accessibilityIdentifier("listen.signInAgain")
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+        .background(.orange.opacity(0.12), in: .rect(cornerRadius: 16))
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("listen.sessionExpired")
     }
 }

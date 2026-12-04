@@ -24,12 +24,30 @@ public actor AudiobookshelfTokens {
     }
 
     /// The token, renewed first when it runs out within five minutes: an audio stream keeps the
-    /// token it started with, so it must last. Kept as it is when renewing fails.
+    /// token it started with, so it must last. Kept as it is when renewing fails, unless the
+    /// server refused the sign-in itself (`.sessionExpired`).
     func fresh(baseURL: URL, http: HTTPClient) async throws -> String? {
         guard let token = try current() else { return nil }
         guard let expiry = Self.expiry(token), expiry < .now.addingTimeInterval(5 * 60) else { return token }
-        return (try? await refresh(baseURL: baseURL, http: http)) ?? token
+        do {
+            return try await refresh(baseURL: baseURL, http: http) ?? token
+        } catch ConnectionError.sessionExpired {
+            throw ConnectionError.sessionExpired
+        } catch {
+            return token
+        }
     }
+
+    /// Renews the sign-in while the app is open when the refresh token has under a week left
+    /// (Audiobookshelf's last 30 days from the latest refresh), so a session left unused for
+    /// weeks doesn't run out. Failures wait for the next time.
+    public func renewIfAging(baseURL: URL, http: HTTPClient, now: Date = .now) async {
+        guard let refreshToken = try? secrets.secret(for: .audiobookshelfRefreshToken),
+              let expiry = Self.expiry(refreshToken), expiry < now.addingTimeInterval(Self.renewWithin) else { return }
+        _ = try? await refresh(baseURL: baseURL, http: http)
+    }
+
+    static let renewWithin: TimeInterval = 7 * 24 * 3600
 
     /// When a JWT access token runs out (its `exp`); nil for one that doesn't say (an API key).
     static func expiry(_ token: String) -> Date? {
@@ -44,23 +62,59 @@ public actor AudiobookshelfTokens {
     }
 
     /// Swaps the refresh token for a new pair; nil when there's none (an API key).
+    ///
+    /// Each refresh replaces the refresh token on the server (the old one works for ten more
+    /// minutes), so the new one must be saved even if the app is sent to the background
+    /// meanwhile: the request runs as an expiring activity. When the server refuses the token,
+    /// one saved since (by a refresh that finished meanwhile) is tried before giving up; then
+    /// the tokens are removed, the account stays, and `.sessionExpired` says to sign in again.
     func refresh(baseURL: URL, http: HTTPClient) async throws -> String? {
         if let refreshing { return try await refreshing.value }
         guard let refreshToken = try secrets.secret(for: .audiobookshelfRefreshToken) else { return nil }
         let task = Task { [secrets] () async throws -> String in
-            var request = URLRequest(url: baseURL.appending(path: "auth/refresh"))
-            request.httpMethod = "POST"
-            request.setValue(refreshToken, forHTTPHeaderField: "x-refresh-token")
-            request.setValue("application/json", forHTTPHeaderField: "Accept")
-            let user = try await http.decode(AudiobookshelfLogin.self, from: request).user
-            guard let access = user.accessToken else { throw ConnectionError.unexpectedResponse("No access token in the refresh answer.") }
-            try secrets.setSecret(access, for: .audiobookshelfToken)
-            if let next = user.refreshToken { try secrets.setSecret(next, for: .audiobookshelfRefreshToken) }
-            return access
+            try await BackgroundActivity.run("Renewing the Audiobookshelf sign-in") {
+                var sent = refreshToken
+                for attempt in 0..<2 {
+                    do {
+                        return try await Self.renew(sent, baseURL: baseURL, http: http, secrets: secrets)
+                    } catch ConnectionError.unauthorized {
+                        let stored = try secrets.secret(for: .audiobookshelfRefreshToken)
+                        if attempt == 0, let stored, stored != sent {
+                            sent = stored
+                            continue
+                        }
+                        // Only the tokens this refresh was about: a sign-in meanwhile stays.
+                        if stored == sent {
+                            try secrets.setSecret(nil, for: .audiobookshelfToken)
+                            try secrets.setSecret(nil, for: .audiobookshelfRefreshToken)
+                        }
+                        throw ConnectionError.sessionExpired
+                    }
+                }
+                throw ConnectionError.sessionExpired
+            }
         }
         refreshing = task
         defer { refreshing = nil }
         return try await task.value
+    }
+
+    /// One `POST /auth/refresh`, keeping the new pair.
+    private static func renew(_ refreshToken: String, baseURL: URL, http: HTTPClient,
+                              secrets: any SecretStore) async throws(ConnectionError) -> String {
+        var request = URLRequest(url: baseURL.appending(path: "auth/refresh"))
+        request.httpMethod = "POST"
+        request.setValue(refreshToken, forHTTPHeaderField: "x-refresh-token")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let user = try await http.decode(AudiobookshelfLogin.self, from: request).user
+        guard let access = user.accessToken else { throw .unexpectedResponse("No access token in the refresh answer.") }
+        do {
+            try secrets.setSecret(access, for: .audiobookshelfToken)
+            if let next = user.refreshToken { try secrets.setSecret(next, for: .audiobookshelfRefreshToken) }
+        } catch {
+            throw .message(error.localizedDescription)
+        }
+        return access
     }
 }
 
@@ -296,10 +350,14 @@ public struct AudiobookshelfClient: Sendable {
         let token: String?
         do {
             token = try await tokens?.fresh(baseURL: baseURL, http: http)
+        } catch let error as ConnectionError {
+            throw error
         } catch {
             throw .message(error.localizedDescription)
         }
-        guard let token else { throw .unauthorized }
+        // Signed in with tokens that are now gone: only a refused refresh removes them while the
+        // account stays (signing out removes both).
+        guard let token else { throw tokens == nil ? .unauthorized : .sessionExpired }
         request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         return request
     }
@@ -312,6 +370,10 @@ public struct AudiobookshelfClient: Sendable {
             let renewed: String?
             do {
                 renewed = try await tokens?.refresh(baseURL: baseURL, http: http)
+            } catch ConnectionError.sessionExpired {
+                throw .sessionExpired
+            } catch let error as ConnectionError where error.isTransient {
+                throw error
             } catch {
                 throw .unauthorized
             }

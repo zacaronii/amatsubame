@@ -104,6 +104,79 @@ func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module
         #expect(transport.requests.count == 1)
     }
 
+    @Test func aRefusedRefreshEndsTheSessionButKeepsTheAccount() async throws {
+        let transport = StubTransport { _ in (401, Data(#"{"error":"Invalid refresh token"}"#.utf8)) }
+        let (client, secrets) = try client(transport, token: "old", refresh: "r1")
+        await #expect(throws: ConnectionError.sessionExpired) { try await client.libraries() }
+        #expect(try secrets.secret(for: .audiobookshelfToken) == nil)
+        #expect(try secrets.secret(for: .audiobookshelfRefreshToken) == nil)
+        #expect(transport.requests.map { $0.url!.path() } == ["/api/libraries", "/auth/refresh"])
+        // From then on it says so without asking the server.
+        await #expect(throws: ConnectionError.sessionExpired) { try await client.libraries() }
+        #expect(transport.requests.count == 2)
+    }
+
+    @Test func aRefreshTokenSavedMeanwhileIsTriedBeforeGivingUp() async throws {
+        let secrets = InMemorySecretStore()
+        try secrets.setSecret("old", for: .audiobookshelfToken)
+        try secrets.setSecret("r1", for: .audiobookshelfRefreshToken)
+        let transport = StubTransport { request in
+            switch (request.url?.path(), request.value(forHTTPHeaderField: "x-refresh-token")) {
+            case ("/auth/refresh", "r1"):
+                // Another refresh finished and saved its token while this one was on its way.
+                try secrets.setSecret("r2", for: .audiobookshelfRefreshToken)
+                return (401, Data())
+            case ("/auth/refresh", "r2"): return (200, try fixture("login.json"))
+            case ("/api/libraries", _):
+                return request.value(forHTTPHeaderField: "Authorization") == "Bearer REDACTED-access"
+                    ? (200, try fixture("libraries.json")) : (401, Data())
+            default: return (404, Data())
+            }
+        }
+        let client = AudiobookshelfClient(baseURL: base, tokens: AudiobookshelfTokens(secrets: secrets), http: HTTPClient(transport: transport))
+        #expect(try await client.libraries().count == 3)
+        #expect(try secrets.secret(for: .audiobookshelfRefreshToken) == "REDACTED-refresh")
+    }
+
+    @Test func anUnreachableRefreshKeepsTheSignIn() async throws {
+        let transport = StubTransport { request in
+            if request.url?.path() == "/auth/refresh" { throw URLError(.notConnectedToInternet) }
+            return (401, Data())
+        }
+        let (client, secrets) = try client(transport, token: "old", refresh: "r1")
+        await #expect { try await client.libraries() } throws: { error in
+            if case .unreachable = error as? ConnectionError { true } else { false }
+        }
+        #expect(try secrets.secret(for: .audiobookshelfToken) == "old")
+        #expect(try secrets.secret(for: .audiobookshelfRefreshToken) == "r1")
+    }
+
+    @Test func aStreamWhoseRefreshIsRefusedSaysTheSessionExpired() async throws {
+        let transport = StubTransport { _ in (401, Data()) }
+        let (client, _) = try client(transport, token: jwt(expiring: .now.addingTimeInterval(60)), refresh: "r1")
+        await #expect(throws: ConnectionError.sessionExpired) { try await client.audioRequest(itemId: "show", ino: "123") }
+    }
+
+    @Test func aRefreshTokenWithUnderAWeekLeftIsRenewedInTheForeground() async throws {
+        let transport = StubTransport { request in
+            request.url?.path() == "/auth/refresh" ? (200, try fixture("login.json")) : (404, Data())
+        }
+        let secrets = InMemorySecretStore()
+        let tokens = AudiobookshelfTokens(secrets: secrets)
+        let http = HTTPClient(transport: transport)
+        try secrets.setSecret(jwt(expiring: .now.addingTimeInterval(20 * 86400)), for: .audiobookshelfRefreshToken)
+        await tokens.renewIfAging(baseURL: base, http: http)
+        #expect(transport.requests.isEmpty, "three weeks left: nothing to do")
+        try secrets.setSecret(jwt(expiring: .now.addingTimeInterval(3 * 86400)), for: .audiobookshelfRefreshToken)
+        await tokens.renewIfAging(baseURL: base, http: http)
+        #expect(transport.requests.map { $0.url!.path() } == ["/auth/refresh"])
+        #expect(try secrets.secret(for: .audiobookshelfRefreshToken) == "REDACTED-refresh")
+        // An API key has no refresh token: nothing to renew.
+        try secrets.setSecret(nil, for: .audiobookshelfRefreshToken)
+        await tokens.renewIfAging(baseURL: base, http: http)
+        #expect(transport.requests.count == 1)
+    }
+
     @Test func signedMediaRequests() async throws {
         let (client, _) = try client(StubTransport { _ in (200, Data()) })
         let audio = try await client.audioRequest(itemId: "show", ino: "123")
