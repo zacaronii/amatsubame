@@ -8,6 +8,9 @@ public enum ConnectionError: Error, Equatable, Sendable, LocalizedError {
     case timeout
     case tls(String)
     case unauthorized
+    /// The sign-in the app kept (a refresh token) was refused: the account stays, its tokens
+    /// are gone, and only signing in again brings them back.
+    case sessionExpired
     case server(status: Int)
     case notThisService(String)
     case unexpectedResponse(String)
@@ -47,6 +50,7 @@ public enum ConnectionError: Error, Equatable, Sendable, LocalizedError {
         case .timeout: "The server took too long to respond."
         case .tls(let detail): "Secure connection failed. \(detail)"
         case .unauthorized: "The server rejected the credentials."
+        case .sessionExpired: "Your sign-in to the server expired. Sign in again to carry on."
         case .server(let status): "The server returned HTTP \(status)."
         case .notThisService(let detail): "This doesn't look like the right kind of server. \(detail)"
         case .unexpectedResponse(let detail): "The server sent a response the app didn't understand. \(detail)"

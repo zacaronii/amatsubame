@@ -98,3 +98,26 @@ import Testing
         #expect(OCRTextLayer.isShown(box, in: CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8)))
     }
 }
+
+/// The looked-up word's mark on the page: only over characters found in the lettering.
+@MainActor @Suite struct PageMarkTests {
+    /// Two columns of three made-up characters, the first measured exactly, the second not.
+    func block(exactCells: [Bool]?, cellsExact: Bool = false) -> OCRBlock {
+        var block = OCRBlock(box: NormalizedRect(x: 0, y: 0, width: 1, height: 1), text: "東京都大人の", vertical: true, kind: .bubbleText)
+        block.cells = (0..<6).map { index in
+            NormalizedRect(x: index < 3 ? 0.55 : 0.05, y: Double(index % 3) * 0.33, width: 0.4, height: 0.3)
+        }
+        block.cellsExact = cellsExact
+        block.exactCells = exactCells
+        return block
+    }
+
+    @Test func aWordInAnExactLineIsMarked() {
+        let rect = CGRect(x: 0, y: 0, width: 300, height: 300)
+        let partly = block(exactCells: [true, true, true, false, false, false])
+        #expect(!OCRTextLayer.marks(partly, range: 0..<2, in: rect).isEmpty, "東京, in the exact column")
+        #expect(OCRTextLayer.marks(partly, range: 2..<4, in: rect).isEmpty, "都大 reaches the guessed column")
+        #expect(OCRTextLayer.marks(block(exactCells: nil), range: 0..<2, in: rect).isEmpty, "nothing exact")
+        #expect(!OCRTextLayer.marks(block(exactCells: nil, cellsExact: true), range: 3..<5, in: rect).isEmpty, "all exact")
+    }
+}

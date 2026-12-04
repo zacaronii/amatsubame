@@ -114,6 +114,10 @@ struct WatchView: View {
                 JellyfinSearchView(playback: $playback) { path.append($0) }
             }
         }
+        .overlay(alignment: .bottom) {
+            ContinueWatchingUndoBar(removal: environment.continueWatchingRemoval)
+                .animation(.snappy, value: environment.continueWatchingRemoval.pending?.id)
+        }
         .playbackPresentation($playback)
         .onChange(of: environment.openSeriesRequest, initial: true) { _, series in
             guard let series else { return }
@@ -149,7 +153,11 @@ struct WatchView: View {
             Task { await load() }
         }
         .onAppear { loadToday() }
-        .onChange(of: scenePhase) { _, phase in if phase == .active { loadToday() } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { loadToday() }
+            // The Undo window's timer may not run in the background: send the removal now.
+            if phase == .background { environment.continueWatchingRemoval.commit() }
+        }
     }
 
     /// At once from the device, then with the mining deck asked for again.
@@ -169,11 +177,11 @@ struct WatchView: View {
                 if let today {
                     TodayRow(kind: .watching, today: today) { environment.selectedTab = .stats }
                 }
-                if !continueWatching.isEmpty {
+                if continueWatching.contains(where: { !environment.continueWatchingRemoval.removedIds.contains($0.id) }) {
                     section("Continue Watching") {
                         ScrollView(.horizontal) {
                             LazyHStack(alignment: .top, spacing: 14) {
-                                ForEach(continueWatching) { item in
+                                ForEach(continueWatching.filter { !environment.continueWatchingRemoval.removedIds.contains($0.id) }) { item in
                                     Button {
                                         playback = PlaybackSession(item: item)
                                     } label: {
@@ -287,6 +295,9 @@ struct WatchView: View {
             let inProgress = try await resume
             let ids = Set(inProgress.map(\.id))
             continueWatching = inProgress
+            // Removed ones Jellyfin no longer lists needn't be hidden any more.
+            let removal = environment.continueWatchingRemoval
+            removal.forget(removal.removedIds.subtracting(ids).subtracting([removal.pending?.id].compactMap { $0 }))
             // The four next episodes not already in Continue Watching; See All has the rest.
             allNextUp = (try await next).filter { !ids.contains($0.id) }
             nextUp = Array(allNextUp.prefix(4))
@@ -393,6 +404,40 @@ struct WatchedMenuItem: View {
                     Button("Mark as Unwatched", systemImage: "circle") { environment.setWatched(item, false) }
                 }
             }
+        }
+        // Out of Continue Watching without touching Watched or the play count.
+        if ContinueWatchingRemoval.canRemove(item) {
+            Button("Remove from Continue Watching", systemImage: "xmark.circle") {
+                environment.continueWatchingRemoval.remove(item)
+            }
+        }
+    }
+}
+
+/// "Removed from Continue Watching" with Undo, while the removal waits out its window.
+struct ContinueWatchingUndoBar: View {
+    let removal: ContinueWatchingRemoval
+
+    var body: some View {
+        if let item = removal.pending {
+            HStack(spacing: 12) {
+                Text("Removed \(item.name) from Continue Watching")
+                    .font(.callout)
+                    .lineLimit(2)
+                Spacer(minLength: 0)
+                Button("Undo") { removal.undo() }
+                    .font(.callout.bold())
+                    .textButtonTint()
+                    .accessibilityIdentifier("continue.undo")
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .glassEffect(in: .capsule)
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("continue.removed")
         }
     }
 }

@@ -22,6 +22,9 @@ public final class AudiobookshelfSettingsModel: ServerSettingsModel {
     }
 
     public var isSignedIn: Bool { environment.serverAccounts[.audiobookshelf] != nil && !secret(.audiobookshelfToken).isEmpty }
+    /// The server refused the sign-in the app kept: the account (URL and user) is still saved,
+    /// its tokens are gone (signing out removes the account too).
+    public var sessionExpired: Bool { environment.serverAccounts[.audiobookshelf] != nil && secret(.audiobookshelfToken).isEmpty }
     public var canSignIn: Bool {
         guard !urlText.isEmpty, status != .working else { return false }
         return method == .password ? !username.isEmpty : !apiKey.trimmingCharacters(in: .whitespaces).isEmpty

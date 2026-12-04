@@ -136,6 +136,7 @@ Hachidori's compact definition summary (`render/popup.js` `extractCompactDefinit
 - Dictionary: `compactDefinitionSummaryDictionary` first if set, then the result's dictionaries in order; the first dictionary that yields anything wins.
 - Items, in order of preference: Jitendex's `data-content="glossary"` lists; Sanseido-style 語義/語釈 senses; the first `ul`/`ol`; otherwise the top-level senses. Parts of speech, redirects, sources, attribution, examples, forms, `rt`/`rp` and images are skipped; text is split on `•`.
 - Up to `compactDefinitionSummaryCount` unique items (3 by default, 1–6), 240 characters at most (cut with "…"), joined with " · ".
+- Two differences of ours: a snippet of 20 or more characters that the next one merely continues (a dictionary's short copy of an entry, then the full text, as Bee's Ultimate Grammar Dictionary's November 2026 releases have) is kept once, and the summary shows at most two lines.
 
 The count chip ("Looked up N time(s)") appears only on the **first** result, after its frequencies, when `showLookupCounts` is on. Hachidori has no "First lookup" wording; `firstLookedUpAt` is stored but not shown.
 

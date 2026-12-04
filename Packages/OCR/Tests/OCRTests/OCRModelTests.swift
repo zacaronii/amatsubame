@@ -196,7 +196,9 @@ struct RealPageOCR {
                 let measured = block.cells?.count == block.text.count && !block.text.isEmpty
                 print(String(format: "  %2d %@ %.2f [%.2f %.2f %.2f %.2f] %@ %@", index + 1, block.vertical ? "V" : "H", block.score,
                              block.box.x, block.box.y, block.box.width, block.box.height,
-                             block.cellsExact == true ? "exact" : measured ? "guessed" : "NO CELLS (\(block.lines?.count ?? 0) lines)", block.text))
+                             block.cellsExact == true ? "exact" : (block.exactCells ?? []).contains(true)
+                                 ? "partly(\((block.exactCells ?? []).filter { $0 }.count)/\(block.text.count))"
+                                 : measured ? "guessed" : "NO CELLS (\(block.lines?.count ?? 0) lines)", block.text))
             }
             let measured = page.blocks.filter { $0.cellsExact == true }.count
             print("   characters placed in \(measured) of \(page.blocks.count) blocks")

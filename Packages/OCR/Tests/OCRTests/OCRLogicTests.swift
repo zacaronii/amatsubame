@@ -1,4 +1,5 @@
 import CoreGraphics
+import CoreText
 import Core
 import Foundation
 import ImageIO
@@ -190,6 +191,40 @@ import Testing
         #expect(updated.blocks[0] == fine, "the other block untouched")
         #expect(updated.blocks[1].measured == TextLines.version && updated.blocks[1].cells?.count == 5, "the cut one measured again")
         #expect(await service.cachedPage(chapterId: 8, page: 0) == updated, "and kept")
+    }
+
+    /// A page from before both changes (read with a loop, measured by an older version) gets
+    /// both on one opening: the loop cut and every block measured by this version.
+    @Test func aPageNeedingBothIsBroughtUpToDateAtOnce() async throws {
+        let cache = OCRCache(database: try AppDatabase.inMemory(), modelVersion: "v1")
+        let service = OCRService(cache: cache, storeDirectory: FileManager.default.temporaryDirectory.appending(path: "no-models-\(UUID())"))
+        let width = 2 * 48 + 26 + 48, height = 6 * 51 + 48
+        let context = SyntheticPage.context(width: width, height: height)
+        SyntheticPage.draw("今日はいい天", in: context, at: CGPoint(x: Double(width - 24 - 48), y: 24), vertical: true, height: height)
+        SyntheticPage.draw("ねこ〜", in: context, at: CGPoint(x: 24, y: 24), vertical: true, height: height)
+        let data = NSMutableData()
+        let destination = try #require(CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil))
+        CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+        CGImageDestinationFinalize(destination)
+        func old(_ text: String, _ box: NormalizedRect) -> OCRBlock {
+            var block = OCRBlock(box: box, text: text, vertical: true, kind: .bubbleText)
+            block.cells = Array(Array(text).indices.map { _ in NormalizedRect(x: 0, y: 0, width: 1, height: 0.1) })
+            block.cellsExact = false
+            block.measured = TextLines.version - 1
+            return block
+        }
+        let page = OCRPage(imageWidth: width, imageHeight: height, blocks: [
+            old("今日はいい天", NormalizedRect(x: 0.5, y: 0, width: 0.5, height: 1)),
+            old("ねこ" + String(repeating: "〜", count: 290), NormalizedRect(x: 0, y: 0, width: 0.45, height: 1)),
+        ], read: nil)
+        try cache.store(page, chapterId: 9, page: 0)
+
+        let updated = try await service.page(chapterId: 9, page: 0, imageData: data as Data).page
+        #expect(updated.read == RecognizedText.version)
+        #expect(updated.blocks.map(\.text) == ["今日はいい天", "ねこ〜〜〜"])
+        #expect(updated.blocks.allSatisfy { $0.measured == TextLines.version }, "both measured by this version")
+        #expect(updated.blocks[0].cellsExact == true)
+        #expect(await service.cachedPage(chapterId: 9, page: 0) == updated, "kept, so the next opening uses it as it is")
     }
 
     @Test func blockHitTesting() {
@@ -572,5 +607,158 @@ import CoreML
         let ended: [Int32] = Array(repeating: 70, count: 25) + [71]
         #expect(DecodingLoop.loop(in: ended) == nil)
         #expect(DecodingLoop.trimmed([Int32]()) == [])
+    }
+}
+
+/// Lettering the measuring used to give up on (made-up text): marks are drawn only where every
+/// character of a word was found, so these check what is found and what is still left out.
+@Suite struct LetteringMeasuringTests {
+    static let box = NormalizedRect(x: 0, y: 0, width: 1, height: 1)
+
+    /// Draws one character with its top-left at `origin` (top-left coordinates), `size` points
+    /// tall, optionally inside a white halo `halo` points wide.
+    static func draw(_ text: String, in context: CGContext, at origin: CGPoint, size: CGFloat = 48, height: Int,
+                     ink: CGFloat = 0, halo: CGFloat = 0) {
+        let font = CTFontCreateWithName("Hiragino Mincho ProN W6" as CFString, size, nil)
+        context.textPosition = CGPoint(x: origin.x, y: CGFloat(height) - origin.y - size * 0.88)
+        if halo > 0 {
+            let outline = NSAttributedString(string: text, attributes: [
+                kCTFontAttributeName as NSAttributedString.Key: font,
+                kCTStrokeColorAttributeName as NSAttributedString.Key: CGColor(gray: 1, alpha: 1),
+                kCTStrokeWidthAttributeName as NSAttributedString.Key: halo * 100 / size,
+            ])
+            CTLineDraw(CTLineCreateWithAttributedString(outline), context)
+            context.textPosition = CGPoint(x: origin.x, y: CGFloat(height) - origin.y - size * 0.88)
+        }
+        let fill = NSAttributedString(string: text, attributes: [
+            kCTFontAttributeName as NSAttributedString.Key: font,
+            kCTForegroundColorAttributeName as NSAttributedString.Key: CGColor(gray: ink, alpha: 1),
+        ])
+        CTLineDraw(CTLineCreateWithAttributedString(fill), context)
+    }
+
+    /// Dark strokes in a thick white halo on black, as captions over dark art are lettered: the
+    /// halos join a column into one blob, so the strokes are what's measured.
+    @Test func darkStrokesInWhiteHalosOnBlack() {
+        let columns = ["夢を見る", "だけで"]
+        let width = 2 * 48 + 40 + 120, height = 4 * 51 + 100
+        let context = SyntheticPage.context(width: width, height: height)
+        context.setFillColor(CGColor(gray: 0, alpha: 1))
+        context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        for (index, text) in columns.enumerated() {
+            for (row, character) in text.enumerated() {
+                Self.draw(String(character), in: context, at: CGPoint(x: Double(width - 60 - 48 - index * 88), y: 50 + Double(row) * 48 * 1.05),
+                          height: height, halo: 14)
+            }
+        }
+        let layout = TextLines.layout(of: Self.box, in: context.makeImage()!, vertical: true, text: columns.joined())
+        #expect(layout.exact, "every character found")
+        #expect(layout.cells.count == 7)
+        #expect(layout.lines.count == 2, "two columns (found \(layout.lines.count))")
+    }
+
+    /// A column whose 『』 are drawn half a square long (︵-style vertical forms), beside columns
+    /// set one character to a square: the text is still matched glyph for glyph, so every word
+    /// can be marked, including those in the other columns.
+    @Test func halfSquareBracketsInAColumn() {
+        let pitch = 48 * 1.05
+        let width = 3 * 48 + 2 * 30 + 48, height = 6 * 51 + 48
+        let context = SyntheticPage.context(width: width, height: height)
+        let x = { (column: Int) in Double(width - 24 - 48 - column * 78) }
+        for (row, character) in "大人の本".enumerated() { Self.draw(String(character), in: context, at: CGPoint(x: x(0), y: 24 + Double(row) * pitch), height: height) }
+        for (row, character) in "大切な人".enumerated() { Self.draw(String(character), in: context, at: CGPoint(x: x(1), y: 24 + Double(row) * pitch), height: height) }
+        // ﹃本人﹄大切: each bracket half a square long, drawn in the half of its square next to
+        // its word.
+        var y = 24.0
+        for (character, length, shift) in [("\u{FE43}", 0.5, -0.45), ("本", 1, 0), ("人", 1, 0), ("\u{FE44}", 0.5, 0), ("大", 1, 0), ("切", 1, 0)] {
+            Self.draw(character, in: context, at: CGPoint(x: x(2), y: y + shift * pitch), height: height)
+            y += length * pitch
+        }
+        let layout = TextLines.layout(of: Self.box, in: context.makeImage()!, vertical: true, text: "大人の本大切な人『本人』大切")
+        #expect(layout.cells.count == 14)
+        #expect(layout.exactCells.prefix(8).allSatisfy { $0 }, "the first two columns can be marked: \(layout.exactCells)")
+        #expect(layout.exactCount == 14, "and the bracketed one too (\(layout.exactCount) of 14)")
+    }
+
+    /// Up to four digits are set across in one square of a column (100円): they share it.
+    @Test func threeDigitsShareASquare() {
+        let pitch = 48 * 1.05
+        let width = 96, height = 4 * 51 + 48
+        let context = SyntheticPage.context(width: width, height: height)
+        for (offset, digit) in "100".enumerated() {
+            Self.draw(String(digit), in: context, at: CGPoint(x: 26 + Double(offset) * 15, y: 24 + 8), size: 28, height: height)
+        }
+        for (row, character) in "円やる".enumerated() { Self.draw(String(character), in: context, at: CGPoint(x: 24, y: 24 + Double(row + 1) * pitch), height: height) }
+        let layout = TextLines.layout(of: Self.box, in: context.makeImage()!, vertical: true, text: "100円やる")
+        #expect(layout.exact, "the digits share their square")
+        #expect(layout.cells.count == 6)
+        guard layout.cells.count == 6 else { return }
+        #expect(layout.cells[0].maxX <= layout.cells[1].minX + 0.001 && layout.cells[1].maxX <= layout.cells[2].minX + 0.001, "side by side")
+        #expect(layout.cells[3].minY >= layout.cells[2].maxY - 0.02, "円 in the next square")
+    }
+
+    /// ！！ drawn as one glyph at the end of a row: the two share its square, one after the other.
+    @Test func pairedMarksShareASquareInARow() {
+        let width = 5 * 48 + 48, height = 96
+        let context = SyntheticPage.context(width: width, height: height)
+        for (index, character) in ["ワ", "ア", "ア", "\u{203C}"].enumerated() {
+            Self.draw(character, in: context, at: CGPoint(x: 24 + Double(index) * 48, y: 24), height: height)
+        }
+        let layout = TextLines.layout(of: Self.box, in: context.makeImage()!, vertical: false, text: "ワアア！！")
+        #expect(layout.exact)
+        #expect(layout.cells.count == 5)
+        guard layout.cells.count == 5 else { return }
+        #expect(layout.cells[3].maxX <= layout.cells[4].minX + 0.001 && layout.cells[3].minX >= layout.cells[2].maxX - 0.02)
+    }
+
+    /// When one line doesn't fit, only lines whose characters are certainly theirs count: those
+    /// before it if every line before fits, or after it if every line after does.
+    @Test func onlyLinesWithCertainCharactersCount() {
+        let picture = TextLinesTests.block(columns: [4, 4, 4])
+        let ink = TextLines.Ink(mask: TextLines.inkMask(picture.gray), width: picture.width, height: picture.height, vertical: true)
+        let lines = TextLines.lines(gray: picture.gray, width: picture.width, height: picture.height, vertical: true)
+        #expect(lines.count == 3)
+        // All twelve read: every line fits.
+        let read = TextLines.cellsByGaps(ink: ink, lines: lines, count: 12)
+        #expect(read.exact && read.exactCells == Array(repeating: true, count: 12))
+        // One more character read than drawn: the lines it's given to by length decide which
+        // ones fit; a line that fits counts only with every line before or after it fitting.
+        let misread = TextLines.cellsByGaps(ink: ink, lines: lines, count: 13)
+        let counts = TextLayout.characterCounts(lines.map(\.height), total: 13)
+        let fits = counts.map { $0 == 4 }
+        #expect(!misread.exact)
+        let expected = counts.indices.flatMap { line in
+            Array(repeating: fits[line] && (!fits[..<line].contains(false) || !fits[(line + 1)...].contains(false)), count: counts[line])
+        }
+        #expect(misread.exactCells == expected)
+        #expect(misread.exactCells.contains(true), "some lines still fit (\(counts))")
+    }
+
+    /// A wave dash is often drawn in pieces that make up for a misread character: a line with
+    /// one isn't taken as fitting by its gaps, even when the counts agree.
+    @Test func aLineWithAWaveDashIsNotTrustedByItsGaps() {
+        let picture = TextLinesTests.block(columns: [3, 3])
+        let ink = TextLines.Ink(mask: TextLines.inkMask(picture.gray), width: picture.width, height: picture.height, vertical: true)
+        let lines = TextLines.lines(gray: picture.gray, width: picture.width, height: picture.height, vertical: true)
+        let plain = TextLines.cellsByGaps(ink: ink, lines: lines, count: 6, text: Array("にゃんだよ！"))
+        #expect(plain.exact)
+        let waved = TextLines.cellsByGaps(ink: ink, lines: lines, count: 6, text: Array("にゃ〜だよ！"))
+        #expect(!waved.exact)
+        #expect(waved.exactCells == [false, false, false, true, true, true], "the other line still counts")
+    }
+
+    /// A block marked from some lines: a word in those can be marked, one that reaches past
+    /// them can't.
+    @Test func aBlockMarksOnlyItsExactCharacters() {
+        var block = OCRBlock(box: Self.box, text: "東京人", vertical: true, kind: .bubbleText)
+        block.cells = Array(repeating: NormalizedRect(x: 0, y: 0, width: 1, height: 0.3), count: 3)
+        block.cellsExact = false
+        block.exactCells = [true, true, false]
+        #expect(block.cellsAreExact(0..<2))
+        #expect(!block.cellsAreExact(1..<3))
+        block.exactCells = nil
+        #expect(!block.cellsAreExact(0..<1), "pages measured before: nothing unless all")
+        block.cellsExact = true
+        #expect(block.cellsAreExact(0..<3))
     }
 }
