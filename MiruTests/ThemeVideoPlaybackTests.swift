@@ -32,6 +32,20 @@ import Testing
         try environment.common.outbox.jobs(states: [.pending, .inFlight, .failed]).filter { $0.kind == .jellyfinProgress }.count
     }
 
+    /// A session saved by the version before extras (window restoration keeps them) has no
+    /// isExtra key: it still decodes, as an ordinary episode; a new one keeps its flag.
+    @Test func aSessionSavedBeforeExtrasStillDecodes() throws {
+        let old = #"{"itemId":"episode","title":"Show · S1E1 · Episode 1","following":["next"],"startAt":12.5}"#
+        let session = try JSONDecoder().decode(PlaybackSession.self, from: Data(old.utf8))
+        #expect(session.itemId == "episode" && session.following == ["next"] && session.startAt == 12.5)
+        #expect(!session.isExtra)
+        let bare = try JSONDecoder().decode(PlaybackSession.self, from: Data(#"{"itemId":"episode","title":"Episode 1"}"#.utf8))
+        #expect(bare.following.isEmpty && bare.startAt == nil && !bare.isExtra)
+        let extra = PlaybackSession(extra: try item("op1", "Opening", type: "Video"), of: try item("series", "Show", type: "Series"))
+        let again = try JSONDecoder().decode(PlaybackSession.self, from: try JSONEncoder().encode(extra))
+        #expect(again == extra && again.isExtra)
+    }
+
     @Test func anEpisodeKeepsAndSendsItsProgress() async throws {
         let episode = try item("episode", "Episode 1", type: "Episode")
         let (_, environment) = await watch(PlaybackSession(item: episode), episode)

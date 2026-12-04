@@ -38,6 +38,10 @@ final class PlayerEnvironment {
     /// Mac: the video playing in the main window, covering the tabs (one window for
     /// all videos, not one per video). iPhone and iPad present it full screen instead.
     var playingSession: PlaybackSession?
+    /// Remove from Continue Watching, with its Undo window.
+    @ObservationIgnored private(set) lazy var continueWatchingRemoval = ContinueWatchingRemoval { [weak self] item in
+        self?.clearResumePoint(item)
+    }
 
     func openSeries(_ series: JellyfinItem) {
         selectedTab = .watch
@@ -135,20 +139,24 @@ final class PlayerEnvironment {
         // UITEST_THEMES: signed in to a stand-in Jellyfin with one show that has openings and
         // endings (its page opens at launch).
         let themes = env["UITEST_THEMES"] != nil
+        // UITEST_CONTINUE_WATCHING: signed in to a stand-in Jellyfin whose Continue Watching
+        // holds two started videos, and which takes playback reports (so they're sent).
+        let home = env["UITEST_CONTINUE_WATCHING"] != nil
+        let transport: (any HTTPTransport)? = themes ? UITestJellyfinThemesTransport() : home ? UITestJellyfinHomeTransport() : nil
         let environment = PlayerEnvironment(
             database: try! AppDatabase.inMemory(), secrets: InMemorySecretStore(),
             mediaDirectory: temp.appending(path: "Media"), dictionaryDirectory: temp.appending(path: "Dictionaries"),
             downloadsDirectory: temp.appending(path: "Downloads"), backgroundDownloads: false,
-            sendsProgress: false, sendsCards: false,
-            http: themes ? HTTPClient(transport: UITestJellyfinThemesTransport()) : HTTPClient()
+            sendsProgress: home, sendsCards: false,
+            http: transport.map { HTTPClient(transport: $0) } ?? HTTPClient()
         )
-        if themes {
+        if transport != nil {
             try? environment.common.secrets.setSecret("uitest", for: .jellyfinAccessToken)
             try? environment.common.accounts.save(ServerAccount(kind: .jellyfin, baseURL: URL(string: "https://jellyfin.uitest.invalid")!,
                                                                 username: "uitest", userId: "uitest-user", serverName: "UI Test"))
-            if let series = try? JellyfinClient.decoder.decode(JellyfinItem.self, from: Data(UITestJellyfinThemesTransport.series.utf8)) {
-                environment.openSeries(series)
-            }
+        }
+        if themes, let series = try? JellyfinClient.decoder.decode(JellyfinItem.self, from: Data(UITestJellyfinThemesTransport.series.utf8)) {
+            environment.openSeries(series)
         }
         if env["UITEST_TRANSCRIPT"] != nil {
             // A saved transcript, so Lines can be tested without Jellyfin.
@@ -277,6 +285,18 @@ final class PlayerEnvironment {
     /// Kaku, for subtitles Jimaku lacks (its own sign-in until the apps can share one).
     func kakuClient() -> KakuClient? { AudioServers.kakuClient(common) }
 
+    /// Clears an item's resume point (Remove from Continue Watching, once its Undo window
+    /// closes): from this device's own place at once, then a stop at 0 to Jellyfin.
+    func clearResumePoint(_ item: JellyfinItem) {
+        let now = Date()
+        try? watchProgress.save(LocalWatchProgress(itemId: item.id, seriesId: item.seriesId, position: 0,
+                                                   duration: item.duration ?? 0, updatedAt: now))
+        let report = ContinueWatchingRemoval.report(for: item, at: now)
+        try? common.outbox.enqueue(report, kind: .jellyfinProgress, coalesceKey: report.coalesceKey)
+        common.syncNow()
+        NotificationCenter.default.post(name: .playbackDidClose, object: item.id)
+    }
+
     /// Marks an episode or movie watched or unwatched (its row's menu): this device's own place
     /// at once, then Jellyfin through the outbox. Unwatched also clears the resume point.
     func setWatched(_ item: JellyfinItem, _ watched: Bool) {
@@ -335,6 +355,44 @@ private struct UITestJellyfinThemesTransport: HTTPTransport {
             let season = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "seasonId" }?.value ?? "uitest-s1"
             body = page([#"{"Id":"\#(season)-e1","Name":"First Episode","Type":"Episode","SeriesId":"uitest-series","SeriesName":"UI Test Show","IndexNumber":1,"ParentIndexNumber":\#(season == "uitest-s2" ? 2 : 1),"RunTimeTicks":14400000000}"#])
         } else if path.contains("/Images/") {
+            status = 404
+            body = ""
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                       headerFields: ["Content-Type": "application/json"])!
+        return (Data(body.utf8), response)
+    }
+}
+
+/// UI tests (`UITEST_CONTINUE_WATCHING`): a Jellyfin with two started videos in Continue
+/// Watching, one long enough to remove and a short one, and no libraries. A stop at 0 clears
+/// that video's resume point, as Jellyfin does.
+private final class UITestJellyfinHomeTransport: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    /// Resume points, in ticks, by item id.
+    private var resume = ["uitest-long": Int64(10 * 60) * 10_000_000, "uitest-short": Int64(60) * 10_000_000]
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = request.url ?? URL(string: "https://jellyfin.uitest.invalid")!
+        let path = url.path()
+        var status = 200
+        var body = #"{"Items":[],"TotalRecordCount":0}"#
+        if path.hasSuffix("/Sessions/Playing/Stopped"),
+           let data = request.httpBody,
+           let report = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let id = report["ItemId"] as? String {
+            lock.withLock { resume[id] = (report["PositionTicks"] as? NSNumber)?.int64Value ?? 0 }
+            status = 204
+            body = ""
+        } else if path.hasSuffix("/UserItems/Resume") {
+            let points = lock.withLock { resume }
+            let items = [("uitest-long", "Long Episode", 24 * 60), ("uitest-short", "Short Clip", 2 * 60)]
+                .compactMap { id, name, seconds -> String? in
+                    guard let ticks = points[id], ticks > 0 else { return nil }
+                    return #"{"Id":"\#(id)","Name":"\#(name)","Type":"Episode","SeriesName":"UI Test Show","IndexNumber":1,"ParentIndexNumber":1,"RunTimeTicks":\#(Int64(seconds) * 10_000_000),"UserData":{"PlaybackPositionTicks":\#(ticks),"Played":false}}"#
+                }
+            body = #"{"Items":[\#(items.joined(separator: ","))],"TotalRecordCount":\#(items.count)}"#
+        } else if path.contains("/Items/") && path.contains("/Images/") {
             status = 404
             body = ""
         }

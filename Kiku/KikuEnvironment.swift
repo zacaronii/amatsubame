@@ -150,6 +150,12 @@ final class KikuEnvironment {
                                              libraryId: "uitest-lib")
             environment.reloadUpNext()
         }
+        if env["UITEST_KIKU_SESSION_EXPIRED"] != nil {
+            // Signed in once, then the server refused the kept sign-in: the account without tokens.
+            try? environment.common.accounts.save(
+                ServerAccount(kind: .audiobookshelf, baseURL: URL(string: "https://audiobookshelf.uitest.invalid")!,
+                              username: "uitest", userId: "uitest-user", serverName: "Audiobookshelf"))
+        }
         if env["UITEST_KIKU_PLAYER"] != nil { environment.openUITestEpisode() }
         if env["UITEST_KIKU_BOOK"] != nil { environment.openUITestEpisode(book: true) }
         if let folder = env["UITEST_KIKU_CAPTURE"] { environment.openCaptureEpisode(folder: URL(filePath: folder)) }
@@ -315,6 +321,13 @@ final class KikuEnvironment {
         async let common: Void = common.start()
         async let downloads: Void = downloader.start()
         _ = await (common, downloads)
+    }
+
+    /// A password sign-in renewed while Kiku is open when it has under a week left, so it
+    /// doesn't run out after weeks without listening.
+    func renewAudiobookshelfSignIn() async {
+        guard let account = try? common.accounts.account(.audiobookshelf) else { return }
+        await tokens.renewIfAging(baseURL: account.baseURL, http: common.http)
     }
 
     /// After a network change or coming back to the app: tries again what couldn't reach

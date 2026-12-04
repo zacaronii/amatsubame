@@ -30,6 +30,19 @@ struct PlaybackSession: Codable, Identifiable, Hashable {
         self.following = following
     }
 
+    private enum CodingKeys: String, CodingKey { case itemId, title, following, startAt, isExtra }
+
+    /// Sessions saved before a field was added (window restoration keeps them) lack its key:
+    /// it takes its default instead of failing the whole session.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        itemId = try container.decode(String.self, forKey: .itemId)
+        title = try container.decode(String.self, forKey: .title)
+        following = try container.decodeIfPresent([String].self, forKey: .following) ?? []
+        startAt = try container.decodeIfPresent(Double.self, forKey: .startAt)
+        isExtra = try container.decodeIfPresent(Bool.self, forKey: .isExtra) ?? false
+    }
+
     static func title(_ item: JellyfinItem) -> String {
         [item.seriesName, item.episodeLabel, item.name].compactMap(\.self).joined(separator: " · ")
     }

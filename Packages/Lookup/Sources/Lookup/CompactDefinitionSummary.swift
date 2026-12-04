@@ -45,7 +45,7 @@ public struct CompactDefinitionSummary: Equatable, Sendable {
                 let parsed = parseValue(raw)
                 if case .none = leading { leading = leadingImage(parsed) }
                 for item in extractItems(parsed) {
-                    if item.isEmpty || seen.contains(item) { continue }
+                    if item.isEmpty || seen.contains(item) || repeats(item, items) { continue }
                     let remaining = maxCharacters - characterCount
                     let points = Array(item.unicodeScalars.prefix(remaining + 1))
                     let bounded = points.count <= remaining ? item
@@ -65,6 +65,30 @@ public struct CompactDefinitionSummary: Equatable, Sendable {
             }
         }
         return nil
+    }
+
+    /// Whether `item` says again what a snippet already kept says: one starts with the whole of
+    /// the other (a dictionary's short copy of an entry, then the entry in full). Only for long
+    /// snippets, so short senses like "east" and "eastern" both stay. Our own addition: Hachidori
+    /// keeps both, which showed Bee's Ultimate Grammar Dictionary's text twice.
+    static func repeats(_ item: String, _ kept: [String]) -> Bool {
+        let text = trimmed(item)
+        return kept.contains { earlier in
+            let before = trimmed(earlier)
+            let shorter = min(text.count, before.count)
+            return shorter >= repeatLength && (text.hasPrefix(before) || before.hasPrefix(text))
+        }
+    }
+
+    /// How long the shorter of two snippets must be before one starting with the other counts
+    /// as a repeat.
+    static let repeatLength = 20
+
+    /// A snippet without its closing "…" or "...", which a short copy ends with.
+    static func trimmed(_ item: String) -> String {
+        var text = item.trimmingCharacters(in: .whitespacesAndNewlines)
+        while let last = text.last, last == "…" || last == "." { text.removeLast() }
+        return text
     }
 
     // MARK: Values
