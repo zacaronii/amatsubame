@@ -186,6 +186,10 @@ struct SeriesView: View {
     @State private var error: String?
     @State private var isLoading = false
     @State private var confirmsSeasonDownload = false
+    /// Openings and endings: the season's own, then the series'.
+    @State private var themes: [JellyfinItem] = []
+    /// The series' own themes, asked for once.
+    @State private var seriesThemes: [JellyfinItem]?
 
     /// Episodes in this season that aren't downloaded or downloading.
     private var notDownloaded: [JellyfinItem] {
@@ -238,6 +242,9 @@ struct SeriesView: View {
                     }
                     .padding(.horizontal)
                     .background(.background.secondary, in: .rect(cornerRadius: 16))
+                }
+                if !themes.isEmpty {
+                    themeRow
                 }
             }
             .padding()
@@ -292,6 +299,7 @@ struct SeriesView: View {
         .task { await loadDetails() }
         // Cancelled when another season is picked, so a slow answer can't land under the wrong one.
         .task(id: seasonId) { if seasonId != nil { await loadEpisodes() } }
+        .task(id: seasonId) { await loadThemes() }
         .onReceive(NotificationCenter.default.publisher(for: .playbackDidClose)) { _ in
             Task {
                 await loadEpisodes()
@@ -377,6 +385,36 @@ struct SeriesView: View {
     }
 
     // MARK: Loading
+
+    /// The openings and endings, played as extras (nothing kept or sent).
+    private var themeRow: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Openings & Endings").font(.title3.bold())
+            ChipRow(themes) { theme in
+                Button(JellyfinThemeVideos.theme(theme.name).label, systemImage: "play.fill") {
+                    playback = PlaybackSession(extra: theme, of: item)
+                }
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.capsule)
+                .accessibilityLabel(theme.name)
+                .accessibilityIdentifier("theme.\(theme.id)")
+            }
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("series.themes")
+    }
+
+    /// The season's themes first, then the series' it doesn't repeat (a movie: its own).
+    /// Missing themes are just not shown.
+    private func loadThemes() async {
+        guard let client = environment.jellyfinClient() else { return }
+        // Kept only once it arrives, so a cancelled or failed ask is tried again.
+        if seriesThemes == nil, let loaded = try? await client.themeVideos(itemId: series.id) { seriesThemes = loaded }
+        let season = seasonId
+        let seasonThemes = season == nil ? [] : (try? await client.themeVideos(itemId: season!)) ?? []
+        guard season == seasonId, !Task.isCancelled else { return }
+        themes = JellyfinThemeVideos.merged(season: seasonThemes, series: seriesThemes ?? [])
+    }
 
     private func loadDetails() async {
         savedLines = (try? environment.transcripts.savedItemIds()) ?? []

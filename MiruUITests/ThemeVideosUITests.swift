@@ -1,0 +1,40 @@
+import XCTest
+
+/// A show's openings and endings (`UITEST_THEMES`: a stand-in Jellyfin whose show has OP1,
+/// OP2 and ED1, and whose first season adds an ED2 of its own).
+final class ThemeVideosUITests: XCTestCase {
+    func testTheSeriesPageListsTheSeasonsThemesFirst() throws {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["UITEST_MUTE"] = "1"
+        app.launchEnvironment["UITEST_PLAYER"] = "1"
+        app.launchEnvironment["UITEST_THEMES"] = "1"
+        app.launch()
+        XCUIDevice.shared.orientation = .portrait
+
+        let row = app.descendants(matching: .any)["series.themes"]
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "the show's page has Openings & Endings")
+        row.swipeUp()
+        XCTAssertTrue(app.staticTexts["Openings & Endings"].exists)
+        let labels = ["uitest-s1-ed", "uitest-op1", "uitest-op2", "uitest-ed1"].map { app.buttons["theme.\($0)"] }
+        for button in labels { XCTAssertTrue(button.waitForExistence(timeout: 5)) }
+        // The season's own first, then the show's: openings, then endings.
+        let xs = labels.map { $0.frame.minX }
+        XCTAssertEqual(xs, xs.sorted(), "season ED2, then OP1, OP2, ED1")
+        XCTAssertEqual(labels[0].label, "Ending 2", "read out by its full name")
+        attach(app, "season-1")
+
+        // Another season: only the show's own.
+        app.buttons["Season 2"].firstMatch.tap()
+        XCTAssertTrue(labels[0].waitForNonExistence(timeout: 5), "season 1's ending goes")
+        XCTAssertTrue(labels[1].exists && labels[3].exists)
+        attach(app, "season-2")
+    }
+
+    private func attach(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+}

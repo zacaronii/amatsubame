@@ -449,3 +449,72 @@ extension JellyfinClient {
         _ = try await http.send(authorize(request))
     }
 }
+
+// MARK: Theme videos
+
+/// `GET /Items/{id}/ThemeMedia`: only the videos are read (songs and soundtracks aren't shown).
+struct JellyfinThemeMedia: Decodable, Sendable {
+    var themeVideosResult: JellyfinItemsPage?
+}
+
+extension JellyfinClient {
+    /// A series' or season's theme videos (Shokofin's openings and endings, ExtraType
+    /// ThemeVideo), its own only: a season asked with `inheritFromParent` would repeat the
+    /// series'. Shape checked on a Jellyfin server with Shokofin (2026-11-29).
+    public func themeVideos(itemId: String) async throws(ConnectionError) -> [JellyfinItem] {
+        try await get(JellyfinThemeMedia.self, "Items/\(itemId)/ThemeMedia", [
+            "userId": try requireUserId(), "inheritFromParent": "false",
+        ]).themeVideosResult?.items ?? []
+    }
+}
+
+/// Openings and endings, named the way Shokofin names them ("Opening", "Opening 2",
+/// "Ending 3", "Opening 2a").
+public enum JellyfinThemeVideos {
+    public struct Theme: Equatable, Sendable {
+        public enum Kind: Int, Sendable { case opening, ending, other }
+        public var kind: Kind
+        public var number: Int
+        public var variant: String
+        /// "OP1", "ED3", "OP2a"; other names as they are.
+        public var label: String
+    }
+
+    /// What a theme video's name says it is. A bare "Opening" is the first.
+    public static func theme(_ name: String) -> Theme {
+        let parts = name.trimmingCharacters(in: .whitespaces).split(separator: " ", maxSplits: 1)
+        let kind: Theme.Kind = switch parts.first?.lowercased() {
+        case "opening": .opening
+        case "ending": .ending
+        default: .other
+        }
+        guard kind != .other else { return Theme(kind: .other, number: 0, variant: "", label: name) }
+        let rest = parts.count > 1 ? String(parts[1]).trimmingCharacters(in: .whitespaces) : ""
+        let digits = rest.prefix { $0.isASCII && $0.isNumber }
+        let variant = String(rest.dropFirst(digits.count))
+        guard rest.isEmpty || (!digits.isEmpty && variant.allSatisfy({ $0.isASCII && $0.isLetter }) && variant.count <= 2) else {
+            return Theme(kind: .other, number: 0, variant: "", label: name)
+        }
+        let number = Int(digits) ?? 1
+        return Theme(kind: kind, number: number, variant: variant.lowercased(),
+                     label: "\(kind == .opening ? "OP" : "ED")\(number)\(variant.lowercased())")
+    }
+
+    /// A season's own themes first, then the series' it doesn't already have, each in order:
+    /// openings, then endings, then anything else, by number.
+    public static func merged(season: [JellyfinItem], series: [JellyfinItem]) -> [JellyfinItem] {
+        let seasonIds = Set(season.map(\.id))
+        return sorted(season) + sorted(series.filter { !seasonIds.contains($0.id) })
+    }
+
+    static func sorted(_ items: [JellyfinItem]) -> [JellyfinItem] {
+        items.enumerated().sorted { a, b in
+            let x = theme(a.element.name), y = theme(b.element.name)
+            if x.kind != y.kind { return x.kind.rawValue < y.kind.rawValue }
+            if x.kind == .other { return a.offset < b.offset }
+            if x.number != y.number { return x.number < y.number }
+            if x.variant != y.variant { return x.variant < y.variant }
+            return a.offset < b.offset
+        }.map(\.element)
+    }
+}

@@ -17,6 +17,10 @@ struct PlaybackSession: Codable, Identifiable, Hashable {
     var following: [String] = []
     /// Start here instead of the resume point ("Play from here" in Lines).
     var startAt: Double?
+    /// An extra (a series' opening or ending): played from the start, with nothing kept or
+    /// sent. No progress to Jellyfin or on the device (so no Continue Watching or watched
+    /// mark), no Up Next, no Stats, no Kaku.
+    var isExtra = false
 
     var id: String { itemId }
 
@@ -24,6 +28,19 @@ struct PlaybackSession: Codable, Identifiable, Hashable {
         itemId = item.id
         title = Self.title(item)
         self.following = following
+    }
+
+    private enum CodingKeys: String, CodingKey { case itemId, title, following, startAt, isExtra }
+
+    /// Sessions saved before a field was added (window restoration keeps them) lack its key:
+    /// it takes its default instead of failing the whole session.
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        itemId = try container.decode(String.self, forKey: .itemId)
+        title = try container.decode(String.self, forKey: .title)
+        following = try container.decodeIfPresent([String].self, forKey: .following) ?? []
+        startAt = try container.decodeIfPresent(Double.self, forKey: .startAt)
+        isExtra = try container.decodeIfPresent(Bool.self, forKey: .isExtra) ?? false
     }
 
     static func title(_ item: JellyfinItem) -> String {
@@ -884,7 +901,7 @@ final class PlaybackModel {
         choseAudio = false
         let local = try? environment.watchProgress.progress(itemId: item.id)
         // "Play from here" (Lines) wins over the resume point; the start report says where it is.
-        var start = session.startAt ?? LocalWatchProgress.resumePosition(
+        var start = session.isExtra ? 0 : session.startAt ?? LocalWatchProgress.resumePosition(
             local: local, server: item.resumePosition, serverDate: item.userData?.lastPlayedDate)
         #if DEBUG
         // UITEST_PLAYER_START=<seconds> on a server's video too (the README's capture).
@@ -939,7 +956,7 @@ final class PlaybackModel {
             await loadSubtitles(japanese, client: client, item: item, sourceId: sourceId,
                                 audioIndex: streams.first { $0.isAudio && $0.isJapanese }?.ffmpegIndex(in: streams))
             // None on Jellyfin: Kaku may have transcribed it (asked for with the rest of a season).
-            if japanese == nil { followKaku(itemId: item.id, applies: false) }
+            if japanese == nil, !session.isExtra { followKaku(itemId: item.id, applies: false) }
         } else {
             loadSavedSubtitles(itemId: item.id)
         }
@@ -978,6 +995,11 @@ final class PlaybackModel {
     /// Finds the next episode: the list the player was opened with, else the series' episodes
     /// (opened from Continue Watching, Lines or Downloads).
     private func resolveUpNext(client: JellyfinClient?, item: JellyfinItem) async {
+        if session.isExtra {
+            // Nothing follows, and no end card: it just ends.
+            session.following = []
+            return
+        }
         if session.following.isEmpty, item.isEpisode, let seriesId = item.seriesId, let client,
            let episodes = try? await client.episodes(seriesId: seriesId, seasonId: nil) {
             let after = JellyfinUpNext.episodes(after: item.id, in: episodes)
@@ -1099,7 +1121,7 @@ final class PlaybackModel {
     /// Writes the seconds watched so far to the Stats log, under the show (or the movie).
     private func logWatching() {
         defer { unloggedSeconds = 0 }
-        guard let item, unloggedSeconds > 0 else { return }
+        guard let item, unloggedSeconds > 0, !session.isExtra else { return }
         let subject = ActivitySubject(kind: .watching, seriesKey: item.seriesId ?? item.id, seriesTitle: item.seriesName ?? item.name,
                                       itemKey: item.id)
         try? environment.common.activity.record(subject, seconds: unloggedSeconds)
@@ -2044,6 +2066,15 @@ final class PlaybackModel {
     /// Unit tests: Japanese lines without opening a video.
     func useSubtitlesForTests(_ track: SubtitleTrack) { subtitles = track }
 
+    /// Unit tests: what `open` keeps and sends once an item is loaded, without a server.
+    func openedForTests(_ item: JellyfinItem) async {
+        self.item = item
+        mediaSourceId = item.id
+        lastSaved = Date()
+        report(.started, position: 0)
+        await resolveUpNext(client: nil, item: item)
+    }
+
     /// UI tests: `UITEST_PLAYER_SEGMENTS="Intro:0:20,Outro:50:60"` for the local test video.
     private static func testSegments() -> [JellyfinMediaSegment] {
         (ProcessInfo.processInfo.environment["UITEST_PLAYER_SEGMENTS"] ?? "").split(separator: ",").compactMap { part in
@@ -2101,7 +2132,7 @@ final class PlaybackModel {
     }
 
     private func saveProgress(_ event: JellyfinProgressPayload.Event) {
-        guard let item else { return }
+        guard let item, !session.isExtra else { return }
         lastSaved = Date()
         // Nothing has played yet (still loading, or the stream failed): mpv's time reads 0, or the
         // last episode's. Saving it would wipe the resume point, or put the next episode near
@@ -2234,7 +2265,7 @@ final class PlaybackModel {
     }
 
     private func report(_ event: JellyfinProgressPayload.Event, position: Double) {
-        guard let item, let mediaSourceId else { return }
+        guard let item, let mediaSourceId, !session.isExtra else { return }
         let now = Date()
         let report = JellyfinProgressPayload(
             itemId: item.id, mediaSourceId: mediaSourceId, playSessionId: playSessionId,
@@ -2253,6 +2284,13 @@ final class PlaybackModel {
 }
 
 extension PlaybackSession {
+    /// A series' (or movie's) opening or ending, as an extra.
+    init(extra: JellyfinItem, of owner: JellyfinItem) {
+        itemId = extra.id
+        title = "\(owner.name) · \(extra.name)"
+        isExtra = true
+    }
+
     init(itemId: String, title: String, following: [String] = [], startAt: Double? = nil) {
         self.itemId = itemId
         self.title = title
