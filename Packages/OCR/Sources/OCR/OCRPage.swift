@@ -104,11 +104,18 @@ public struct OCRPage: Codable, Equatable, Sendable {
     public var imageWidth: Int
     public var imageHeight: Int
     public var blocks: [OCRBlock]
+    /// The `RecognizedText.version` whose fixes the text has had. Nil on pages read before
+    /// this was kept.
+    public var read: Int?
 
-    public init(imageWidth: Int, imageHeight: Int, blocks: [OCRBlock]) {
+    /// The reading fixes a page read now has (`RecognizedText.version`).
+    public static var currentRead: Int { RecognizedText.version }
+
+    public init(imageWidth: Int, imageHeight: Int, blocks: [OCRBlock], read: Int? = OCRPage.currentRead) {
         self.imageWidth = imageWidth
         self.imageHeight = imageHeight
         self.blocks = blocks
+        self.read = read
     }
 
     /// The topmost block containing a normalized point.
