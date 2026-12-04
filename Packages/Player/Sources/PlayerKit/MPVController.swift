@@ -269,6 +269,17 @@ public final class MPVController {
         setString("vid", enabled ? "auto" : "no")
     }
 
+    /// No sound at all (no audio track decoded, so other apps' audio isn't interrupted), or the
+    /// file's own again. Set before `load` to start without it.
+    public func setAudioEnabled(_ enabled: Bool) {
+        setString("aid", enabled ? "auto" : "no")
+    }
+
+    /// Plays the file again from the start each time it ends, until turned off.
+    public func setLoopsFile(_ loops: Bool) {
+        setString("loop-file", loops ? "inf" : "no")
+    }
+
     public func selectSubtitle(_ id: Int?) {
         setString("sid", id.map(String.init) ?? "no")
     }

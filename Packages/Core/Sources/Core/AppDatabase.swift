@@ -1168,6 +1168,13 @@ public final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v73_miru_theme_background") { db in
+            // Miru: a show's opening behind the top of its page (off, muted or with sound), off by default.
+            try db.alter(table: "playerSettings") { t in
+                t.add(column: "themeBackground", .text).notNull().defaults(to: "off")
+            }
+        }
+
         return migrator
     }
 }

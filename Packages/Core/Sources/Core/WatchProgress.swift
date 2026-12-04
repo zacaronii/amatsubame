@@ -187,6 +187,8 @@ public struct PlayerSettings: Codable, Equatable, Sendable, FetchableRecord, Per
     /// The most bits a second to stream at: above it, Jellyfin transcodes the video down. 0 is
     /// the original file, whatever its size. Downloads always play as they are.
     public var maxStreamBitrate = 0
+    /// A show's opening plays behind the top of its page: off (the default), muted, or with sound.
+    public var themeBackground = ThemeBackground.off
 
     public static let streamQualities: [(name: String, bitrate: Int)] = [
         ("Original", 0), ("8 Mbps", 8_000_000), ("4 Mbps", 4_000_000), ("2 Mbps", 2_000_000), ("1 Mbps", 1_000_000), ("0.5 Mbps", 500_000),
@@ -204,6 +206,10 @@ public struct PlayerSettings: Codable, Equatable, Sendable, FetchableRecord, Per
 
     public enum CardPicture: String, Codable, CaseIterable, Sendable {
         case screenshot, animated
+    }
+
+    public enum ThemeBackground: String, Codable, CaseIterable, Sendable {
+        case off, muted, withSound
     }
 
     public init(autoSkipsIntros: Bool = false, cardPicture: CardPicture = .animated) {
