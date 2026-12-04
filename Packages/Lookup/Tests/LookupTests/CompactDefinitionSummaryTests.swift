@@ -32,6 +32,19 @@ import Testing
         #expect(summary?.items == ["to eat", "to live on"])
     }
 
+    /// A grammar dictionary's short copy of an entry, then the entry in full: shown once (the
+    /// popup showed the same long text twice).
+    @Test func aShortCopyFollowedByTheFullTextIsShownOnce() {
+        let full = "説明 名詞として使うほか、節について今の状況を示してから話し手の考えを述べる。書きことば的。"
+        let teaser = String(full.prefix(30)) + "…"
+        let summary = CompactDefinitionSummary.extract([glossary("Grammar", [teaser, full + " 例文① 今の話。"])])
+        #expect(summary?.items == [teaser])
+        // The other way round too, and short senses that start alike all stay.
+        #expect(CompactDefinitionSummary.extract([glossary("Grammar", [full, teaser])])?.items == [full])
+        #expect(CompactDefinitionSummary.extract([glossary("Jitendex", ["east • eastern • east wind"])])?.items
+            == ["east", "eastern", "east wind"])
+    }
+
     @Test func thePreferredDictionaryGoesFirst() {
         let glossaries = [glossary("A", ["first"]), glossary("B", ["second"])]
         #expect(CompactDefinitionSummary.extract(glossaries)?.dictionary == "A")

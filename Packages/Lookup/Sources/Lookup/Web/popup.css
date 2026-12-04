@@ -66,7 +66,11 @@ body {
 }
 .compact-summary-image { flex: 0 0 36px; width: 36px; height: 36px; overflow: hidden; border-radius: 4px; }
 .compact-summary-image img { width: 36px; height: 36px; object-fit: contain; }
-.compact-summary-items { min-width: 0; margin: 0; padding: 0; list-style: none; }
+/* At most two lines (our addition): a long grammar or kanji entry mustn't push the buttons down. */
+.compact-summary-items {
+  min-width: 0; margin: 0; padding: 0; list-style: none;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
+}
 .compact-summary-items > li { display: inline; }
 .compact-summary-items > li + li::before { content: " · "; opacity: 0.6; }
 .expression { font-size: 2em; line-height: 1.1; font-weight: 500; }

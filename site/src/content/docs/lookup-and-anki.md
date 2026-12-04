@@ -77,7 +77,9 @@ word's first few meanings next to it, so several results are quick to scan; the 
 stay below. As in Hachidori, a new installation starts with it on and two snippets (1–6 under
 **Snippets**); setups from before version 0.3.0 keep it off until you turn it on. The snippets come
 from the first dictionary that has a definition, or from the **Summary Dictionary** you choose, picked
-the same way as Hachidori's.
+the same way as Hachidori's. "First" follows your order in **Settings ▸ Lookup ▸ Dictionaries**:
+with a grammar or kanji dictionary above Jitendex, the snippets come from it, so drag Jitendex up or
+choose it as the Summary Dictionary. The summary takes at most two lines.
 
 ### Word audio
 
