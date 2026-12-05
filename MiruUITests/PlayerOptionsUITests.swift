@@ -1,4 +1,7 @@
 import XCTest
+#if canImport(UIKit)
+import UIKit
+#endif
 
 /// Pause After Each Line, which the player's options menu and the O key switch on. (The menu's
 /// own items can't be seen by a UI test; they were checked by eye.) Needs a local test video
@@ -64,8 +67,15 @@ final class PlayerOptionsUITests: XCTestCase {
         XCTAssertTrue(file.waitForExistence(timeout: 10))
         file.tap()
         func time() -> Double { Double((player.value as? String ?? "").split(separator: " ").first ?? "") ?? -1 }
-        XCTAssertTrue(app.descendants(matching: .any).matching(identifier: "subtitle.line").firstMatch.waitForExistence(timeout: 10)
-                      || time() >= 0)
+        // The lines are in (condensed needs them). Not just a playing time: on the iPad they
+        // arrive a few seconds after the file is chosen, and inside a gap no line shows over the
+        // picture, so wait until the Lines list has them (#245).
+        let loaded = NSPredicate { _, _ in
+            let missing = NSPredicate(format: "label IN %@", ["No Japanese subtitles", "Loading subtitles…"])
+            return !app.staticTexts.matching(missing).firstMatch.exists
+                && app.descendants(matching: .any).matching(identifier: "subtitle.line").firstMatch.exists
+        }
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: loaded, evaluatedWith: nil)], timeout: 20), .completed, "the lines loaded")
         player.typeKey("c", modifierFlags: [])
         let osd = app.staticTexts["player.osd"]
         XCTAssertTrue(osd.waitForExistence(timeout: 3))
@@ -284,6 +294,13 @@ final class PlayerOptionsUITests: XCTestCase {
         guard let video = ProcessInfo.processInfo.environment["UITEST_PLAYER_VIDEO"] else {
             throw XCTSkip("Set TEST_RUNNER_UITEST_PLAYER_VIDEO to the 60 s test video (scripts/make-test-media.sh).")
         }
+        #if targetEnvironment(simulator) && canImport(UIKit)
+        // On the iOS 27.2 simulator a tap on the hidden line's reveal target never lands (passes on
+        // 26.5; Hide Until Tapped works on a device on 27.2.1): a simulator quirk, see #245.
+        if UIDevice.current.systemVersion.hasPrefix("27.2") {
+            throw XCTSkip("The iOS 27.2 simulator doesn't deliver this tap (#245); checked on 26.5 and on a device.")
+        }
+        #endif
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["UITEST_MUTE"] = "1"
