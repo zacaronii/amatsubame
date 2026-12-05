@@ -11,13 +11,12 @@ extension View {
     /// and menus do the rest). While `enabled` is
     /// false (the lookup panel is open) only the tap works.
     /// A sideways drag sets `scrub` (the view shows the preview) and seeks on release.
-    /// The two-finger tap calls `onTwoFingerTap` (the view toggles pause without showing the
-    /// controls), and the one-finger tap it also sets off is ignored.
+    /// The two-finger tap is the player's own (`TwoFingerTapGesture`, over the lines too); the
+    /// one-finger tap it also sets off here is ignored.
     /// A pinch out fills the screen (where `canFill`), a pinch in fits the picture again.
     func playerGestures(model: PlaybackModel, size: CGSize, enabled: Bool, canFill: Bool = false, scrub: Binding<ScrubState?>,
-                        onTwoFingerTap: @escaping () -> Void, onTap: @escaping () -> Void) -> some View {
-        modifier(PlayerGestures(model: model, size: size, enabled: enabled, canFill: canFill, scrub: scrub,
-                                onTwoFingerTap: onTwoFingerTap, onTap: onTap))
+                        onTap: @escaping () -> Void) -> some View {
+        modifier(PlayerGestures(model: model, size: size, enabled: enabled, canFill: canFill, scrub: scrub, onTap: onTap))
     }
 }
 
@@ -27,7 +26,6 @@ private struct PlayerGestures: ViewModifier {
     let enabled: Bool
     let canFill: Bool
     @Binding var scrub: ScrubState?
-    let onTwoFingerTap: () -> Void
     let onTap: () -> Void
 
     #if os(iOS)
@@ -39,8 +37,6 @@ private struct PlayerGestures: ViewModifier {
     @State private var level: (side: PlayerGestureMath.Side, value: Double)?
     @State private var skip = SkipAccumulator()
     @State private var skipBadge: (side: PlayerGestureMath.Side, total: Double)?
-    /// When the last two-finger tap happened (the one-finger tap fires for it too).
-    @State private var twoFingerTapAt = Date.distantPast
     @State private var badgeTask: Task<Void, Never>?
     @State private var originalBrightness: CGFloat?
     /// A finger is resting on the picture (a cancelled touch lets go by itself).
@@ -54,7 +50,7 @@ private struct PlayerGestures: ViewModifier {
                 SpatialTapGesture(count: 2)
                     .onEnded { value in doubleTap(at: value.location) }
                     .exclusively(before: SpatialTapGesture(count: 1).onEnded { _ in
-                        guard Date().timeIntervalSince(twoFingerTapAt) > 0.6 else { return }
+                        guard !model.isPartOfTwoFingerTap else { return }
                         onTap()
                     }),
                 including: enabled ? .all : .subviews
@@ -90,11 +86,6 @@ private struct PlayerGestures: ViewModifier {
                 dragMode = .ignored
                 level = nil
             }
-            .gesture(TwoFingerTap {
-                guard enabled else { return }
-                twoFingerTapAt = Date()
-                onTwoFingerTap()
-            })
             .overlay { feedback.allowsHitTesting(false) }
             .onDisappear {
                 if let originalBrightness { UIScreen.main.brightness = originalBrightness }
@@ -227,20 +218,3 @@ private struct PlayerGestures: ViewModifier {
     }
     #endif
 }
-
-#if os(iOS)
-/// A tap with two fingers (UIKit; SwiftUI has no multi-touch tap).
-private struct TwoFingerTap: UIGestureRecognizerRepresentable {
-    let action: () -> Void
-
-    func makeUIGestureRecognizer(context: Context) -> UITapGestureRecognizer {
-        let recognizer = UITapGestureRecognizer()
-        recognizer.numberOfTouchesRequired = 2
-        return recognizer
-    }
-
-    func handleUIGestureRecognizerAction(_ recognizer: UITapGestureRecognizer, context: Context) {
-        if recognizer.state == .ended { action() }
-    }
-}
-#endif
