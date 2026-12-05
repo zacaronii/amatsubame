@@ -155,21 +155,20 @@ struct PlaybackView: View {
         .focusable()
         .focusEffectDisabled()
         .focused($focused)
-        // Keyboard shortcuts: the list is PlayerShortcut. On the Mac the Playback
-        // menu usually takes them first; this catches the rest, and an iPad's keyboard.
+        // Keyboard shortcuts: the list is PlayerShortcut. On the Mac the Playback menu usually
+        // takes them first and this catches the rest; an iPhone's or iPad's keyboard goes to
+        // PlayerKeyCatcher (SwiftUI's focus never reached the player on an iPad).
+        #if os(macOS)
         .onKeyPress(phases: .down) { press in
-            #if DEBUG
-            model.debugKeys = model.debugKeys.suffix(7) + ["\(press.characters.unicodeScalars.map { String($0.value, radix: 16) })/\(String(press.key.character.unicodeScalars.first!.value, radix: 16))/\(press.modifiers.rawValue)"]
-            #endif
             if press.key == .escape {
                 escape()
                 return .handled
             }
-            guard let shortcut = PlayerShortcut.matching(characters: press.characters, key: press.key, modifiers: press.modifiers)
-            else { return .ignored }
-            model.perform(shortcut)
-            return .handled
+            return handleKey(press.characters, press.key, press.modifiers) ? .handled : .ignored
         }
+        #else
+        .playerKeyCatcher(suspended: model.showsSearch || model.showsSubtitleSearch || model.showsShortcuts, onKey: handleKey)
+        #endif
         .task {
             focused = true
             model.closeAction = onClose
@@ -286,12 +285,14 @@ struct PlaybackView: View {
             }
             shortcutFeedback
             #if os(iOS)
-            // iOS gives Esc, Backspace and Page Up/Down only to key commands, never to onKeyPress.
+            // iOS gives Esc, Backspace, Page Up/Down and ⌘F only to key commands, never to the player's keys.
             Group {
                 Button("Close", action: escape).keyboardShortcut(.escape, modifiers: [])
                 Button("Normal Speed") { model.perform(.normalSpeed) }.keyboardShortcut(.delete, modifiers: [])
                 Button("Previous Chapter") { model.perform(.previousChapter) }.keyboardShortcut(.pageUp, modifiers: [])
                 Button("Next Chapter") { model.perform(.nextChapter) }.keyboardShortcut(.pageDown, modifiers: [])
+                // ⌘F is the system's Find before it reaches the player's keys.
+                Button("Search the Dictionary") { model.perform(.search) }.keyboardShortcut("f", modifiers: .command)
             }
             .opacity(0)
             .allowsHitTesting(false)
@@ -740,6 +741,16 @@ struct PlaybackView: View {
         } else {
             close()
         }
+    }
+
+    /// A key from the keyboard: the shortcut it is, if any (true when it was one).
+    private func handleKey(_ characters: String, _ key: KeyEquivalent, _ modifiers: EventModifiers) -> Bool {
+        #if DEBUG
+        model.debugKeys = model.debugKeys.suffix(7) + ["\(characters.unicodeScalars.map { String($0.value, radix: 16) })/\(String(key.character.unicodeScalars.first!.value, radix: 16))/\(modifiers.rawValue)"]
+        #endif
+        guard let shortcut = PlayerShortcut.matching(characters: characters, key: key, modifiers: modifiers) else { return false }
+        model.perform(shortcut)
+        return true
     }
 
     private func closePopup() {
