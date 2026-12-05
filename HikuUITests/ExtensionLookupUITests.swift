@@ -14,6 +14,9 @@ final class ExtensionLookupUITests: XCTestCase {
     </body></html>
     """
 
+    /// The page's font size (`font-size: 28px` below).
+    static let fontSize: CGFloat = 28
+
     var server: TestServer?
 
     override func tearDown() {
@@ -45,7 +48,11 @@ final class ExtensionLookupUITests: XCTestCase {
 
         // 食 is the 7th character of the line (after 昨日は寿司を).
         let frame = text.frame
-        let characterWidth = frame.width / CGFloat("昨日は寿司を食べました。".count)
+        // A full-width character is 1em: the page's 28px, which is 28 points (the viewport is the
+        // device's width). Not the line's width over its length: the paragraph runs on past the
+        // first sentence, and where it wraps differs by screen, so that put taps a character or
+        // more to the right on some (#352).
+        let characterWidth = Self.fontSize
         text.coordinate(withNormalizedOffset: .zero)
             .withOffset(CGVector(dx: characterWidth * 6.5, dy: characterWidth * 0.6)).tap()
 
@@ -165,7 +172,7 @@ final class ExtensionLookupUITests: XCTestCase {
                     if first { allowOnThisSite(safari) }
                     let text = safari.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS '寿司を食べました'")).firstMatch
                     XCTAssertTrue(text.waitForExistence(timeout: 15), "the page loaded")
-                    let characterWidth = text.frame.width / CGFloat("昨日は寿司を食べました。".count)
+                    let characterWidth = Self.fontSize
                     text.coordinate(withNormalizedOffset: .zero)
                         .withOffset(CGVector(dx: characterWidth * 6.5, dy: characterWidth * 0.6)).tap()
                     let gloss = safari.webViews.staticTexts.matching(NSPredicate(format: "label CONTAINS[c] 'to eat'")).firstMatch
