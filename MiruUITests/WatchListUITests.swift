@@ -106,6 +106,52 @@ final class WatchListUITests: XCTestCase {
         attach("row-after-sync")
     }
 
+    /// Settings ▸ Playback ▸ Watch List: off hides the row, the page's button and the menu item;
+    /// on brings them back.
+    func testTheSwitchHidesItAndBringsItBack() throws {
+        continueAfterFailure = false
+        app = XCUIApplication()
+        app.launchEnvironment["UITEST_MUTE"] = "1"
+        app.launchEnvironment["UITEST_PLAYER"] = "1"
+        app.launchEnvironment["UITEST_WATCH_LIST"] = "1"
+        app.launch()
+        XCUIDevice.shared.orientation = .portrait
+        XCTAssertTrue(row.waitForExistence(timeout: 15), "on by default")
+
+        setSwitch(on: false)
+        showRow()
+        XCTAssertTrue(app.buttons["home.series.Watch Show"].firstMatch.waitForExistence(timeout: 10))
+        XCTAssertFalse(row.exists, "no row when off")
+        let film = app.buttons["home.series.Watch Film"].firstMatch
+        for _ in 0..<4 where !film.isHittable { app.swipeUp() }
+        film.press(forDuration: 1.2)
+        // A Recently Added poster's menu has only the watch list item, so off there's no menu at
+        // all: the press opens the film's page, which has no watch list button either.
+        XCTAssertFalse(app.buttons["Add to Watch List"].firstMatch.exists, "no menu item when off")
+        XCTAssertTrue(app.navigationBars["Watch Film"].waitForExistence(timeout: 10), "the film's page")
+        XCTAssertTrue(app.buttons["series.play"].firstMatch.exists)
+        XCTAssertFalse(app.buttons["series.watchList"].firstMatch.exists, "no button when off")
+        attach("page-off")
+
+        setSwitch(on: true)
+        showRow()
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "back when on")
+        XCTAssertTrue(entry("Other Show").exists, "with what Jellyfin has")
+    }
+
+    private func setSwitch(on: Bool) {
+        app.tabBars.buttons["Settings"].tap()
+        let playback = app.buttons["settings.playback"].firstMatch
+        for _ in 0..<6 where !playback.waitForExistence(timeout: 2) || !playback.isHittable { app.swipeUp() }
+        playback.tap()
+        let toggle = app.switches["settings.watchList"].firstMatch
+        for _ in 0..<6 where !toggle.waitForExistence(timeout: 2) || !toggle.isHittable { app.swipeUp() }
+        if (toggle.value as? String == "1") != on { toggle.switches.firstMatch.tap() }
+        XCTAssertEqual(toggle.value as? String, on ? "1" : "0")
+        attach(on ? "switch-on" : "switch-off")
+        app.navigationBars.buttons.firstMatch.tap()
+    }
+
     private func attach(_ name: String) {
         let shot = XCTAttachment(screenshot: app.screenshot())
         shot.name = name

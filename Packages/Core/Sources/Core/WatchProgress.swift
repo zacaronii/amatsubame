@@ -189,6 +189,9 @@ public struct PlayerSettings: Codable, Equatable, Sendable, FetchableRecord, Per
     public var maxStreamBitrate = 0
     /// A show's opening plays behind the top of its page: off (the default), muted, or with sound.
     public var themeBackground = ThemeBackground.off
+    /// Miru's watch list (the page's button, the tiles' menu item and Watch's row); on by default.
+    /// Off, nothing of it shows and the list isn't fetched; what's stored and unsent stays.
+    public var showsWatchList = true
 
     public static let streamQualities: [(name: String, bitrate: Int)] = [
         ("Original", 0), ("8 Mbps", 8_000_000), ("4 Mbps", 4_000_000), ("2 Mbps", 2_000_000), ("1 Mbps", 1_000_000), ("0.5 Mbps", 500_000),
@@ -217,12 +220,29 @@ public struct PlayerSettings: Codable, Equatable, Sendable, FetchableRecord, Per
         self.cardPicture = cardPicture
     }
 
+    /// The settings as they change (a Settings switch applies at once elsewhere).
+    public static func observe(_ database: AppDatabase) -> AsyncThrowingStream<PlayerSettings, any Error> {
+        database.values { try PlayerSettings.fetchOne($0, key: 1) ?? PlayerSettings() }
+    }
+
     public static func load(_ database: AppDatabase) -> PlayerSettings {
         (try? database.reader.read { try PlayerSettings.fetchOne($0, key: 1) }) ?? PlayerSettings()
     }
 
     public func save(_ database: AppDatabase) throws {
         try database.writer.write { try self.save($0) }
+    }
+
+    /// Changes one thing in the saved settings, read and written together, so a screen holding
+    /// an older copy can't put back what another part of it changed since. Returns the result.
+    @discardableResult
+    public static func update(_ database: AppDatabase, _ change: (inout PlayerSettings) -> Void) throws -> PlayerSettings {
+        try database.writer.write { db in
+            var settings = try PlayerSettings.fetchOne(db, key: 1) ?? PlayerSettings()
+            change(&settings)
+            try settings.save(db)
+            return settings
+        }
     }
 }
 

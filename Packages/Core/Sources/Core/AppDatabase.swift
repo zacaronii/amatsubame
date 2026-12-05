@@ -1191,6 +1191,13 @@ public final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v75_miru_watch_list_switch") { db in
+            // Miru: the watch list can be switched off (Settings ▸ Playback); on by default.
+            try db.alter(table: "playerSettings") { t in
+                t.add(column: "showsWatchList", .boolean).notNull().defaults(to: true)
+            }
+        }
+
         return migrator
     }
 }

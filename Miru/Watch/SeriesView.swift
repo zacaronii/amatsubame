@@ -390,7 +390,7 @@ struct SeriesView: View {
             if series.type == "Movie" {
                 EpisodeDownloadButton(item: series)
             }
-            if series.type == "Movie" || series.type == "Series" {
+            if environment.showsWatchList, series.type == "Movie" || series.type == "Series" {
                 WatchListButton(item: series)
             }
         }
