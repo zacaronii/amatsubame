@@ -298,6 +298,7 @@ extension OutboxJobKind {
         case .kavitaCollection: "Collections for Kavita"
         case .kavitaReadingList: "Reading Lists for Kavita"
         case .audiobookshelfUpNext: "Up Next for Audiobookshelf"
+        case .jellyfinWatchList: "Watch List for Jellyfin"
         }
     }
 
@@ -318,6 +319,7 @@ extension OutboxJobKind {
         case .kavitaCollection: ("collection change", "collection changes")
         case .kavitaReadingList: ("reading list change", "reading list changes")
         case .audiobookshelfUpNext: ("Up Next change", "Up Next changes")
+        case .jellyfinWatchList: ("watch list change", "watch list changes")
         }
         return "\(count) \(count == 1 ? one : many)"
     }
@@ -335,6 +337,8 @@ extension OutboxJobKind {
             "They won't reach the server, and at the next refresh this device shows Kavita's reading lists again: items added, taken out or moved here and lists made here that weren't sent go back to how Kavita has them."
         case .audiobookshelfUpNext:
             "They won't reach the server, and at the next refresh this device shows Audiobookshelf's Up Next again."
+        case .jellyfinWatchList:
+            "They won't reach the server, and at the next refresh this device shows Jellyfin's watch list again."
         default:
             "They won't reach the server. The server keeps whatever it last had."
         }
@@ -356,6 +360,7 @@ extension OutboxJobKind {
         case .kavitaCollection: "Kavita collection"
         case .kavitaReadingList: "Kavita reading list"
         case .audiobookshelfUpNext: "Audiobookshelf Up Next"
+        case .jellyfinWatchList: "Jellyfin watch list"
         }
     }
 }

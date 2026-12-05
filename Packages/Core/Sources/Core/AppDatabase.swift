@@ -1175,6 +1175,22 @@ public final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v74_jellyfin_watch_list") { db in
+            // Miru's watch list per Jellyfin account (Jellyfin's Likes): its list, and the
+            // changes not sent yet.
+            try db.create(table: "jellyfinWatchList") { t in
+                t.column("account", .text).notNull()
+                t.column("itemId", .text).notNull()
+                t.column("state", .text).notNull()
+                t.column("position", .integer).notNull().defaults(to: 0)
+                t.column("revision", .integer).notNull().defaults(to: 0)
+                t.column("updatedAt", .datetime).notNull()
+                t.column("addedAt", .datetime)
+                t.column("item", .text).notNull()
+                t.primaryKey(["account", "itemId"])
+            }
+        }
+
         return migrator
     }
 }

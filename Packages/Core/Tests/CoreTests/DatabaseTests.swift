@@ -31,6 +31,7 @@ import Testing
             "japaneseOnlyJellyfinLibrary", "jellyfinAudioCheck", "pinnedItem", "wordStatus",
             "audioTranscript", "audioSentence", "audioSentenceSearch", "listenSettings", "audiobookshelfCache", "audioMark", "readAlongPair",
             "bookLength", "kechimochiCache", "audioAutoDownloadSetting", "audioDownloadDeclined", "kikuWatchItem", "kikuWatchListening", "kikuWatchRules", "kikuWatchDeclined",
+            "jellyfinWatchList",
         ])
     }
 

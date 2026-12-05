@@ -38,6 +38,9 @@ final class PlayerEnvironment {
     /// Mac: the video playing in the main window, covering the tabs (one window for
     /// all videos, not one per video). iPhone and iPad present it full screen instead.
     var playingSession: PlaybackSession?
+    /// The watch list (Jellyfin's Likes) of the signed-in account, as this device has it.
+    private(set) var watchList: [WatchListItem] = []
+    @ObservationIgnored let watchListStore: WatchListStore
     /// Remove from Continue Watching, with its Undo window.
     @ObservationIgnored private(set) lazy var continueWatchingRemoval = ContinueWatchingRemoval { [weak self] item in
         self?.clearResumePoint(item)
@@ -64,7 +67,11 @@ final class PlayerEnvironment {
                 let makeClient = Self.jellyfinClientFactory(
                     accounts: context.accounts, secrets: context.secrets, identity: identity, http: context.http)
                 let subtitles = LocalSubtitleStore(database: database)
+                let accounts = context.accounts
                 return [
+                    JellyfinWatchListHandler(store: WatchListStore(database: database),
+                                             account: { (try? accounts.account(.jellyfin)).flatMap { $0 }.map(ReaderMarkStore.accountKey) },
+                                             makeClient: makeClient),
                     JellyfinProgressHandler(makeClient: makeClient),
                     JellyfinPlayedHandler(makeClient: makeClient, didSend: { itemId in
                         Task { @MainActor in NotificationCenter.default.post(name: .playbackDidClose, object: itemId) }
@@ -81,6 +88,7 @@ final class PlayerEnvironment {
         // Miru purple (its AccentColor), with dark text on filled buttons.
         common.lookup.accent = ("#B98AF5", "#22103A")
         watchProgress = WatchProgressStore(database: database)
+        watchListStore = WatchListStore(database: database)
         libraryVisibility = JellyfinLibraryVisibilityStore(database: database)
         audioChecks = JellyfinAudioCheckStore(database: database)
         transcripts = TranscriptStore(database: database)
@@ -142,12 +150,17 @@ final class PlayerEnvironment {
         // UITEST_CONTINUE_WATCHING: signed in to a stand-in Jellyfin whose Continue Watching
         // holds two started videos, and which takes playback reports (so they're sent).
         let home = env["UITEST_CONTINUE_WATCHING"] != nil
-        let transport: (any HTTPTransport)? = themes ? UITestJellyfinThemesTransport() : home ? UITestJellyfinHomeTransport() : nil
+        // UITEST_WATCH_LIST: a stand-in Jellyfin with three libraries (the third hidden in Miru),
+        // one show already on the watch list (as if another app added it) and one in the hidden
+        // library. UITEST_OFFLINE_FLAG=<path>: no connection while that file exists.
+        let watchList = env["UITEST_WATCH_LIST"] != nil
+        let transport: (any HTTPTransport)? = themes ? UITestJellyfinThemesTransport() : home ? UITestJellyfinHomeTransport()
+            : watchList ? UITestJellyfinWatchListTransport(offlineFlag: env["UITEST_OFFLINE_FLAG"]) : nil
         let environment = PlayerEnvironment(
             database: try! AppDatabase.inMemory(), secrets: InMemorySecretStore(),
             mediaDirectory: temp.appending(path: "Media"), dictionaryDirectory: temp.appending(path: "Dictionaries"),
             downloadsDirectory: temp.appending(path: "Downloads"), backgroundDownloads: false,
-            sendsProgress: home, sendsCards: false,
+            sendsProgress: home || watchList, sendsCards: false,
             http: transport.map { HTTPClient(transport: $0) } ?? HTTPClient()
         )
         if transport != nil {
@@ -155,6 +168,7 @@ final class PlayerEnvironment {
             try? environment.common.accounts.save(ServerAccount(kind: .jellyfin, baseURL: URL(string: "https://jellyfin.uitest.invalid")!,
                                                                 username: "uitest", userId: "uitest-user", serverName: "UI Test"))
         }
+        if watchList { try? environment.libraryVisibility.setHidden("uitest-lib-hidden", hidden: true) }
         if themes, let series = try? JellyfinClient.decoder.decode(JellyfinItem.self, from: Data(UITestJellyfinThemesTransport.series.utf8)) {
             environment.openSeries(series)
         }
@@ -297,6 +311,58 @@ final class PlayerEnvironment {
         NotificationCenter.default.post(name: .playbackDidClose, object: item.id)
     }
 
+    // MARK: Watch list
+
+    /// The signed-in Jellyfin account's key for the watch list (nil until signed in).
+    var watchListAccount: String? {
+        (try? common.accounts.account(.jellyfin)).flatMap { $0 }.map(ReaderMarkStore.accountKey)
+    }
+
+    /// Whether a show or film (or an episode's show) is on the watch list.
+    func isWatchListed(_ item: JellyfinItem) -> Bool {
+        guard let target = item.watchListTarget else { return false }
+        return watchList.contains { $0.id == target.id }
+    }
+
+    /// Adds a show or film to the watch list or removes it (an episode's menu acts on its show):
+    /// at once here, then Jellyfin through the outbox.
+    func setWatchListed(_ item: JellyfinItem, _ listed: Bool) {
+        guard let target = item.watchListTarget, let account = watchListAccount else { return }
+        try? watchListStore.set(listed, item: target, account: account, outbox: common.outbox)
+        common.syncNow()
+    }
+
+    /// Takes an entry off the watch list as it is (a season or episode another app added, too).
+    func removeFromWatchList(_ item: WatchListItem) {
+        guard let account = watchListAccount else { return }
+        try? watchListStore.set(false, item: item, account: account, outbox: common.outbox)
+        common.syncNow()
+    }
+
+    /// Follows the account's list while Watch shows (the row, menus and pages read `watchList`).
+    func observeWatchList(account: String?) async {
+        guard let account else {
+            watchList = []
+            return
+        }
+        do {
+            for try await items in watchListStore.observe(account: account) { watchList = items }
+        } catch {}
+    }
+
+    /// Jellyfin's list, from the libraries not hidden in Miru (as search does).
+    func refreshWatchList(libraries: [JellyfinItem]) async {
+        guard let client = jellyfinClient(), let account = watchListAccount else { return }
+        let scope = LibrarySearch.scope(libraries: libraries, hidden: hiddenLibraries)
+        try? await JellyfinWatchListSync(client: client, store: watchListStore, account: account).refresh(libraryIds: scope)
+    }
+
+    /// What Jellyfin said of a show or film when its page loaded.
+    func noteWatchList(_ item: JellyfinItem, askedAt: Date) {
+        guard let client = jellyfinClient(), let account = watchListAccount else { return }
+        try? JellyfinWatchListSync(client: client, store: watchListStore, account: account).note(item, askedAt: askedAt)
+    }
+
     /// Marks an episode or movie watched or unwatched (its row's menu): this device's own place
     /// at once, then Jellyfin through the outbox. Unwatched also clears the resume point.
     func setWatched(_ item: JellyfinItem, _ watched: Bool) {
@@ -395,6 +461,66 @@ private final class UITestJellyfinHomeTransport: HTTPTransport, @unchecked Senda
         } else if path.contains("/Items/") && path.contains("/Images/") {
             status = 404
             body = ""
+        }
+        let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
+                                       headerFields: ["Content-Type": "application/json"])!
+        return (Data(body.utf8), response)
+    }
+}
+
+/// UI tests (`UITEST_WATCH_LIST`): Jellyfin's Likes as the watch list, kept in memory: set with
+/// `POST`/`DELETE UserItems/{id}/Rating`, listed with `Filters=Likes` per library.
+private final class UITestJellyfinWatchListTransport: HTTPTransport, @unchecked Sendable {
+    private struct Entry { let id, name, type, library: String }
+    private static let entries = [
+        Entry(id: "uitest-show", name: "Watch Show", type: "Series", library: "uitest-lib-anime"),
+        Entry(id: "uitest-other", name: "Other Show", type: "Series", library: "uitest-lib-anime"),
+        Entry(id: "uitest-film", name: "Watch Film", type: "Movie", library: "uitest-lib-films"),
+        Entry(id: "uitest-hidden", name: "Hidden Show", type: "Series", library: "uitest-lib-hidden"),
+    ]
+    private let lock = NSLock()
+    private var liked: Set<String> = ["uitest-other", "uitest-hidden"]
+    private let offlineFlag: String?
+
+    init(offlineFlag: String?) { self.offlineFlag = offlineFlag }
+
+    private func json(_ entry: Entry, liked: Set<String>) -> String {
+        let likes = liked.contains(entry.id) ? #","Likes":true,"Rating":10"# : ""
+        return #"{"Id":"\#(entry.id)","Name":"\#(entry.name)","Type":"\#(entry.type)","ProductionYear":2024,"UserData":{"Played":false\#(likes)}}"#
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        if let offlineFlag, FileManager.default.fileExists(atPath: offlineFlag) { throw URLError(.notConnectedToInternet) }
+        let url = request.url ?? URL(string: "https://jellyfin.uitest.invalid")!
+        let path = url.path()
+        let query = Dictionary((URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []).map { ($0.name, $0.value ?? "") },
+                               uniquingKeysWith: { first, _ in first })
+        var status = 200
+        var body = #"{"Items":[],"TotalRecordCount":0}"#
+        func page(_ entries: [Entry]) -> String {
+            let liked = lock.withLock { liked }
+            return #"{"Items":[\#(entries.map { json($0, liked: liked) }.joined(separator: ","))],"TotalRecordCount":\#(entries.count)}"#
+        }
+        if path.hasSuffix("/Rating"), let id = path.split(separator: "/").dropLast().last.map(String.init) {
+            lock.withLock {
+                if request.httpMethod == "DELETE" { liked.remove(id) } else { liked.insert(id) }
+            }
+            body = "{}"
+        } else if path.hasSuffix("/UserViews") {
+            body = #"{"Items":[{"Id":"uitest-lib-anime","Name":"Anime","Type":"CollectionFolder","CollectionType":"tvshows"},{"Id":"uitest-lib-films","Name":"Films","Type":"CollectionFolder","CollectionType":"movies"},{"Id":"uitest-lib-hidden","Name":"Hidden","Type":"CollectionFolder","CollectionType":"tvshows"}],"TotalRecordCount":3}"#
+        } else if path.contains("/Images/") {
+            status = 404
+            body = ""
+        } else if path.hasSuffix("/Items") {
+            var entries = Self.entries
+            if let parent = query["parentId"] { entries = entries.filter { $0.library == parent } }
+            if query["filters"] == "Likes" {
+                let liked = lock.withLock { liked }
+                entries = entries.filter { liked.contains($0.id) }
+            }
+            body = page(entries)
+        } else if let entry = Self.entries.first(where: { path.hasSuffix("/Items/\($0.id)") }) {
+            body = json(entry, liked: lock.withLock { liked })
         }
         let response = HTTPURLResponse(url: url, statusCode: status, httpVersion: nil,
                                        headerFields: ["Content-Type": "application/json"])!
