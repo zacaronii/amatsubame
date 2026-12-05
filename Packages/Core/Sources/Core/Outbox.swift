@@ -22,6 +22,8 @@ public enum OutboxJobKind: String, Codable, CaseIterable, Sendable, DatabaseValu
     /// Kiku's Up Next for a podcast library, as a whole list to make Audiobookshelf's "Up Next"
     /// playlist match (`AudiobookshelfUpNextPayload`).
     case audiobookshelfUpNext
+    /// A show or film added to or removed from Miru's watch list (Jellyfin's Likes; `WatchListJob`).
+    case jellyfinWatchList
 }
 
 extension OutboxJobKind {
@@ -30,7 +32,7 @@ extension OutboxJobKind {
         switch self {
         case .ankiNote: .anki
         case .kavitaProgress, .kavitaReaderMark, .kavitaWantToRead, .kavitaCollection, .kavitaReadingList: .kavita
-        case .jellyfinProgress, .jellyfinSubtitle, .jellyfinPlayed: .jellyfin
+        case .jellyfinProgress, .jellyfinSubtitle, .jellyfinPlayed, .jellyfinWatchList: .jellyfin
         case .audiobookshelfProgress, .audiobookshelfSession, .audiobookshelfUpNext: .audiobookshelf
         case .hachidoriLookupCount, .hachidoriWordStatus: nil
         }

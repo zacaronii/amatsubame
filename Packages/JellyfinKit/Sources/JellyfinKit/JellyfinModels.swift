@@ -95,6 +95,13 @@ public struct JellyfinUserData: Decodable, Equatable, Hashable, Sendable {
     public var playedPercentage: Double?
     public var unplayedItemCount: Int?
     public var lastPlayedDate: Date?
+    /// On the watch list (Jellyfin's Likes; absent when unset, false for a dislike).
+    public var likes: Bool?
+
+    public init(played: Bool? = nil, unplayedItemCount: Int? = nil) {
+        self.played = played
+        self.unplayedItemCount = unplayedItemCount
+    }
 }
 
 public struct JellyfinMediaStream: Decodable, Equatable, Hashable, Sendable {

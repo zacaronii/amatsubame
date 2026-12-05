@@ -130,6 +130,18 @@ extension JellyfinClient {
         ]).items
     }
 
+    /// The watch list (Jellyfin's per-user Likes, which other Jellyfin apps use as their watch
+    /// list too): shows and films, and seasons or episodes another app added, in one library or
+    /// all, newest in the library first. `Filters=Likes` lists ratings of 6.5 and up, so a
+    /// "dislike" (`likes=false`) isn't on it (Jellyfin 12.4's source).
+    public func watchList(libraryId: String? = nil) async throws(ConnectionError) -> [JellyfinItem] {
+        try await get(JellyfinItemsPage.self, "Items", [
+            "userId": try requireUserId(), "parentId": libraryId, "recursive": "true", "filters": "Likes",
+            "includeItemTypes": "Series,Movie,Season,Episode", "sortBy": "DateCreated,SortName", "sortOrder": "Descending",
+            "fields": Self.posterFields(withStreams: false), "enableUserData": "true",
+        ]).items
+    }
+
     /// Series and movies in a library, sorted by name.
     public func libraryItems(libraryId: String, withStreams: Bool = false) async throws(ConnectionError) -> [JellyfinItem] {
         try await get(JellyfinItemsPage.self, "Items", [

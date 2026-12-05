@@ -113,6 +113,7 @@ struct WatchView: View {
             .navigationDestination(for: JellyfinSearchRoute.self) { _ in
                 JellyfinSearchView(playback: $playback) { path.append($0) }
             }
+            .navigationDestination(for: WatchListRoute.self) { _ in WatchListView() }
         }
         .overlay(alignment: .bottom) {
             ContinueWatchingUndoBar(removal: environment.continueWatchingRemoval)
@@ -125,7 +126,11 @@ struct WatchView: View {
             environment.openSeriesRequest = nil
         }
         .task(id: common.serverAccounts[.jellyfin]?.userId) { await load() }
+        .task(id: common.serverAccounts[.jellyfin].map(ReaderMarkStore.accountKey)) {
+            await environment.observeWatchList(account: environment.watchListAccount)
+        }
         .onChange(of: environment.japaneseOnlyLibraries) { Task { await loadShelves() } }
+        .onChange(of: environment.hiddenLibraries) { Task { await environment.refreshWatchList(libraries: libraries) } }
         #if DEBUG
         .task {
             // Debug only: PLAYER_OPEN_ITEM=<Jellyfin item id> opens it straight away (live checks).
@@ -215,6 +220,9 @@ struct WatchView: View {
                         nextUpRows(nextUp)
                     }
                 }
+                if !environment.watchList.isEmpty {
+                    WatchListShelf(items: environment.watchList)
+                }
                 if error != nil || (isLoading && libraries.isEmpty), !onDevice.isEmpty {
                     // Jellyfin is unreachable, or hasn't answered yet: what can be watched meanwhile.
                     section("On This Device") {
@@ -273,6 +281,7 @@ struct WatchView: View {
 
     @ViewBuilder private func downloadMenu(_ item: JellyfinItem) -> some View {
         WatchedMenuItem(item: item)
+        WatchListMenuItem(item: item)
         if let record = environment.downloader.records[item.id] {
             Button("Delete Download", systemImage: "trash", role: .destructive) {
                 Task { await environment.downloader.delete(record) }
@@ -309,7 +318,9 @@ struct WatchView: View {
             self.error = error.localizedDescription
             return
         }
-        await loadShelves()
+        async let watchList: Void = environment.refreshWatchList(libraries: libraries)
+        async let shelves: Void = loadShelves()
+        _ = await (watchList, shelves)
     }
 
     /// Each library's Recently Added shelf. A Japanese Audio Only library fetches more and keeps
@@ -359,6 +370,7 @@ private struct LibraryShelf: View {
                         ForEach(items) { item in
                             NavigationLink(value: item) { poster(item) }
                                 .buttonStyle(.plain)
+                                .contextMenu { WatchListMenuItem(item: item) }
                                 .accessibilityLabel(item.name)
                                 .accessibilityIdentifier("home.series.\(item.name)")
                         }
@@ -470,6 +482,7 @@ struct JellyfinSearchView: View {
                 .accessibilityIdentifier("search.result")
                 #else
                 NavigationLink(value: item) { row(item) }
+                    .contextMenu { WatchListMenuItem(item: item) }
                     .accessibilityIdentifier("search.result")
                 #endif
             }

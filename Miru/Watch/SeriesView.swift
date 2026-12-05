@@ -70,6 +70,7 @@ struct JellyfinLibraryView: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .contextMenu { WatchListMenuItem(item: item) }
                     .accessibilityIdentifier("series.\(item.name)")
                 }
             }
@@ -389,6 +390,9 @@ struct SeriesView: View {
             if series.type == "Movie" {
                 EpisodeDownloadButton(item: series)
             }
+            if series.type == "Movie" || series.type == "Series" {
+                WatchListButton(item: series)
+            }
         }
     }
 
@@ -438,7 +442,10 @@ struct SeriesView: View {
     private func loadDetails() async {
         savedLines = (try? environment.transcripts.savedItemIds()) ?? []
         guard let client = environment.jellyfinClient() else { return }
+        let askedAt = Date()
         details = try? await client.item(id: series.id)
+        // Another app may have changed the watch list since the list was fetched.
+        if let details { environment.noteWatchList(details, askedAt: askedAt) }
         if series.type == "Series" {
             next = (try? await client.nextUp(seriesId: series.id, limit: 1))?.first
         }
