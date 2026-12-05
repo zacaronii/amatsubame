@@ -1194,6 +1194,11 @@ struct PlaybackView: View {
 
     private func scheduleHide() {
         guard !model.engine.isPaused else { hideTimer.cancel(); return }
+        #if DEBUG
+        // UI tests that work the controls (`UITEST_CONTROLS_STAY=1`): once up, they stay up, so a
+        // tap on them can't race their hiding while playing.
+        if ProcessInfo.processInfo.environment["UITEST_CONTROLS_STAY"] != nil { return }
+        #endif
         hideTimer.schedule {
             scrub == nil && !model.showsSubtitlesSheet && !model.optionsMenuOpen && !model.engine.isPaused
         } hide: {
