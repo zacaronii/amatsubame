@@ -2,6 +2,69 @@ import XCTest
 
 /// Player gestures on a local test video (`TEST_RUNNER_UITEST_PLAYER_VIDEO=<path>`; skipped without it).
 final class PlayerGestureUITests: XCTestCase {
+    /// A two-finger tap pauses wherever the hand lands: on the picture or on a Japanese line over it
+    /// (the Lines strip is in the same overlay), without looking anything up; a one-finger tap on a line
+    /// still looks it up (and pauses for it).
+    func testTwoFingerTapOverTheLinesPauses() throws {
+        guard let video = ProcessInfo.processInfo.environment["UITEST_PLAYER_VIDEO"] else {
+            throw XCTSkip("Set TEST_RUNNER_UITEST_PLAYER_VIDEO to the 60 s test video (scripts/make-test-media.sh) to test gestures.")
+        }
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchEnvironment = ["UITEST_MUTE": "1", "UITEST_PLAYER": "1", "UITEST_PLAYER_VIDEO": video, "UITEST_JIMAKU": "1"]
+        app.launch()
+        let player = app.descendants(matching: .any)["player.video"].firstMatch
+        XCTAssertTrue(player.waitForExistence(timeout: 10))
+        func paused() -> Bool { (player.value as? String ?? "").contains(" s, paused") }
+        // Japanese lines from the canned Jimaku answer.
+        let find = app.buttons["player.noSubtitles"]
+        for _ in 0..<3 where !(find.waitForExistence(timeout: 3) && find.isHittable) { player.tap() }
+        find.tap()
+        let file = app.buttons.matching(identifier: "subtitles.file").firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 10))
+        file.tap()
+        let lines = app.descendants(matching: .any).matching(identifier: "subtitle.line")
+        XCTAssertTrue(lines.firstMatch.waitForExistence(timeout: 10))
+        let playing = expectation(for: NSPredicate { _, _ in !paused() }, evaluatedWith: nil)
+        wait(for: [playing], timeout: 15)
+        let popup = app.webViews.firstMatch
+
+        func twoFingerTap(_ element: XCUIElement, _ what: String) {
+            let wasPaused = paused()
+            element.twoFingerTap()
+            let toggled = expectation(for: NSPredicate { _, _ in paused() != wasPaused }, evaluatedWith: nil)
+            wait(for: [toggled], timeout: 3)
+            sleep(1)
+            XCTAssertEqual(paused(), !wasPaused, "a two-finger tap \(what) toggles, and stays toggled")
+            XCTAssertFalse(popup.exists, "and looks nothing up")
+        }
+
+        // On the line over the picture (the one inside the picture's frame).
+        let onPicture = { lines.allElementsBoundByIndex.first { player.frame.contains(CGPoint(x: $0.frame.midX, y: $0.frame.midY)) } }
+        let pictureLine = try XCTUnwrap(onPicture(), "a line over the picture")
+        twoFingerTap(pictureLine, "on a line over the picture")
+        XCTAssertTrue(paused())
+        twoFingerTap(try XCTUnwrap(onPicture()), "on the line again")
+        XCTAssertFalse(paused())
+
+        // The Lines strip under the picture is in the same overlay as these lines, so the same
+        // gesture covers it; XCUITest can't place two fingers there itself (it reports the strip
+        // partly covered by another window in the accessibility tree), so it isn't tapped here.
+
+        // On the picture itself, away from the lines.
+        twoFingerTap(player, "on the picture")
+        attach(app, "two-finger-paused")
+        twoFingerTap(player, "on the picture again")
+
+        // One finger on a line still looks it up (the lookup pauses for it).
+        XCTAssertFalse(paused())
+        try XCTUnwrap(onPicture()).tap()
+        let lookedUp = expectation(for: NSPredicate { _, _ in paused() }, evaluatedWith: nil)
+        wait(for: [lookedUp], timeout: 5)
+        attach(app, "one-finger-lookup")
+    }
+
     func testTwoFingerTapDoubleTapAndScrub() throws {
         guard let video = ProcessInfo.processInfo.environment["UITEST_PLAYER_VIDEO"] else {
             throw XCTSkip("Set TEST_RUNNER_UITEST_PLAYER_VIDEO to the 60 s test video (scripts/make-test-media.sh) to test gestures.")
@@ -458,5 +521,12 @@ final class PlayerGestureUITests: XCTestCase {
         let waiting = app.buttons["advanced.waiting.jellyfinSubtitle"].firstMatch
         XCTAssertTrue(waiting.waitForExistence(timeout: 5))
         XCTAssertTrue(waiting.label.hasSuffix("1 waiting"), "upload queued: \(waiting.label)")
+    }
+
+    private func attach(_ app: XCUIApplication, _ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
     }
 }

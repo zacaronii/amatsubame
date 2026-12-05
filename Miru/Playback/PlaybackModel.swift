@@ -1693,12 +1693,43 @@ final class PlaybackModel {
     /// Pauses and looks up the word at `characterIndex` of `cue`'s sentence. If it was
     /// playing, closing the popup plays again.
     func lookUp(_ cue: SubtitleCue, characterIndex: Int) {
+        // A finger of a two-finger tap on the line: that tap pauses, nothing is looked up.
+        guard !isPartOfTwoFingerTap else { return }
+        lookUpTapped = (Date(), !engine.isPaused)
         lookupTiming = (Date(), nil, lookupState())
         if !engine.isPaused { resumesAfterLookup = true }
         engine.setPaused(true)
         lines.lookUp(cue.text, characterIndex: characterIndex, key: "cue-\(cue.id)", context: miningContext(for: cue)) { [weak self] seconds in
             self?.lookupShown(lookupSeconds: seconds)
         }
+    }
+
+    /// When the last two-finger tap was (a one-finger tap that comes with it is ignored).
+    @ObservationIgnored private(set) var twoFingerTappedAt = Date.distantPast
+    /// The last lookup from a line: when, and whether it was playing then.
+    @ObservationIgnored private var lookUpTapped: (date: Date, wasPlaying: Bool)?
+
+    /// A one-finger tap now would be part of the two-finger tap just made.
+    var isPartOfTwoFingerTap: Bool { Date().timeIntervalSince(twoFingerTappedAt) < TwoFingerTapLimits.suppression }
+
+    /// Two fingers tapped anywhere on the player: pause or play. A line's lookup that one of its
+    /// fingers set off a moment before is undone first (the two fingers meant pause, not a word),
+    /// and the toggle goes from how it was before that lookup.
+    func twoFingerTapped() {
+        let now = Date()
+        twoFingerTappedAt = now
+        if let lookUp = lookUpTapped, now.timeIntervalSince(lookUp.date) < TwoFingerTapLimits.suppression, popup != nil {
+            lookUpTapped = nil
+            resumesAfterLookup = false
+            lookupTiming = nil
+            popup = nil
+            lines.close()
+            engine.setPaused(lookUp.wasPlaying)
+            return
+        }
+        // With a lookup open (from before), only the popup's own taps count, as before.
+        guard popup == nil else { return }
+        engine.togglePause()
     }
 
     /// A lookup on its way to the popup: when it was tapped, when the engine reported it paused,

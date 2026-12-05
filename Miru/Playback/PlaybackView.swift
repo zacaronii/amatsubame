@@ -93,17 +93,16 @@ struct PlaybackView: View {
             // A tap on the black bars shows or hides the controls too.
             Color.black.ignoresSafeArea()
                 .contentShape(.rect)
-                .onTapGesture { model.popup != nil ? closePopup() : toggleControls() }
+                .onTapGesture {
+                    guard !model.isPartOfTwoFingerTap else { return }
+                    model.popup != nil ? closePopup() : toggleControls()
+                }
             // Always placed the same way (only the rect changes), so folding or rotating keeps
             // the same video view.
             placeVideo(screen.videoArea) {
                 videoOrElsewhere(screen)
                     .contentShape(.rect)
                     .playerGestures(model: model, size: screen.videoArea.size, enabled: model.popup == nil, canFill: screen.layout.canFill, scrub: $scrub) {
-                        // Pause or play without bringing up the controls.
-                        togglesPauseQuietly = true
-                        model.engine.togglePause()
-                    } onTap: {
                         // A tap shows or hides the controls in every layout; two fingers pause.
                         if model.popup != nil {
                             closePopup()
@@ -130,6 +129,9 @@ struct PlaybackView: View {
         .overlay {
             overlays(size: size, screen: screen)
         }
+        // Two fingers pause or play anywhere on the player, the lines and the Lines strip
+        // included (that's where a hand often lands), without bringing up the controls.
+        .twoFingerTap { togglesPauseQuietly = true; model.twoFingerTapped() }
         .animation(.easeInOut(duration: 0.2), value: showsControls)
         #if os(macOS)
         .onContinuousHover { phase in
