@@ -48,7 +48,7 @@ struct PlayerSettingsView: View {
                     NavigationLink {
                         PlaybackSettingsView()
                     } label: {
-                        SettingsRowLabel("Playback", subtitle: "Skip intros, quality, theme videos, cellular", systemImage: "play.rectangle.fill", color: .red)
+                        SettingsRowLabel("Playback", subtitle: "Skip intros, quality, theme videos, watch list, cellular", systemImage: "play.rectangle.fill", color: .red)
                     }
                     .accessibilityIdentifier("settings.playback")
                     if showsKeyboardShortcuts {
@@ -290,6 +290,7 @@ struct PlaybackSettingsView: View {
             }
             StreamQualitySection()
             ThemeBackgroundSection()
+            WatchListSwitchSection()
             // Was its own Downloads page; the same stored setting.
             DownloadSettingsSection { _ in }
         }
@@ -384,8 +385,7 @@ struct SkipIntrosToggle: View {
 
     var body: some View {
         Toggle("Skip Intros Automatically", isOn: Binding(get: { settings.autoSkipsIntros }, set: { value in
-            settings.autoSkipsIntros = value
-            try? settings.save(common.database)
+            if let saved = try? PlayerSettings.update(common.database, { $0.autoSkipsIntros = value }) { settings = saved }
         }))
         .accessibilityIdentifier("settings.autoSkipIntros")
         .onAppear { settings = PlayerSettings.load(common.database) }
@@ -400,8 +400,7 @@ struct ThemeBackgroundSection: View {
     var body: some View {
         Section {
             Picker("Theme Video Background", selection: Binding(get: { settings.themeBackground }, set: { value in
-                settings.themeBackground = value
-                try? settings.save(common.database)
+                if let saved = try? PlayerSettings.update(common.database, { $0.themeBackground = value }) { settings = saved }
             })) {
                 Text("Off").tag(PlayerSettings.ThemeBackground.off)
                 Text("Muted").tag(PlayerSettings.ThemeBackground.muted)
@@ -410,6 +409,24 @@ struct ThemeBackgroundSection: View {
             .accessibilityIdentifier("settings.themeBackground")
         } footer: {
             Text("Plays a show's opening behind the top of its page, where Jellyfin has one. Not on cellular or Low Data Mode, in Low Power Mode, or with Reduce Motion on.")
+        }
+        .onAppear { settings = PlayerSettings.load(common.database) }
+    }
+}
+
+/// Miru's watch list on or off (on by default).
+struct WatchListSwitchSection: View {
+    @Environment(CommonEnvironment.self) private var common
+    @State private var settings = PlayerSettings()
+
+    var body: some View {
+        Section {
+            Toggle("Watch List", isOn: Binding(get: { settings.showsWatchList }, set: { value in
+                if let saved = try? PlayerSettings.update(common.database, { $0.showsWatchList = value }) { settings = saved }
+            }))
+            .accessibilityIdentifier("settings.watchList")
+        } footer: {
+            Text("Add shows and films to your Jellyfin watch list from their page or a poster's menu, and see it on Watch. It's the same list other Jellyfin apps use. Off, Miru hides it; the list stays on Jellyfin.")
         }
         .onAppear { settings = PlayerSettings.load(common.database) }
     }

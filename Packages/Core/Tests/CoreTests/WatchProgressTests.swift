@@ -72,6 +72,28 @@ import Testing
         #expect(PlayerSettings.load(database).cardPicture == .screenshot, "a saved choice stays")
     }
 
+    /// Miru's watch list is on unless switched off, also for a row saved before the switch existed.
+    @Test func theWatchListIsOnByDefault() throws {
+        let database = try AppDatabase.inMemory()
+        #expect(PlayerSettings().showsWatchList)
+        #expect(PlayerSettings.load(database).showsWatchList)
+        try database.writer.write { try $0.execute(sql: "INSERT INTO playerSettings (id) VALUES (1)") }
+        #expect(PlayerSettings.load(database).showsWatchList, "the column's default for an existing row")
+        try PlayerSettings.update(database) { $0.showsWatchList = false }
+        #expect(!PlayerSettings.load(database).showsWatchList)
+    }
+
+    /// One part of a settings screen changing its value doesn't put back another's older one.
+    @Test func anUpdateChangesOnlyItsOwnValue() throws {
+        let database = try AppDatabase.inMemory()
+        // Two sections opened together, each with its copy; the first changes the theme...
+        try PlayerSettings.update(database) { $0.themeBackground = .muted }
+        // ... then the second switches the watch list off.
+        try PlayerSettings.update(database) { $0.showsWatchList = false }
+        #expect(PlayerSettings.load(database).themeBackground == .muted, "kept")
+        #expect(!PlayerSettings.load(database).showsWatchList)
+    }
+
     @Test func japaneseOnlyLibrariesAndAudioChecks() async throws {
         let day = Date(timeIntervalSince1970: 1_793_400_000)
         let database = try AppDatabase.inMemory()

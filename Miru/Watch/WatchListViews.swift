@@ -9,7 +9,7 @@ struct WatchListMenuItem: View {
     let item: JellyfinItem
 
     var body: some View {
-        if item.watchListTarget != nil {
+        if environment.showsWatchList, item.watchListTarget != nil {
             if environment.isWatchListed(item) {
                 Button("Remove from Watch List", systemImage: "bookmark.slash") { environment.setWatchListed(item, false) }
             } else {

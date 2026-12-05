@@ -131,6 +131,10 @@ struct WatchView: View {
         }
         .onChange(of: environment.japaneseOnlyLibraries) { Task { await loadShelves() } }
         .onChange(of: environment.hiddenLibraries) { Task { await environment.refreshWatchList(libraries: libraries) } }
+        // Switched back on: the list as Jellyfin has it now.
+        .onChange(of: environment.showsWatchList) { _, shows in
+            if shows { Task { await environment.refreshWatchList(libraries: libraries) } }
+        }
         #if DEBUG
         .task {
             // Debug only: PLAYER_OPEN_ITEM=<Jellyfin item id> opens it straight away (live checks).
@@ -220,7 +224,7 @@ struct WatchView: View {
                         nextUpRows(nextUp)
                     }
                 }
-                if !environment.watchList.isEmpty {
+                if environment.showsWatchList, !environment.watchList.isEmpty {
                     WatchListShelf(items: environment.watchList)
                 }
                 if error != nil || (isLoading && libraries.isEmpty), !onDevice.isEmpty {

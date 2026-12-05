@@ -40,6 +40,9 @@ final class PlayerEnvironment {
     var playingSession: PlaybackSession?
     /// The watch list (Jellyfin's Likes) of the signed-in account, as this device has it.
     private(set) var watchList: [WatchListItem] = []
+    /// Settings ▸ Playback ▸ Watch List (on by default): off, no button, menu item or row, and
+    /// no list request.
+    private(set) var showsWatchList = true
     @ObservationIgnored let watchListStore: WatchListStore
     /// Remove from Continue Watching, with its Undo window.
     @ObservationIgnored private(set) lazy var continueWatchingRemoval = ContinueWatchingRemoval { [weak self] item in
@@ -251,13 +254,22 @@ final class PlayerEnvironment {
         async let hidden: Void = observeHiddenLibraries()
         async let japaneseOnly: Void = observeJapaneseOnlyLibraries()
         async let downloads: Void = downloader.start()
-        _ = await (common, hidden, japaneseOnly, downloads)
+        async let settings: Void = observeWatchListSwitch()
+        _ = await (common, hidden, japaneseOnly, downloads, settings)
     }
 
     private func observeHiddenLibraries() async {
         do {
             for try await value in libraryVisibility.observeHidden() {
                 hiddenLibraries = value
+            }
+        } catch {}
+    }
+
+    private func observeWatchListSwitch() async {
+        do {
+            for try await settings in PlayerSettings.observe(common.database) where settings.showsWatchList != showsWatchList {
+                showsWatchList = settings.showsWatchList
             }
         } catch {}
     }
@@ -320,7 +332,7 @@ final class PlayerEnvironment {
 
     /// Whether a show or film (or an episode's show) is on the watch list.
     func isWatchListed(_ item: JellyfinItem) -> Bool {
-        guard let target = item.watchListTarget else { return false }
+        guard showsWatchList, let target = item.watchListTarget else { return false }
         return watchList.contains { $0.id == target.id }
     }
 
@@ -352,14 +364,14 @@ final class PlayerEnvironment {
 
     /// Jellyfin's list, from the libraries not hidden in Miru (as search does).
     func refreshWatchList(libraries: [JellyfinItem]) async {
-        guard let client = jellyfinClient(), let account = watchListAccount else { return }
+        guard showsWatchList, let client = jellyfinClient(), let account = watchListAccount else { return }
         let scope = LibrarySearch.scope(libraries: libraries, hidden: hiddenLibraries)
         try? await JellyfinWatchListSync(client: client, store: watchListStore, account: account).refresh(libraryIds: scope)
     }
 
     /// What Jellyfin said of a show or film when its page loaded.
     func noteWatchList(_ item: JellyfinItem, askedAt: Date) {
-        guard let client = jellyfinClient(), let account = watchListAccount else { return }
+        guard showsWatchList, let client = jellyfinClient(), let account = watchListAccount else { return }
         try? JellyfinWatchListSync(client: client, store: watchListStore, account: account).note(item, askedAt: askedAt)
     }
 
