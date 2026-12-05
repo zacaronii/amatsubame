@@ -21,6 +21,78 @@ final class PlayerShortcutsUITests: XCTestCase {
         app.launchEnvironment["UITEST_JIMAKU"] = "1"
     }
 
+    /// Keys keep reaching the player while it plays on: right away, after the controls hide on
+    /// their own, after choosing subtitles, and after the Lines list has moved on (upright, the
+    /// layout the options tests use; an iPad's keyboard lost them there).
+    func testKeysStillReachThePlayerLaterOn() throws {
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(player.waitForExistence(timeout: 10))
+        let playing = NSPredicate { _, _ in (self.player.value as? String ?? "").contains(" s, playing") }
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: playing, evaluatedWith: nil)], timeout: 15), .completed)
+        press("]")
+        expectOSD("Speed 1.10")
+        // The controls hide on their own while playing.
+        sleep(6)
+        press("[")
+        expectOSD("Speed 1.00")
+        // Choosing subtitles (a sheet), then a key right away and again later.
+        let find = app.buttons["player.noSubtitles"]
+        for _ in 0..<3 where !(find.waitForExistence(timeout: 3) && find.isHittable) { player.tap() }
+        find.tap()
+        let file = app.buttons.matching(identifier: "subtitles.file").firstMatch
+        XCTAssertTrue(file.waitForExistence(timeout: 10))
+        file.tap()
+        XCTAssertTrue(file.waitForNonExistence(timeout: 10), "the sheet closed")
+        press("]")
+        expectOSD("Speed 1.10")
+        sleep(6)
+        press("[")
+        expectOSD("Speed 1.00")
+    }
+
+    /// Typing in a search over the player goes into its field, never to the player's keys; once
+    /// it's closed the keys reach the player again.
+    func testTypingInASearchIsntTakenAsShortcuts() throws {
+        XCUIDevice.shared.orientation = .portrait
+        app.launch()
+        XCTAssertTrue(player.waitForExistence(timeout: 10))
+        let playing = NSPredicate { _, _ in (self.player.value as? String ?? "").contains(" s, playing") }
+        XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: playing, evaluatedWith: nil)], timeout: 15), .completed)
+        // The player has the keys (a plain one answers) before ⌘F, a key command.
+        press("]")
+        expectOSD("Speed 1.10")
+        press("f", .command)
+        let field = app.searchFields.firstMatch
+        if !field.waitForExistence(timeout: 3) { press("f", .command) }
+        XCTAssertTrue(field.waitForExistence(timeout: 5), "⌘F opens the search")
+        field.tap()
+        // ] [ m l are all player keys (speed, mute, loop).
+        field.typeText("]m[l")
+        XCTAssertEqual(field.value as? String, "]m[l", "the letters went into the field")
+        XCTAssertFalse(osd.exists && osd.label.hasPrefix("Speed"), "and none of them changed the speed")
+        // Closed with Done (iPad). An iPhone shows the field at the bottom with ✕ beside it and no
+        // Done: ✕ ends the search, then the sheet is pulled down.
+        let done = app.buttons["Done"].firstMatch
+        if !done.waitForExistence(timeout: 2) {
+            let frame = field.frame
+            app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: frame.maxX + 30, dy: frame.midY)).tap()
+            sleep(1)
+        }
+        if done.waitForExistence(timeout: 2) {
+            done.tap()
+        } else {
+            for _ in 0..<2 where field.exists {
+                app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1))
+                    .press(forDuration: 0.05, thenDragTo: app.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.95)))
+            }
+        }
+        XCTAssertTrue(field.waitForNonExistence(timeout: 5), "the search closed")
+        sleep(1)
+        press("[")
+        expectOSD("Speed 1.00")
+    }
+
     private var player: XCUIElement { app.descendants(matching: .any)["player.video"].firstMatch }
     private var osd: XCUIElement { app.staticTexts["player.osd"] }
 
@@ -30,8 +102,10 @@ final class PlayerShortcutsUITests: XCTestCase {
 
     private func expectOSD(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
         var seen: [String] = []
+        nonisolated(unsafe) let message = osd
         let shown = NSPredicate { _, _ in
-            let label = self.osd.exists ? self.osd.label : ""
+            // One snapshot: the message can go between checking it's there and reading it.
+            let label = MainActor.assumeIsolated { (try? message.snapshot())?.label ?? "" }
             if !label.isEmpty, seen.last != label { seen.append(label) }
             return label.hasPrefix(text)
         }
