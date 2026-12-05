@@ -437,6 +437,9 @@ final class PlayerGestureUITests: XCTestCase {
         app.launchEnvironment["UITEST_PLAYER_VIDEO"] = video
         app.launchEnvironment["UITEST_JIMAKU"] = "1"
         app.launchEnvironment["UITEST_SYNC_REFERENCE"] = "1"
+        // The controls stay up once shown: Subtitles is tapped through them, and their hiding
+        // while playing raced that tap.
+        app.launchEnvironment["UITEST_CONTROLS_STAY"] = "1"
         app.launch()
 
         // No Japanese subtitles: the label is the way in.
@@ -455,7 +458,7 @@ final class PlayerGestureUITests: XCTestCase {
         XCTAssertTrue(line.waitForExistence(timeout: 10), "the picked subtitles show")
         let player = app.descendants(matching: .any)["player.video"].firstMatch
         let subtitles = app.buttons["player.subtitles"]
-        if !subtitles.exists { player.tap() }
+        if !subtitles.isHittable { player.tap() }
         XCTAssertTrue(subtitles.waitForExistence(timeout: 5))
         let controls = XCTAttachment(screenshot: app.screenshot())
         controls.name = "player-controls"
