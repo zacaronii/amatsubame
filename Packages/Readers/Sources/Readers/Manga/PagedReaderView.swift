@@ -301,9 +301,24 @@ private struct ZoomablePage<Content: View>: View {
             content { single in
                 let one = SpatialTapGesture(count: 1, coordinateSpace: .global).onEnded { single($0.location.x) }
                 guard doubleTapZooms else { return AnyGesture(one.map { _ in }) }
-                let two = SpatialTapGesture(count: 2, coordinateSpace: .local).onEnded { zoom.toggleZoom(at: $0.location) }
+                let two = SpatialTapGesture(count: 2, coordinateSpace: .named(PageZoom.space)).onEnded { zoom.toggleZoom(at: $0.location) }
                 return AnyGesture(two.exclusively(before: one).map { _ in })
             }
+            .coordinateSpace(.named(PageZoom.space))
+            // The page's text takes its own taps (lookups), so it zooms on a double tap itself.
+            .environment(\.pageZoom, doubleTapZooms ? PageZoom { [zoom] in zoom.toggleZoom(at: $0) } : nil)
         }
     }
+}
+
+/// Double-Tap to Zoom for what's on a zoomable page and takes taps of its own (the text
+/// blocks): `toggle` zooms around a point in `space`, the page's own coordinates.
+struct PageZoom: Sendable {
+    static let space = "zoomablePage"
+    let toggle: @MainActor @Sendable (CGPoint) -> Void
+}
+
+extension EnvironmentValues {
+    /// Set on a zoomable page while Double-Tap to Zoom is on.
+    @Entry var pageZoom: PageZoom?
 }
