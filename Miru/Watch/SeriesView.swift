@@ -190,6 +190,9 @@ struct SeriesView: View {
     @State private var themes: [JellyfinItem] = []
     /// The series' own themes, asked for once.
     @State private var seriesThemes: [JellyfinItem]?
+    @State private var themeBackground = PlayerSettings.ThemeBackground.off
+    @Environment(\.accessibilityReduceMotion) private var reducesMotion
+    @Environment(\.scenePhase) private var scenePhase
 
     /// Episodes in this season that aren't downloaded or downloading.
     private var notDownloaded: [JellyfinItem] {
@@ -250,8 +253,17 @@ struct SeriesView: View {
             .padding()
         }
         .background(alignment: .top) {
-            TintedHeaderBackground(color: tint).frame(height: 420)
+            ZStack {
+                TintedHeaderBackground(color: tint)
+                if let theme = themes.first, let muted = ThemeBackgroundRule.playsMuted(themeConditions) {
+                    ThemeBackgroundView(theme: theme, muted: muted)
+                        .ignoresSafeArea(edges: .top)
+                        .id(theme.id)
+                }
+            }
+            .frame(height: 420)
         }
+        .onAppear { themeBackground = PlayerSettings.load(environment.common.database).themeBackground }
         .overlay {
             if episodes.isEmpty && isLoading { ProgressView() }
         }
@@ -306,6 +318,13 @@ struct SeriesView: View {
                 await loadDetails()
             }
         }
+    }
+
+    /// What decides whether the opening plays behind the header (`ThemeBackgroundRule`).
+    private var themeConditions: ThemeBackgroundRule.Conditions {
+        .init(setting: themeBackground, hasTheme: !themes.isEmpty, isExpensiveNetwork: environment.common.reachability.isExpensive,
+              isLowPower: LowPowerMode.shared.isOn, reducesMotion: reducesMotion,
+              isShowing: playback == nil && scenePhase == .active)
     }
 
     // MARK: Header

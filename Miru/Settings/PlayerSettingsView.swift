@@ -48,7 +48,7 @@ struct PlayerSettingsView: View {
                     NavigationLink {
                         PlaybackSettingsView()
                     } label: {
-                        SettingsRowLabel("Playback", subtitle: "Skip intros, quality, cellular", systemImage: "play.rectangle.fill", color: .red)
+                        SettingsRowLabel("Playback", subtitle: "Skip intros, quality, theme videos, cellular", systemImage: "play.rectangle.fill", color: .red)
                     }
                     .accessibilityIdentifier("settings.playback")
                     if showsKeyboardShortcuts {
@@ -289,6 +289,7 @@ struct PlaybackSettingsView: View {
                 Text("Skips intros and recaps without the button, where Jellyfin knows them.")
             }
             StreamQualitySection()
+            ThemeBackgroundSection()
             // Was its own Downloads page; the same stored setting.
             DownloadSettingsSection { _ in }
         }
@@ -387,6 +388,29 @@ struct SkipIntrosToggle: View {
             try? settings.save(common.database)
         }))
         .accessibilityIdentifier("settings.autoSkipIntros")
+        .onAppear { settings = PlayerSettings.load(common.database) }
+    }
+}
+
+/// A show's opening behind the top of its page: off (the default), muted, or with sound.
+struct ThemeBackgroundSection: View {
+    @Environment(CommonEnvironment.self) private var common
+    @State private var settings = PlayerSettings()
+
+    var body: some View {
+        Section {
+            Picker("Theme Video Background", selection: Binding(get: { settings.themeBackground }, set: { value in
+                settings.themeBackground = value
+                try? settings.save(common.database)
+            })) {
+                Text("Off").tag(PlayerSettings.ThemeBackground.off)
+                Text("Muted").tag(PlayerSettings.ThemeBackground.muted)
+                Text("With Sound").tag(PlayerSettings.ThemeBackground.withSound)
+            }
+            .accessibilityIdentifier("settings.themeBackground")
+        } footer: {
+            Text("Plays a show's opening behind the top of its page, where Jellyfin has one. Not on cellular or Low Data Mode, in Low Power Mode, or with Reduce Motion on.")
+        }
         .onAppear { settings = PlayerSettings.load(common.database) }
     }
 }
