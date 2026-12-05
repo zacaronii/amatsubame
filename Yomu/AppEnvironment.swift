@@ -137,13 +137,14 @@ final class AppEnvironment {
     init(
         database: AppDatabase, secrets: any SecretStore, mediaDirectory: URL, cacheDirectory: URL,
         dictionaryDirectory: URL, ocrModelDirectory: URL, startupError: String? = nil,
-        sendsProgress: Bool = true, sendsMarks: Bool? = nil, sendsCards: Bool = true, sharedSetup: SharedSetup? = nil
+        sendsProgress: Bool = true, sendsMarks: Bool? = nil, sendsCards: Bool = true, sharedSetup: SharedSetup? = nil,
+        http: HTTPClient? = nil
     ) {
         let marks = ReaderMarkStore(database: database)
         let wants = WantToReadStore(database: database)
         let collectionStore = CollectionStore(database: database)
         let readingListStore = ReadingListStore(database: database)
-        let http = HTTPClient()
+        let http = http ?? HTTPClient()
         let tokens = AudiobookshelfTokens(secrets: secrets)
         audiobookshelfTokens = tokens
         let common = CommonEnvironment(
@@ -270,8 +271,12 @@ final class AppEnvironment {
     /// so test runs can't change real data.
     private static func uiTest() -> AppEnvironment? {
         let env = ProcessInfo.processInfo.environment
-        let kavitaURL = env["UITEST_KAVITA_URL"].flatMap { try? ServerURL.parse($0) }
-        let kavitaKey = env["UITEST_KAVITA_KEY"]
+        // UITEST_KAVITA_STANDIN=<page image path>: a stand-in Kavita with one manga chapter of
+        // that page twice, its text already read (UITestKavitaTransport); no server or models.
+        let standInPage = env["UITEST_KAVITA_STANDIN"]
+        let kavitaURL = standInPage != nil ? (try? ServerURL.parse(UITestKavitaTransport.baseURL))
+            : env["UITEST_KAVITA_URL"].flatMap { try? ServerURL.parse($0) }
+        let kavitaKey = standInPage != nil ? "uitest-key" : env["UITEST_KAVITA_KEY"]
         // Dictionaries and OCR models can be handed in without Kavita.
         // Paths separated by "|" (the simulator can read files the test runner wrote).
         let dictionaryZips = (env["UITEST_DICTIONARY_ZIPS"] ?? "").split(separator: "|").map { URL(filePath: String($0)) }
@@ -281,15 +286,18 @@ final class AppEnvironment {
         let ankiURL = env["UITEST_ANKI_URL"].flatMap { try? ServerURL.parse($0) }
         let ankiDeck = env["UITEST_ANKI_DECK"].flatMap { $0.isEmpty ? nil : $0 }
         let sendsCards = ankiURL != nil && ankiDeck != nil
+        let ocrModels = env["UITEST_OCR_MODELS"].map { URL(filePath: $0) } ?? temp.appending(path: "OCRModels")
         let environment = AppEnvironment(
             database: try! AppDatabase.inMemory(), secrets: InMemorySecretStore(kavitaKey.map { [.kavitaAuthKey: $0] } ?? [:]),
             mediaDirectory: temp.appending(path: "Media"), cacheDirectory: temp,
             dictionaryDirectory: temp.appending(path: "Dictionaries"),
             // OCR models are large: tests point at an installed copy rather than downloading.
-            ocrModelDirectory: env["UITEST_OCR_MODELS"].map { URL(filePath: $0) } ?? temp.appending(path: "OCRModels"),
+            ocrModelDirectory: ocrModels,
             // Bookmark tests send to the test account (and remove what they made).
-            sendsProgress: false, sendsMarks: env["UITEST_SENDS_MARKS"] != nil, sendsCards: sendsCards
+            sendsProgress: false, sendsMarks: env["UITEST_SENDS_MARKS"] != nil, sendsCards: sendsCards,
+            http: standInPage.map { HTTPClient(transport: UITestKavitaTransport(page: URL(filePath: $0))) }
         )
+        if standInPage != nil { UITestKavitaTransport.prepare(environment.database, models: ocrModels) }
         if let kavitaURL {
             try? environment.accounts.save(ServerAccount(kind: .kavita, baseURL: kavitaURL, serverName: "Kavita"))
         }
@@ -729,3 +737,71 @@ extension AppEnvironment {
         }
     }
 }
+
+#if DEBUG
+/// UI tests (`UITEST_KAVITA_STANDIN`): a Kavita with one manga library, one series and one
+/// chapter of two pages, both the given picture (the OCR fixture page), so reader tests run
+/// without a server. Anything else answers empty; progress is never sent (`sendsProgress: false`).
+struct UITestKavitaTransport: HTTPTransport {
+    static let baseURL = "https://kavita.uitest.invalid"
+    static let library = "UI Test Manga", series = "UI Test Series"
+    let page: URL
+
+    /// The two pages' text, as if read already (the fixture's two speech bubbles, boxes measured
+    /// on the picture), and stand-in model files so the reader asks the cache.
+    static func prepare(_ database: AppDatabase, models: URL) {
+        let compiled = models.appending(path: "compiled")
+        try? FileManager.default.createDirectory(at: compiled, withIntermediateDirectories: true)
+        FileManager.default.createFile(atPath: compiled.appending(path: "vocab.txt").path(percentEncoded: false), contents: Data())
+        for package in OCRModelStore.packages {
+            try? FileManager.default.createDirectory(at: compiled.appending(path: "\(package).mlmodelc"), withIntermediateDirectories: true)
+        }
+        var blocks = [
+            OCRBlock(box: NormalizedRect(x: 0.705, y: 0.082, width: 0.075, height: 0.035), text: "うん…カンペキ", vertical: false, kind: .bubbleText,
+                     lines: [NormalizedRect(x: 0.715, y: 0.082, width: 0.04, height: 0.016), NormalizedRect(x: 0.705, y: 0.1, width: 0.075, height: 0.016)]),
+            OCRBlock(box: NormalizedRect(x: 0.495, y: 0.37, width: 0.135, height: 0.045), text: "ダメ！そんなことしちゃだめなんだから", vertical: false, kind: .bubbleText,
+                     lines: [NormalizedRect(x: 0.535, y: 0.37, width: 0.05, height: 0.014), NormalizedRect(x: 0.495, y: 0.385, width: 0.135, height: 0.014),
+                             NormalizedRect(x: 0.505, y: 0.4, width: 0.115, height: 0.014)]),
+        ]
+        for index in blocks.indices { blocks[index].measured = TextLines.version }
+        let cache = OCRCache(database: database)
+        for number in 0..<2 { try? cache.store(OCRPage(imageWidth: 991, imageHeight: 1400, blocks: blocks), chapterId: 1, page: number) }
+    }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        let url = request.url ?? URL(string: Self.baseURL)!
+        let path = url.path()
+        let series = #"{"id":1,"name":"\#(Self.series)","libraryId":1,"format":1,"pages":2,"pagesRead":0}"#
+        var body = Data("[]".utf8)
+        var type = "application/json"
+        switch path {
+        case _ where path.hasSuffix("/api/Library/libraries"):
+            body = Data(#"[{"id":1,"name":"\#(Self.library)","type":0}]"#.utf8)
+        case _ where path.hasSuffix("/api/Series/v2"):
+            body = Data("[\(series)]".utf8)
+        case _ where path.hasSuffix("/api/Series/1"):
+            body = Data(series.utf8)
+        case _ where path.hasSuffix("/api/Series/volumes"):
+            body = Data(#"[{"id":1,"seriesId":1,"name":"1","number":1,"pages":2,"pagesRead":0,"chapters":[{"id":1,"volumeId":1,"number":"1","sortOrder":1,"pages":2,"pagesRead":0,"isSpecial":false}]}]"#.utf8)
+        case _ where path.hasSuffix("/api/Reader/chapter-info"):
+            body = Data(#"{"seriesId":1,"volumeId":1,"libraryId":1,"seriesName":"\#(Self.series)","pages":2,"isSpecial":false,"libraryType":0,"seriesFormat":1}"#.utf8)
+        case _ where path.hasSuffix("/api/Reader/file-dimensions"):
+            body = Data(#"[{"pageNumber":0,"width":991,"height":1400,"isWide":false},{"pageNumber":1,"width":991,"height":1400,"isWide":false}]"#.utf8)
+        case _ where path.hasSuffix("/api/Reader/get-progress"):
+            body = Data(#"{"chapterId":1,"pageNum":0,"volumeId":1,"seriesId":1,"libraryId":1}"#.utf8)
+        case _ where path.hasSuffix("/api/Reader/image"):
+            body = (try? Data(contentsOf: page)) ?? Data()
+            type = "image/jpeg"
+        case _ where path.hasSuffix("/api/Server/server-info-slim"):
+            body = Data(#"{"kavitaVersion":"0.8.6.0","isDocker":true}"#.utf8)
+        case _ where path.contains("/api/Image/"):
+            let response = HTTPURLResponse(url: url, statusCode: 404, httpVersion: nil, headerFields: nil)!
+            return (Data(), response)
+        default:
+            break
+        }
+        let response = HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": type])!
+        return (body, response)
+    }
+}
+#endif

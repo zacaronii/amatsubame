@@ -27,7 +27,7 @@ public final class OCRModelStore {
         var sha256: String
     }
 
-    nonisolated static let packages = ["ogkalu-ctbd-v4s-fp16", "mangaocr-encoder-int8", "mangaocr-decoder-int8"]
+    public nonisolated static let packages = ["ogkalu-ctbd-v4s-fp16", "mangaocr-encoder-int8", "mangaocr-decoder-int8"]
 
     nonisolated static let files: [ModelFile] = [
         ModelFile(path: "vocab.txt", bytes: 24072, sha256: "344fbb6b8bf18c57839e924e2c9365434697e0227fac00b88bb4899b78aa594d"),

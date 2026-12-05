@@ -14,6 +14,17 @@ struct OCRTextLayer: View {
     /// The part of the page this layer covers, normalised from the page's top left (half of a
     /// split wide page, a page with its borders cropped); the layer is that part's size.
     var shown = OCRTextLayer.whole
+    @Environment(\.pageZoom) private var pageZoom
+
+    /// A tap on a block looks it up, measured in the layer's space so the block's own rect applies
+    /// directly. With Double-Tap to Zoom on, it waits a moment for a second tap, which zooms:
+    /// otherwise the page's own double-tap gesture took the single tap too (#343).
+    private func tap(_ lookUp: @escaping (CGPoint) -> Void) -> AnyGesture<Void> {
+        let single = SpatialTapGesture(count: 1, coordinateSpace: .named(Self.space)).onEnded { lookUp($0.location) }
+        guard let pageZoom else { return AnyGesture(single.map { _ in }) }
+        let double = SpatialTapGesture(count: 2, coordinateSpace: .named(PageZoom.space)).onEnded { pageZoom.toggle($0.location) }
+        return AnyGesture(double.exclusively(before: single).map { _ in })
+    }
 
     var body: some View {
         GeometryReader { geometry in
@@ -37,13 +48,12 @@ struct OCRTextLayer: View {
                             }
                             .frame(width: rect.width, height: rect.height)
                             .contentShape(.rect)
-                            // Measured in the layer's space so the block's own rect applies directly.
-                            .onTapGesture(coordinateSpace: .named(Self.space)) { location in
+                            .gesture(tap { location in
                                 // The character whose place in the lettering the tap is in
                                 // (measured from the picture; estimated on pages without that).
                                 let index = TextLayout.characterIndex(of: location, in: rect, cells: block.characterRects(boxSize: rect.size))
                                 model.lookUp(block, page: page, characterIndex: index, anchor: rect.offsetBy(dx: frame.minX, dy: frame.minY))
-                            }
+                            })
                             #if os(macOS)
                             // Look Up on Hover: the character under the pointer, as a click would take it.
                             .onContinuousHover(coordinateSpace: .named(Self.space)) { phase in
