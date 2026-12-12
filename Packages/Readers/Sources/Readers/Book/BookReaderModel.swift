@@ -21,7 +21,7 @@ public final class BookReaderModel {
     /// Set by the app when it offers more than the series' next (reading in a reading list).
     public var nextOffer: NextOffer?
     public private(set) var state = LoadState.loading
-    public private(set) var package: EpubPackage?
+    public internal(set) var package: EpubPackage?
     /// The spine item on screen (Kavita's page).
     public private(set) var spineIndex = 0
     /// Page within the section, and how many it has.
@@ -261,10 +261,21 @@ public final class BookReaderModel {
     }
 
     func open(section: Int, at position: Position) {
-        guard let package, let web, package.spine.indices.contains(section),
+        guard let package, package.spine.indices.contains(section),
               let url = BookSchemeHandler.url(chapterId: chapter.chapterId, path: package.spine[section].path) else { return }
         spineIndex = section
-        web.load(url, settings: jsSettings, at: position.script)
+        loadingSince = .now
+        web?.load(url, settings: jsSettings, at: position.script)
+    }
+
+    /// When a section began loading, until its page says it's ready (nil: shown). Meanwhile the
+    /// page still showing is the last section's: a turn there would report its edge again and
+    /// skip a section (or mark the book read), and its place would be taken for the new
+    /// section's. Not past a few seconds, so a load that never answers doesn't stop paging.
+    var loadingSince: Date?
+
+    var isLoadingSection: Bool {
+        loadingSince.map { Date.now.timeIntervalSince($0) < 3 } ?? false
     }
 
     var jsSettings: [String: Any] {
@@ -294,6 +305,7 @@ public final class BookReaderModel {
     // MARK: Navigation
 
     public func nextPage() {
+        guard !isLoadingSection else { return }
         leaveSearchPlace()
         hasMoved = true
         readAlong?.userTurnedPage()
@@ -301,6 +313,7 @@ public final class BookReaderModel {
     }
 
     public func previousPage() {
+        guard !isLoadingSection else { return }
         leaveSearchPlace()
         hasMoved = true
         readAlong?.userTurnedPage()
@@ -451,6 +464,7 @@ public final class BookReaderModel {
                 noteGoalReached()
             }
         case .edge(let forward):
+            guard !isLoadingSection else { return }
             hasMoved = true
             if forward {
                 if spineIndex + 1 < sectionCount {
@@ -486,6 +500,7 @@ public final class BookReaderModel {
                 open(section: index, at: fragment.map { .fragment($0) } ?? .start)
             }
         case .ready:
+            loadingSince = nil
             Task { await markWords() }
             showMarks()
             // A new section loaded while auto-scrolling (it reached the last one's end): on.
@@ -511,6 +526,7 @@ public final class BookReaderModel {
                 }
             }
         case .failed(let message):
+            loadingSince = nil
             showMessage(message)
         }
     }
