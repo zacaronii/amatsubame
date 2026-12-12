@@ -62,13 +62,18 @@ public struct OutboxJob: Codable, Equatable, Identifiable, Sendable, FetchableRe
     public var nextAttemptAt: Date
     public var createdAt: Date
     public var updatedAt: Date
+    /// The account it was made under (`ReaderMarkStore.accountKey`; nil for Anki, Hachidori and
+    /// jobs from before): sent only while that account is signed in, held otherwise.
+    public var account: String?
 
     public static let media = hasMany(OutboxMedia.self, using: OutboxMedia.jobForeignKey)
 
     public init(
         id: Int64? = nil, kind: OutboxJobKind, coalesceKey: String? = nil, payload: Data, state: OutboxJobState,
-        attempts: Int = 0, lastError: String? = nil, waitingFor: String? = nil, nextAttemptAt: Date, createdAt: Date, updatedAt: Date
+        attempts: Int = 0, lastError: String? = nil, waitingFor: String? = nil, nextAttemptAt: Date, createdAt: Date, updatedAt: Date,
+        account: String? = nil
     ) {
+        self.account = account
         self.id = id
         self.kind = kind
         self.coalesceKey = coalesceKey
@@ -144,10 +149,30 @@ public struct OutboxStore: Sendable {
 
     public let database: AppDatabase
     public let now: @Sendable () -> Date
+    /// The signed-in account of a server (`ReaderMarkStore.accountKey`), which new jobs are
+    /// made under and which jobs are sent for.
+    public let account: @Sendable (ServerKind) -> String?
 
-    public init(database: AppDatabase, now: @escaping @Sendable () -> Date = Date.init) {
+    public init(database: AppDatabase, now: @escaping @Sendable () -> Date = Date.init,
+                account: @escaping @Sendable (ServerKind) -> String? = { _ in nil }) {
         self.database = database
         self.now = now
+        self.account = account
+    }
+
+    /// The account a job of this kind belongs to now: none for Anki (a card made for one Anki
+    /// is still wanted in another) or kinds without a server.
+    func currentAccount(_ kind: OutboxJobKind) -> String? {
+        guard let server = kind.server, server != .anki else { return nil }
+        return account(server)
+    }
+
+    /// Message on a job made under another account than the one signed in.
+    public static let otherAccount = "Made while signed in to another account: sent once you're back on it."
+
+    /// Whether a job can go now: made under no account, or the one signed in.
+    func isSendable(_ job: OutboxJob) -> Bool {
+        job.account == nil || job.account == currentAccount(job.kind)
     }
 
     /// The shortest wait `markWaiting` schedules.
@@ -186,8 +211,10 @@ public struct OutboxStore: Sendable {
             throw OutboxError.mediaNotAllowedForCoalescedJobs
         }
         let now = now()
+        let account = currentAccount(kind)
         return try database.writer.write { db in
-            try Self.insert(db, kind: kind, payload: payload, coalesceKey: coalesceKey, media: media, notBefore: notBefore, now: now)
+            try Self.insert(db, kind: kind, payload: payload, coalesceKey: coalesceKey, media: media, notBefore: notBefore, now: now,
+                            account: account)
         }
     }
 
@@ -195,14 +222,17 @@ public struct OutboxStore: Sendable {
     /// that sends it are saved together (a refresh can never see one without the other).
     @discardableResult
     public func enqueue(_ payload: some Encodable, kind: OutboxJobKind, coalesceKey: String, in db: Database) throws -> Int64 {
-        try Self.insert(db, kind: kind, payload: JSONEncoder().encode(payload), coalesceKey: coalesceKey, media: [], notBefore: nil, now: now())
+        try Self.insert(db, kind: kind, payload: JSONEncoder().encode(payload), coalesceKey: coalesceKey, media: [], notBefore: nil, now: now(),
+                        account: currentAccount(kind))
     }
 
     private static func insert(_ db: Database, kind: OutboxJobKind, payload: Data, coalesceKey: String?, media: [OutboxMediaInput],
-                               notBefore: Date?, now: Date) throws -> Int64 {
+                               notBefore: Date?, now: Date, account: String?) throws -> Int64 {
+        // Only a waiting job of the same account takes the new payload (another server's item
+        // can have the same id).
         if let coalesceKey,
            var existing = try OutboxJob
-               .filter(Column("coalesceKey") == coalesceKey && Column("state") == OutboxJobState.pending)
+               .filter(Column("coalesceKey") == coalesceKey && Column("state") == OutboxJobState.pending && Column("account") == account)
                .fetchOne(db) {
             existing.payload = payload
             existing.attempts = 0
@@ -215,7 +245,7 @@ public struct OutboxStore: Sendable {
         }
         var job = OutboxJob(
             kind: kind, coalesceKey: coalesceKey, payload: payload, state: .pending,
-            attempts: 0, lastError: nil, nextAttemptAt: max(notBefore ?? now, now), createdAt: now, updatedAt: now
+            attempts: 0, lastError: nil, nextAttemptAt: max(notBefore ?? now, now), createdAt: now, updatedAt: now, account: account
         )
         try job.insert(db)
         for item in media {
@@ -230,13 +260,15 @@ public struct OutboxStore: Sendable {
         guard !kinds.isEmpty else { return [] }
         let now = now()
         return try database.writer.write { db in
+            // A job of another account is held and passed over: it doesn't stop this account's.
             let jobs = try OutboxJob
                 .filter(Column("state") == OutboxJobState.pending)
                 .filter(Column("nextAttemptAt") <= now)
                 .filter(kinds.map(\.rawValue).contains(Column("kind")))
                 .order(Column("createdAt"), Column("id"))
-                .limit(limit)
                 .fetchAll(db)
+                .filter(isSendable)
+                .prefix(limit)
             return try jobs.map { job in
                 var claimed = job
                 claimed.state = .inFlight
@@ -252,10 +284,35 @@ public struct OutboxStore: Sendable {
     public func nextAttemptDate(kinds: Set<OutboxJobKind>) throws -> Date? {
         guard !kinds.isEmpty else { return nil }
         return try database.reader.read { db in
-            try Date.fetchOne(db, OutboxJob
-                .select(min(Column("nextAttemptAt")))
+            try OutboxJob
                 .filter(Column("state") == OutboxJobState.pending)
-                .filter(kinds.map(\.rawValue).contains(Column("kind"))))
+                .filter(kinds.map(\.rawValue).contains(Column("kind")))
+                .fetchAll(db)
+                .filter(isSendable)
+                .map(\.nextAttemptAt)
+                .min()
+        }
+    }
+
+    /// Says on the jobs of these kinds made under another account why they wait (the queue
+    /// shows it), and takes it off those that can go again.
+    public func noteHeldJobs(kinds: Set<OutboxJobKind>) throws {
+        guard !kinds.isEmpty else { return }
+        try database.writer.write { db in
+            let jobs = try OutboxJob
+                .filter(Column("state") == OutboxJobState.pending)
+                .filter(kinds.map(\.rawValue).contains(Column("kind")))
+                .fetchAll(db)
+            for var job in jobs {
+                let held = !isSendable(job)
+                if held, job.waitingFor != Self.otherAccount {
+                    job.waitingFor = Self.otherAccount
+                    try job.update(db)
+                } else if !held, job.waitingFor == Self.otherAccount {
+                    job.waitingFor = nil
+                    try job.update(db)
+                }
+            }
         }
     }
 

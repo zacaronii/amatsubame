@@ -127,7 +127,11 @@ public final class CommonEnvironment {
         self.secrets = routedSecrets
         let secrets = routedSecrets
         accounts = AccountStore(database: database, shared: sharedAccountsDatabase)
-        outbox = OutboxStore(database: database)
+        // Jobs are made under the signed-in account and sent only for it (another account's wait).
+        let accountStore = accounts
+        outbox = OutboxStore(database: database, account: { kind in
+            (try? accountStore.account(kind)).flatMap { $0 }.map(ReaderMarkStore.accountKey)
+        })
         #if os(iOS)
         let lowMemoryImport = true
         #else

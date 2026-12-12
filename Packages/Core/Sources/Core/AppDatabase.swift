@@ -1198,6 +1198,19 @@ public final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v76_outbox_account") { db in
+            // The account a job was made under: held while another account is signed in.
+            try db.alter(table: "outboxJob") { t in
+                t.add(column: "account", .text)
+            }
+            // One waiting job per item and account (another server's item can have the same id).
+            try db.execute(sql: """
+                DROP INDEX outboxJob_pendingCoalesceKey;
+                CREATE UNIQUE INDEX outboxJob_pendingCoalesceKey ON outboxJob(coalesceKey, IFNULL(account, ''))
+                WHERE coalesceKey IS NOT NULL AND state = 'pending';
+                """)
+        }
+
         return migrator
     }
 }
