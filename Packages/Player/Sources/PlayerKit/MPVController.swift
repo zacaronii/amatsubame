@@ -404,6 +404,12 @@ public final class MPVController {
         }
     }
 
+    /// Whether `time` is the end of a video `duration` long: within a few seconds of it, or
+    /// any time when the length isn't known (a live stream).
+    nonisolated static func isAtTheEnd(time: Double, duration: Double) -> Bool {
+        !(duration.isFinite && duration > 0) || time >= duration - 5
+    }
+
     enum Update: Sendable {
         case time(Double), duration(Double), paused(Bool), ended(Bool), tracks([PlayerTrack]), volume(Double), aspect(Double)
         case buffering(Bool), bufferPercent(Int), chapters([(start: Double, title: String?)])
@@ -507,7 +513,14 @@ public final class MPVController {
         case .time(let value): moveTime(to: value)
         case .duration(let value): duration = value
         case .paused(let value): isPaused = value
-        case .ended(let value): reachedEnd = value
+        case .ended(let value):
+            if value, !Self.isAtTheEnd(time: timePosition, duration: duration) {
+                // mpv also says the file ended when a stream stops for good (the connection dropped
+                // and the cache ran out): not the end, so no full-length progress or Up Next.
+                lastError = "The connection to the server was lost. Close and open the episode again to go on from here."
+            } else {
+                reachedEnd = value
+            }
         case .tracks(let value): tracks = value
         case .chapters(let value): fileChapters = value
         case .volume(let value): volume = value
