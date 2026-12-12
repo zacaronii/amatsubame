@@ -282,15 +282,24 @@ public final class MangaReaderModel {
     /// Called as pages scroll into view. `lastVisible` is what counts as read, once the reader
     /// has moved: the pages shown on opening are where it was (in a long strip, the place
     /// and the page below it), and recording those would move the place on at every opening.
-    public func pagesShown(first: Int, lastVisible: Int) {
-        pagesShown(first: first, lastVisible: lastVisible, finished: false)
+    /// `waitsForMove`: the long strip's pages settle into place by themselves on opening (it
+    /// scrolls to the place after laying out), so nothing counts until `readerMoved()`.
+    public func pagesShown(first: Int, lastVisible: Int, waitsForMove: Bool = false) {
+        pagesShown(first: first, lastVisible: lastVisible, finished: false, waitsForMove: waitsForMove)
     }
 
-    private func pagesShown(first: Int, lastVisible: Int, finished: Bool) {
+    /// The reader moved the long strip: a finger, auto-scroll or the scrubber.
+    public func readerMoved() {
+        hasReaderMoved = true
+    }
+
+    @ObservationIgnored private var hasReaderMoved = false
+
+    private func pagesShown(first: Int, lastVisible: Int, finished: Bool, waitsForMove: Bool = false) {
         guard state == .ready else { return }
-        let opening = lastShown == nil
+        let opening = lastShown == nil || (waitsForMove && !hasReaderMoved)
         // Stats: a page or a spread forward counts as pages read; other moves only as time.
-        if let lastShown, lastShown != lastVisible {
+        if !opening, let lastShown, lastShown != lastVisible {
             let step = lastVisible - lastShown
             try? activity?.record(ActivitySubject(kind: .reading, seriesKey: String(chapter.seriesId), seriesTitle: chapter.seriesTitle,
                                                   itemKey: String(chapter.chapterId)), pages: (1...2).contains(step) ? step : 0)

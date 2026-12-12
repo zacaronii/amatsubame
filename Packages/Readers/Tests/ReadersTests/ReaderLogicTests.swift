@@ -313,6 +313,24 @@ final class FakePageSource: MangaPageSource {
         #expect(try ReadingProgressStore(database: database).progress(chapterId: 7)?.page == start + 2)
     }
 
+    /// The strip settles by itself on opening (laid out at the top, then scrolled to the place,
+    /// pages filling in): nothing counts until the reader moves it.
+    @Test func aStripSettlingByItselfIsntReading() async throws {
+        let database = try AppDatabase.inMemory()
+        let start = try await open(database).currentPage
+        let model = try await open(database)
+        model.pagesShown(first: 0, lastVisible: 1, waitsForMove: true)
+        model.pagesShown(first: start, lastVisible: start, waitsForMove: true)
+        model.pagesShown(first: start, lastVisible: start + 1, waitsForMove: true)
+        model.flushProgress()
+        let saved = try ReadingProgressStore(database: database).progress(chapterId: 7)
+        #expect(saved == nil || saved?.page == start, "\(String(describing: saved?.page)) vs \(start)")
+        model.readerMoved()
+        model.pagesShown(first: start + 1, lastVisible: start + 2, waitsForMove: true)
+        model.flushProgress()
+        #expect(try ReadingProgressStore(database: database).progress(chapterId: 7)?.page == start + 2)
+    }
+
     @Test func theEndIsRecordedEvenStraightAway() async throws {
         let database = try AppDatabase.inMemory()
         let model = try await open(database)
