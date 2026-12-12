@@ -50,12 +50,21 @@ public struct TableCollection: SyncedCollection {
     public func apply(id: String, value: Data?, _ db: Database) throws {
         guard let key = try rowKey(id, db) else { return }
         let table = table.quotedDatabaseIdentifier, keyColumn = keyColumn.quotedDatabaseIdentifier
+        let info = try db.columns(in: self.table)
         guard let value else {
-            try db.execute(sql: "DELETE FROM \(table) WHERE \(keyColumn) = ?", arguments: [key])
+            if let only {
+                // Only some columns are this record's (Kiku's hidden libraries in its playback
+                // settings): they go back to their defaults and the row stays.
+                let resets = info.filter { only.contains($0.name) && syncs($0.name) }
+                    .map { "\($0.name.quotedDatabaseIdentifier) = \($0.defaultValueSQL ?? "NULL")" }
+                guard !resets.isEmpty else { return }
+                try db.execute(sql: "UPDATE \(table) SET \(resets.joined(separator: ", ")) WHERE \(keyColumn) = ?", arguments: [key])
+            } else {
+                try db.execute(sql: "DELETE FROM \(table) WHERE \(keyColumn) = ?", arguments: [key])
+            }
             return
         }
         guard let object = try JSONSerialization.jsonObject(with: value) as? [String: Any] else { return }
-        let info = try db.columns(in: self.table)
         let known = Set(info.map(\.name))
         // JSON goes back as text into a TEXT column (Kiku's hidden libraries), else as a blob.
         let textColumns = Set(info.filter { $0.type.uppercased() == "TEXT" }.map(\.name))
@@ -80,6 +89,10 @@ public struct TableCollection: SyncedCollection {
         return !object.isEmpty && object.values.allSatisfy { item in
             item is NSNull || (item as? [Any])?.isEmpty == true || (item as? String)?.isEmpty == true
         }
+    }
+
+    public func holds(id: String, _ db: Database) throws -> Bool {
+        try rowKey(id, db) != nil
     }
 
     private func syncs(_ column: String) -> Bool {

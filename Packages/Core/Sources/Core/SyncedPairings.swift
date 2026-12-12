@@ -29,6 +29,10 @@ public struct ReadAlongPairCollection: SyncedCollection {
         return result
     }
 
+    public func holds(id: String, _ db: Database) throws -> Bool {
+        try SyncServerKey.key(id, .kavita, db) != nil
+    }
+
     public func apply(id: String, value: Data?, _ db: Database) throws {
         guard let key = try SyncServerKey.key(id, .kavita, db), let chapterId = Int(key) else { return }
         guard let value else {
@@ -83,6 +87,10 @@ public struct SubtitleTimingCollection: SyncedCollection {
             result[id] = try encoder.encode(Value(source: row["source"], fileName: row["fileName"], offset: row["offset"]))
         }
         return result
+    }
+
+    public func holds(id: String, _ db: Database) throws -> Bool {
+        try SyncServerKey.key(id, .jellyfin, db) != nil
     }
 
     public func apply(id: String, value: Data?, _ db: Database) throws {

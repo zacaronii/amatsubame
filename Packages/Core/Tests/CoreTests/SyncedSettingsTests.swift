@@ -325,6 +325,183 @@ import Testing
         #expect(try ActivityLog(database: a.database).kechimochiURL() == nil)
     }
 
+    /// Signing out takes this device's server-scoped records away, but that isn't deleting
+    /// them: the other devices keep their hidden libraries, Kiku's playback settings and the
+    /// read-along pairings, and nothing goes out as a deletion.
+    @Test func signingOutDeletesNothingElsewhere() throws {
+        let yomu: [any SyncedCollection] = [TableCollection.hiddenLibraries, ReadAlongPairCollection()]
+        let a = device("aaaa", "yomu", yomu), b = device("bbbb", "yomu", yomu)
+        try server(a, "kavita", "https://k.example"); try server(b, "kavita", "https://k.example")
+        try a.database.writer.write {
+            try $0.execute(sql: "INSERT INTO hiddenLibrary (libraryId) VALUES (3)")
+            try ReadAlongPair(chapterId: 7, itemId: "book", bookTitle: "Book", createdAt: start).save($0)
+        }
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        #expect(try count(b, "SELECT COUNT(*) FROM hiddenLibrary") == 1 && count(b, "SELECT COUNT(*) FROM readAlongPair") == 1)
+        try a.database.writer.write { try $0.execute(sql: "DELETE FROM serverAccount") }
+        try a.sync(folder, at: start.addingTimeInterval(20))
+        try b.sync(folder, at: start.addingTimeInterval(30))
+        #expect(try count(b, "SELECT COUNT(*) FROM hiddenLibrary") == 1, "b still hides library 3")
+        #expect(try count(b, "SELECT COUNT(*) FROM readAlongPair") == 1, "b keeps its pairing")
+        #expect(try count(a, "SELECT COUNT(*) FROM syncRecord WHERE deleted") == 0, "no deletion sent")
+
+        let kiku: [any SyncedCollection] = [TableCollection.listenSettings, TableCollection.kikuHiddenLibraries]
+        let c = device("cccc", "kiku", kiku), d = device("dddd", "kiku", kiku)
+        try server(c, "audiobookshelf", "https://a.example"); try server(d, "audiobookshelf", "https://a.example")
+        try ListenSettings(speed: 1.2, hiddenLibraries: ["english"]).save(c.database)
+        try c.sync(folder, at: start)
+        try d.sync(folder, at: start.addingTimeInterval(10))
+        try c.database.writer.write { try $0.execute(sql: "DELETE FROM serverAccount") }
+        try c.sync(folder, at: start.addingTimeInterval(20))
+        try d.sync(folder, at: start.addingTimeInterval(30))
+        let onD = ListenSettings.load(d.database)
+        #expect(onD.speed == 1.2, "d's playback settings stay: \(onD.speed)")
+        #expect(onD.hiddenLibraries == ["english"], "\(onD.hiddenLibraries)")
+    }
+
+    /// A deletion made elsewhere while this device was signed out is applied once it's back on
+    /// that server, not taken for this device's new edit (which would bring the record back).
+    @Test func aDeletionWhileSignedOutIsAppliedOnSigningIn() throws {
+        let collections: [any SyncedCollection] = [TableCollection.hiddenLibraries]
+        let a = device("aaaa", "yomu", collections), b = device("bbbb", "yomu", collections)
+        try server(a, "kavita", "https://k.example"); try server(b, "kavita", "https://k.example")
+        try a.database.writer.write { try $0.execute(sql: "INSERT INTO hiddenLibrary (libraryId) VALUES (3)") }
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        try a.database.writer.write { try $0.execute(sql: "DELETE FROM serverAccount") }
+        try b.database.writer.write { try $0.execute(sql: "DELETE FROM hiddenLibrary") }
+        try b.sync(folder, at: start.addingTimeInterval(20))
+        try a.sync(folder, at: start.addingTimeInterval(30))
+        try server(a, "kavita", "https://k.example")
+        try a.sync(folder, at: start.addingTimeInterval(40))
+        try b.sync(folder, at: start.addingTimeInterval(50))
+        #expect(try count(a, "SELECT COUNT(*) FROM hiddenLibrary") == 0, "gone on a")
+        #expect(try count(b, "SELECT COUNT(*) FROM hiddenLibrary") == 0, "still gone on b")
+    }
+
+    /// A new server address is another server: the old one's records stay on the devices still
+    /// using it, and coming back to it finds them unchanged.
+    @Test func changingTheAddressDeletesNothingElsewhere() throws {
+        let collections: [any SyncedCollection] = [TableCollection.hiddenLibraries]
+        let a = device("aaaa", "yomu", collections), b = device("bbbb", "yomu", collections)
+        try server(a, "kavita", "https://k.example"); try server(b, "kavita", "https://k.example")
+        try a.database.writer.write { try $0.execute(sql: "INSERT INTO hiddenLibrary (libraryId) VALUES (3)") }
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        try server(a, "kavita", "https://new.example")
+        try a.sync(folder, at: start.addingTimeInterval(20))
+        try b.sync(folder, at: start.addingTimeInterval(30))
+        #expect(try count(b, "SELECT COUNT(*) FROM hiddenLibrary") == 1, "b still hides library 3")
+        try server(a, "kavita", "https://k.example")
+        try a.sync(folder, at: start.addingTimeInterval(40))
+        #expect(try count(a, "SELECT COUNT(*) FROM syncRecord WHERE deleted") == 0)
+    }
+
+    /// A deleted record of a collection that syncs only some columns resets those columns:
+    /// the rest of the row (Kiku's speed and skips) stays.
+    @Test func aDeletionOfSomeColumnsKeepsTheRow() throws {
+        let d = device("dddd", "kiku", [])
+        try server(d, "audiobookshelf", "https://a.example")
+        try ListenSettings(speed: 1.2, hiddenLibraries: ["english"]).save(d.database)
+        try d.database.writer.write { db in
+            let id = try #require(try TableCollection.kikuHiddenLibraries.records(db).keys.first)
+            try TableCollection.kikuHiddenLibraries.apply(id: id, value: nil, db)
+        }
+        let settings = ListenSettings.load(d.database)
+        #expect(settings.speed == 1.2 && settings.hiddenLibraries.isEmpty, "\(settings.speed) \(settings.hiddenLibraries)")
+    }
+
+    /// An update adds a column: on a device that hadn't synced for a while, its rows aren't
+    /// edits now, so they don't overwrite what another device changed meanwhile.
+    @Test func aColumnAddedByAnUpdateIsntAnEdit() throws {
+        let table = TableCollection(name: "testSettings", table: "testSetting", keyColumn: "id")
+        let a = device("aaaa", "miru", [table]), b = device("bbbb", "miru", [table])
+        for d in [a, b] {
+            try d.database.writer.write {
+                try $0.execute(sql: "CREATE TABLE testSetting (id INTEGER PRIMARY KEY, size INTEGER NOT NULL DEFAULT 1)")
+                try $0.execute(sql: "INSERT INTO testSetting (id, size) VALUES (1, 1)")
+            }
+        }
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        try b.database.writer.write { try $0.execute(sql: "UPDATE testSetting SET size = 2") }
+        try b.sync(folder, at: start.addingTimeInterval(20))
+        // a, unused meanwhile, is updated: a new column, then its first sync since.
+        try a.database.writer.write { try $0.execute(sql: "ALTER TABLE testSetting ADD COLUMN theme TEXT NOT NULL DEFAULT 'plain'") }
+        try a.sync(folder, at: start.addingTimeInterval(86_400))
+        try b.sync(folder, at: start.addingTimeInterval(86_410))
+        let size = { (d: SyncedSettingsTests.Device) in try d.database.reader.read { try Int.fetchOne($0, sql: "SELECT size FROM testSetting") } }
+        #expect(try size(a) == 2, "a takes b's newer size")
+        #expect(try size(b) == 2, "b keeps it")
+        // The new column, changed later, is an edit like any other.
+        try a.database.writer.write { try $0.execute(sql: "UPDATE testSetting SET theme = 'dark'") }
+        try b.database.writer.write { try $0.execute(sql: "ALTER TABLE testSetting ADD COLUMN theme TEXT NOT NULL DEFAULT 'plain'") }
+        try a.sync(folder, at: start.addingTimeInterval(86_500))
+        try b.sync(folder, at: start.addingTimeInterval(86_510))
+        #expect(try b.database.reader.read { try String.fetchOne($0, sql: "SELECT theme FROM testSetting") } == "dark")
+    }
+
+    /// A first value in an empty column is an edit, not an added column: an empty column is
+    /// remembered as null, so the key was there already.
+    @Test func aFirstValueInAnEmptyColumnIsAnEdit() throws {
+        let table = TableCollection(name: "testSettings", table: "testSetting", keyColumn: "id")
+        let a = device("aaaa", "miru", [table]), b = device("bbbb", "miru", [table])
+        for d in [a, b] {
+            try d.database.writer.write { try $0.execute(sql: "CREATE TABLE testSetting (id INTEGER PRIMARY KEY, note TEXT)") }
+        }
+        try a.database.writer.write { try $0.execute(sql: "INSERT INTO testSetting (id) VALUES (1)") }
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        try a.database.writer.write { try $0.execute(sql: "UPDATE testSetting SET note = 'set'") }
+        try a.sync(folder, at: start.addingTimeInterval(20))
+        try b.sync(folder, at: start.addingTimeInterval(30))
+        #expect(try b.database.reader.read { try String.fetchOne($0, sql: "SELECT note FROM testSetting") } == "set")
+    }
+
+    /// A fresh install's first-install popup settings aren't an edit: the settings another
+    /// device has win, and b's own changes later are edits like any other.
+    @Test func aFreshInstallTakesTheSettingsItFinds() throws {
+        let collections: [any SyncedCollection] = [TableCollection.popupSettings]
+        let a = device("yomu-aaaa", "setup", collections), b = device("kiku-bbbb", "setup", collections)
+        let opacity = { (d: SyncedSettingsTests.Device) in
+            try d.database.reader.read { try Int.fetchOne($0, sql: "SELECT backgroundOpacityPercent FROM popupSettings WHERE id = 1") }
+        }
+        try a.database.writer.write { try $0.execute(sql: "INSERT INTO popupSettings (id, backgroundOpacityPercent) VALUES (1, 60)") }
+        try a.sync(folder, at: start)
+        // b is installed a day later.
+        #expect(try LookupCountStore(database: b.database).saveFirstInstallSettings())
+        try b.sync(folder, at: start.addingTimeInterval(86_400))
+        try a.sync(folder, at: start.addingTimeInterval(86_500))
+        #expect(try opacity(b) == 60, "b takes a's settings")
+        #expect(try opacity(a) == 60, "a keeps them")
+        try b.database.writer.write { try $0.execute(sql: "UPDATE popupSettings SET backgroundOpacityPercent = 40") }
+        try b.sync(folder, at: start.addingTimeInterval(86_600))
+        try a.sync(folder, at: start.addingTimeInterval(86_700))
+        #expect(try opacity(a) == 40)
+    }
+
+    /// Kiku's hidden libraries arriving before its playback settings (their file still coming
+    /// down) make the settings row with its defaults: those defaults aren't an edit, so the
+    /// settings from the other device win once they arrive.
+    @Test func aRowMadeByAnotherCollectionIsntAnEdit() throws {
+        let kiku: [any SyncedCollection] = [TableCollection.listenSettings, TableCollection.kikuHiddenLibraries]
+        let c = device("cccc", "kiku", kiku), d = device("dddd", "kiku", kiku)
+        try server(c, "audiobookshelf", "https://a.example"); try server(d, "audiobookshelf", "https://a.example")
+        try ListenSettings(speed: 1.2, hiddenLibraries: ["english"]).save(c.database)
+        try c.sync(folder, at: start)
+        let settings = folder.appending(path: "listenSettings")
+        let file = settings.appending(path: "kiku-cccc.json"), placeholder = settings.appending(path: ".kiku-cccc.json.icloud")
+        try FileManager.default.moveItem(at: file, to: placeholder)
+        try d.sync(folder, at: start.addingTimeInterval(3600))
+        #expect(ListenSettings.load(d.database).hiddenLibraries == ["english"])
+        try FileManager.default.moveItem(at: placeholder, to: file)
+        try d.sync(folder, at: start.addingTimeInterval(3700))
+        try c.sync(folder, at: start.addingTimeInterval(3800))
+        #expect(ListenSettings.load(d.database).speed == 1.2, "d takes c's speed")
+        #expect(ListenSettings.load(c.database).speed == 1.2, "c keeps it")
+    }
+
     /// The popup's settings in a shared setup: written by one app on one device, read by
     /// another app on another (they're the setup's, not an app's).
     @Test func popupSettingsAcrossAppsAndDevices() throws {

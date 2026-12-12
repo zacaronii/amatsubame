@@ -136,6 +136,8 @@ public struct LookupCountStore: Sendable {
         try database.writer.write { db in
             guard try PopupSettings.fetchOne(db, key: 1) == nil else { return false }
             try PopupSettings.firstInstall.save(db)
+            // Nobody chose them: with Sync with iCloud, the settings another device has win.
+            try RecordSync.markUnedited(TableCollection.popupSettings, except: [], db)
             return true
         }
     }
