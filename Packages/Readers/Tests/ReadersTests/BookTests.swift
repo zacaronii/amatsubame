@@ -310,8 +310,9 @@ enum TestEpub {
         try outbox.jobs(states: [.pending]).compactMap { try $0.decodePayload(KavitaProgressPayload.self) }.last
     }
 
-    func position(page: Int, pages: Int, xpath: String = "/html/body/p[3]") -> BookWebEvent {
-        .position(page: page, pages: pages, xpath: xpath, vertical: true, characters: 0, sectionCharacters: 10, moved: true)
+    func position(page: Int, pages: Int, xpath: String = "/html/body/p[3]", atEnd: Bool? = nil) -> BookWebEvent {
+        .position(page: page, pages: pages, xpath: xpath, vertical: true, characters: 0, sectionCharacters: 10, moved: true,
+                  atEnd: atEnd ?? (page == pages - 1))
     }
 
     @Test func inTheLastSectionTheBookIsInProgress() throws {
@@ -337,6 +338,49 @@ enum TestEpub {
         let saved = try #require(try ReadingProgressStore(database: database).progress(chapterId: 359))
         #expect(saved.pagesRead == 3)
         #expect(ProgressSyncPolicy.startPosition(local: saved, server: nil, pages: 3).page == 0, "read: from the start next time")
+    }
+
+    /// The scroll layout is one long page: only scrolling to its end is the end.
+    @Test func scrollingIsReadAtTheEndOfTheScroll() throws {
+        let (model, outbox, _) = try model()
+        model.goToSection(2)
+        model.handle(.ready)
+        model.handle(position(page: 0, pages: 1, atEnd: false))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 2, "opened and scrolled a little: in progress")
+        model.handle(position(page: 0, pages: 1, xpath: "/html/body/p[40]", atEnd: true))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 3, "scrolled to the end: read")
+    }
+
+    /// Facing pages with an even count: the last page is on the right, so the left one shown is
+    /// pages − 2; the page says it's the end.
+    @Test func aSpreadEndingOnTheRightIsRead() throws {
+        let (model, outbox, _) = try model()
+        model.goToSection(2)
+        model.handle(.ready)
+        model.handle(position(page: 0, pages: 4, atEnd: false))
+        model.handle(position(page: 2, pages: 4, atEnd: true))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 3)
+    }
+
+    /// Read to the end, then a page back in the last section: still read (and a new layout's
+    /// report after paging past the end too).
+    @Test func aPageBackAfterTheEndStaysRead() throws {
+        let (model, outbox, _) = try model()
+        model.goToSection(2)
+        model.handle(.ready)
+        model.handle(position(page: 3, pages: 4))
+        model.handle(position(page: 2, pages: 4, xpath: "/html/body/p[30]", atEnd: false))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 3)
+        // Leaving the last section ends that.
+        model.goToSection(1)
+        model.handle(.ready)
+        model.handle(position(page: 0, pages: 4, atEnd: false))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 1)
     }
 
     @Test func pagingPastTheEndIsRead() throws {

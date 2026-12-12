@@ -78,7 +78,9 @@ final class BookSchemeHandler: NSObject, WKURLSchemeHandler {
 /// Messages from the book page's scripts.
 enum BookWebEvent: Equatable {
     /// The page shown changed: index and count within this section, and the position as Kavita's XPath.
-    case position(page: Int, pages: Int, xpath: String, vertical: Bool, characters: Int, sectionCharacters: Int, moved: Bool)
+    /// `atEnd`: the section's end is on screen (its last page or spread, or scrolled to its end).
+    case position(page: Int, pages: Int, xpath: String, vertical: Bool, characters: Int, sectionCharacters: Int, moved: Bool,
+                  atEnd: Bool = false)
     /// Paging went past the start or end of the section.
     case edge(forward: Bool)
     /// A character was tapped: its block's text, the character's offset, and where it is.
@@ -261,7 +263,8 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
         case "position":
             onEvent(.position(page: Int(number("page")), pages: Int(number("pages")), xpath: body["xpath"] as? String ?? "",
                               vertical: body["vertical"] as? Bool ?? true, characters: Int(number("characters")),
-                              sectionCharacters: Int(number("total")), moved: body["moved"] as? Bool ?? false))
+                              sectionCharacters: Int(number("total")), moved: body["moved"] as? Bool ?? false,
+                              atEnd: body["atEnd"] as? Bool ?? false))
         case "edge":
             onEvent(.edge(forward: body["direction"] as? String == "next"))
         case "tap":
