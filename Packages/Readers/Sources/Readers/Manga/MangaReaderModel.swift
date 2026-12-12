@@ -279,9 +279,16 @@ public final class MangaReaderModel {
         dropHover()
     }
 
-    /// Called as pages scroll into view. `lastVisible` is what counts as read.
+    /// Called as pages scroll into view. `lastVisible` is what counts as read, once the reader
+    /// has moved: the pages shown on opening are where it was (in a long strip, the place
+    /// and the page below it), and recording those would move the place on at every opening.
     public func pagesShown(first: Int, lastVisible: Int) {
+        pagesShown(first: first, lastVisible: lastVisible, finished: false)
+    }
+
+    private func pagesShown(first: Int, lastVisible: Int, finished: Bool) {
         guard state == .ready else { return }
+        let opening = lastShown == nil
         // Stats: a page or a spread forward counts as pages read; other moves only as time.
         if let lastShown, lastShown != lastVisible {
             let step = lastVisible - lastShown
@@ -294,7 +301,7 @@ public final class MangaReaderModel {
         if let popupPage, !(first...max(first, lastVisible)).contains(popupPage) { self.popupPage = nil }
         // A turn by key or swipe leaves the pointer where it was, over a page no longer shown.
         if let hovered, !Self.hoverStays(onPage: hovered.page, first: first, lastVisible: lastVisible) { dropHover() }
-        recorder.record(page: min(max(lastVisible, 0), pageCount - 1))
+        if !opening || finished { recorder.record(page: min(max(lastVisible, 0), pageCount - 1)) }
         prefetch(around: lastVisible)
         requestText(around: currentPage, through: lastVisible)
     }
@@ -303,7 +310,7 @@ public final class MangaReaderModel {
     public func reachedEnd() {
         // Auto-scroll stops at the chapter's end (the next chapter is the reader's choice).
         autoScroll.stop()
-        pagesShown(first: pageCount - 1, lastVisible: pageCount - 1)
+        pagesShown(first: pageCount - 1, lastVisible: pageCount - 1, finished: true)
     }
 
     /// Requested page for the paged/strip views to scroll to (from the scrubber).

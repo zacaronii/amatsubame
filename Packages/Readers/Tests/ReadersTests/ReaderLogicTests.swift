@@ -271,3 +271,53 @@ final class FakePageSource: MangaPageSource {
     }
 }
 
+
+/// Opening a volume isn't reading it: in a long strip the place and the page below it show at
+/// once, and recording the lower one moved the place on a page at every opening.
+@MainActor @Suite struct MangaOpeningTests {
+    struct TenPages: MangaPageSource {
+        func dimensions(chapterId: Int) async throws -> [KavitaPageDimension] {
+            (0..<10).map { KavitaPageDimension(pageNumber: $0, width: 10, height: 20, isWide: false) }
+        }
+        func pageData(chapterId: Int, page: Int) async throws -> Data { Data() }
+        func serverProgress(chapterId: Int) async throws -> KavitaServerProgress {
+            KavitaServerProgress(chapterId: chapterId, pageNum: 4, lastModifiedUtc: nil)
+        }
+    }
+
+    func open(_ database: AppDatabase) async throws -> MangaReaderModel {
+        let cache = PageCacheStore(database: database, directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let model = MangaReaderModel(
+            chapter: ReaderChapter(chapterId: 7, volumeId: 7, seriesId: 3, libraryId: 1, pages: 10, title: "1", seriesTitle: "Strip"),
+            nextChapter: nil, pages: MangaPageRepository(cache: cache) { TenPages() },
+            settingsStore: MangaReaderSettingsStore(database: database), progressStore: ReadingProgressStore(database: database),
+            outbox: OutboxStore(database: database), syncNow: {})
+        await model.load()
+        return model
+    }
+
+    @Test func openingAStripDoesntMoveThePlace() async throws {
+        let database = try AppDatabase.inMemory()
+        let start = try await open(database).currentPage
+        for _ in 0..<3 {
+            let model = try await open(database)
+            #expect(model.currentPage == start, "opens where it was each time")
+            model.pagesShown(first: model.currentPage, lastVisible: model.currentPage + 1)
+            model.flushProgress()
+        }
+        // Scrolling on is reading.
+        let model = try await open(database)
+        model.pagesShown(first: start, lastVisible: start + 1)
+        model.pagesShown(first: start + 1, lastVisible: start + 2)
+        model.flushProgress()
+        #expect(try ReadingProgressStore(database: database).progress(chapterId: 7)?.page == start + 2)
+    }
+
+    @Test func theEndIsRecordedEvenStraightAway() async throws {
+        let database = try AppDatabase.inMemory()
+        let model = try await open(database)
+        model.reachedEnd()
+        model.flushProgress()
+        #expect(try ReadingProgressStore(database: database).progress(chapterId: 7)?.page == 9)
+    }
+}
