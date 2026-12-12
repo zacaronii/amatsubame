@@ -6,10 +6,14 @@ import Foundation
 public struct JellyfinPlayedPayload: Codable, Equatable, Sendable {
     public var itemId: String
     public var played: Bool
+    /// When it was marked (nil in marks queued by older versions): a mark sent late doesn't
+    /// undo what another device did since.
+    public var markedAt: Date?
 
-    public init(itemId: String, played: Bool) {
+    public init(itemId: String, played: Bool, markedAt: Date? = nil) {
         self.itemId = itemId
         self.played = played
+        self.markedAt = markedAt
     }
 
     public var coalesceKey: String { "jellyfin.item.\(itemId).played" }
@@ -32,10 +36,15 @@ public struct JellyfinPlayedHandler: OutboxHandler {
     let makeClient: @Sendable () throws -> JellyfinClient?
     /// Called with the item's id once Jellyfin has the mark (lists reload then).
     let didSend: @Sendable (String) -> Void
+    let now: @Sendable () -> Date
+    let own: JellyfinOwnReports
 
-    public init(makeClient: @escaping @Sendable () throws -> JellyfinClient?, didSend: @escaping @Sendable (String) -> Void = { _ in }) {
+    public init(makeClient: @escaping @Sendable () throws -> JellyfinClient?, didSend: @escaping @Sendable (String) -> Void = { _ in },
+                now: @escaping @Sendable () -> Date = Date.init, own: JellyfinOwnReports = .shared) {
         self.makeClient = makeClient
         self.didSend = didSend
+        self.now = now
+        self.own = own
     }
 
     public func send(_ job: OutboxJob, media: [(field: String, url: URL)]) async throws {
@@ -49,7 +58,12 @@ public struct JellyfinPlayedHandler: OutboxHandler {
             throw ConnectionError.message("Jellyfin isn't set up.")
         }
         do {
+            // Sent late (offline): played elsewhere since, by another device, wins over it.
+            let late = payload.markedAt.map { now().timeIntervalSince($0) > JellyfinProgressHandler.staleAfter } ?? false
+            if late, let markedAt = payload.markedAt,
+               try await own.playedElsewhere(after: markedAt, itemId: payload.itemId, client: client) { return }
             try await client.setPlayed(itemId: payload.itemId, played: payload.played)
+            if late { await own.noteAfterSending(itemId: payload.itemId, client: client) }
             didSend(payload.itemId)
         } catch let error {
             if case .server(let status) = error, (400..<500).contains(status), status != 408, status != 429 {
