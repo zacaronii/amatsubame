@@ -21,7 +21,7 @@ public final class BookReaderModel {
     /// Set by the app when it offers more than the series' next (reading in a reading list).
     public var nextOffer: NextOffer?
     public private(set) var state = LoadState.loading
-    public private(set) var package: EpubPackage?
+    public internal(set) var package: EpubPackage?
     /// The spine item on screen (Kavita's page).
     public private(set) var spineIndex = 0
     /// Page within the section, and how many it has.
@@ -261,10 +261,10 @@ public final class BookReaderModel {
     }
 
     func open(section: Int, at position: Position) {
-        guard let package, let web, package.spine.indices.contains(section),
+        guard let package, package.spine.indices.contains(section),
               let url = BookSchemeHandler.url(chapterId: chapter.chapterId, path: package.spine[section].path) else { return }
         spineIndex = section
-        web.load(url, settings: jsSettings, at: position.script)
+        web?.load(url, settings: jsSettings, at: position.script)
     }
 
     var jsSettings: [String: Any] {
@@ -421,6 +421,10 @@ public final class BookReaderModel {
     /// Corrections sent to the facing page since this page last moved.
     private var companionRetries = 0
 
+    /// Where a read book's place is saved: one past its last section (in the last section it's
+    /// still in progress).
+    var finishedPage: Int { max(chapter.pages, sectionCount) }
+
     /// The forward edge of the last section: the next volume, if there is one.
     public private(set) var reachedEnd = false
 
@@ -442,7 +446,9 @@ public final class BookReaderModel {
             companionRetries = 0
             syncCompanion()
             if hasMoved {
-                recorder.record(page: spineIndex, scrollId: xpath.isEmpty ? nil : xpath, characters: charactersRead)
+                // The book's last page, reached by reading: read (saved one past the last section).
+                let atTheEnd = page == pages - 1 && spineIndex == sectionCount - 1
+                recorder.record(page: atTheEnd ? finishedPage : spineIndex, scrollId: xpath.isEmpty ? nil : xpath, characters: charactersRead)
                 // Stats: characters gained by paging on; a jump (contents, a link) counts only as time.
                 let gained = charactersRead - readBefore
                 try? activity?.record(ActivitySubject(kind: .reading, seriesKey: String(chapter.seriesId), seriesTitle: chapter.seriesTitle,
@@ -456,8 +462,8 @@ public final class BookReaderModel {
                 if spineIndex + 1 < sectionCount {
                     open(section: spineIndex + 1, at: .start)
                 } else {
-                    // Reading the last page marks the volume read in Kavita.
-                    recorder.record(page: sectionCount - 1, scrollId: nil, characters: totalCharacters)
+                    // Paging past the last page marks the volume read in Kavita.
+                    recorder.record(page: finishedPage, scrollId: nil, characters: totalCharacters)
                     // Auto-scroll stops at the book's end (it carries on across sections).
                     autoScroll.stop()
                     reachedEnd = true

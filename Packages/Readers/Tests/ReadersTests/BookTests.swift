@@ -287,6 +287,75 @@ enum TestEpub {
     }
 }
 
+/// A book's last section can be long: in it the book is in progress with its place kept, and
+/// it's read once its last page is reached by reading (or paged past).
+@MainActor @Suite struct BookEndTests {
+    func model() throws -> (BookReaderModel, OutboxStore, AppDatabase) {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "epub-\(UUID().uuidString)")
+        try BookRepository.unpack(try TestEpub.zip(TestEpub.files()), into: folder)
+        let database = try AppDatabase.inMemory()
+        let outbox = OutboxStore(database: database)
+        let chapter = ReaderChapter(chapterId: 359, volumeId: 359, seriesId: 34, libraryId: 4, pages: 3, title: "1", seriesTitle: "そら")
+        let model = BookReaderModel(
+            chapter: chapter, nextChapter: nil,
+            repository: BookRepository(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)) { _ in Data() },
+            settingsStore: BookReaderSettingsStore(database: database), progressStore: ReadingProgressStore(database: database),
+            outbox: outbox, lookup: nil, serverProgress: { _ in throw URLError(.notConnectedToInternet) }, syncNow: {}
+        )
+        model.package = try EpubPackage.parse(folder: folder)
+        return (model, outbox, database)
+    }
+
+    func lastQueued(_ outbox: OutboxStore) throws -> KavitaProgressPayload? {
+        try outbox.jobs(states: [.pending]).compactMap { try $0.decodePayload(KavitaProgressPayload.self) }.last
+    }
+
+    func position(page: Int, pages: Int, xpath: String = "/html/body/p[3]") -> BookWebEvent {
+        .position(page: page, pages: pages, xpath: xpath, vertical: true, characters: 0, sectionCharacters: 10, moved: true)
+    }
+
+    @Test func inTheLastSectionTheBookIsInProgress() throws {
+        let (model, outbox, database) = try model()
+        model.goToSection(2)
+        model.handle(.ready)
+        model.handle(position(page: 0, pages: 4))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 2, "in progress, not read")
+        #expect(try lastQueued(outbox)?.bookScrollId == "/html/body/p[3]")
+        let saved = try #require(try ReadingProgressStore(database: database).progress(chapterId: 359))
+        #expect(ProgressSyncPolicy.startPosition(local: saved, server: nil, pages: 3) == (2, "/html/body/p[3]"), "reopens at its place")
+    }
+
+    @Test func itsLastPageReachedByReadingIsRead() throws {
+        let (model, outbox, database) = try model()
+        model.goToSection(2)
+        model.handle(.ready)
+        model.handle(position(page: 2, pages: 4))
+        model.handle(position(page: 3, pages: 4))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 3, "read")
+        let saved = try #require(try ReadingProgressStore(database: database).progress(chapterId: 359))
+        #expect(saved.pagesRead == 3)
+        #expect(ProgressSyncPolicy.startPosition(local: saved, server: nil, pages: 3).page == 0, "read: from the start next time")
+    }
+
+    @Test func pagingPastTheEndIsRead() throws {
+        let (model, outbox, _) = try model()
+        model.goToSection(2)
+        model.handle(.ready)
+        model.handle(.edge(forward: true))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 3)
+    }
+
+    @Test func mangaKeepsItsRule() {
+        #expect(LocalReadingProgress.pagesRead(forPage: 19, pages: 20) == 20, "a manga's last page is read")
+        #expect(LocalReadingProgress.pagesRead(forPage: 19, pages: 20, isBook: true) == 19, "a book's last section is in progress")
+        #expect(LocalReadingProgress.pagesRead(forPage: 20, pages: 20, isBook: true) == 20)
+        #expect(LocalReadingProgress.pagesRead(forPage: 0, pages: 1, isBook: true) == 0, "a one-section book isn't read on opening")
+    }
+}
+
 @Suite struct BookProgressRecordingTests {
     @Test func charactersReadFollowKavitaPages() {
         let index = BookTextIndex(sections: [0, 100, 50, 200])
