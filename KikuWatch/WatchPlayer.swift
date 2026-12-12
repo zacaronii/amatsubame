@@ -41,6 +41,9 @@ final class WatchPlayer {
     /// Something Now Playing shows changed (play, pause, a seek, another item): the complication
     /// follows (`WatchSession`).
     @ObservationIgnored var onChange: (() -> Void)?
+    /// The place as loaded or last saved here, and when (nil with nothing loaded).
+    @ObservationIgnored private var savedPosition: Double?
+    @ObservationIgnored private var savedAt: Date?
 
     /// The playing state in the remote's own terms, so Now Playing draws both modes alike.
     var nowPlaying: WatchNowPlaying? {
@@ -68,6 +71,8 @@ final class WatchPlayer {
         let start = places.position(item.key)
         lastPosition = start
         sampledAt = .now
+        savedPosition = start
+        savedAt = .now
         if start > 0 { await player.seek(to: CMTime(seconds: start, preferredTimescale: 600)) }
         observe(player)
         setUpCommands()
@@ -121,6 +126,8 @@ final class WatchPlayer {
         endObserver = nil
         player = nil
         item = nil
+        savedPosition = nil
+        savedAt = nil
         isPlaying = false
         MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
         onChange?()
@@ -145,6 +152,14 @@ final class WatchPlayer {
     /// Activates the long-form session first: watchOS picks the headphones (or asks).
     func resume() async {
         guard let player else { return }
+        // The phone's place taken while this was paused (newer than this watch's own): go on
+        // from there, as opening the episode would.
+        if !isPlaying, let item, let savedAt, let place = places.place(item.key), !place.finished,
+           let newer = PlaceRules.newerPlace(than: currentTime, savedAt: savedAt, in: [.init(position: place.position, updatedAt: place.updatedAt)]) {
+            await player.seek(to: CMTime(seconds: newer, preferredTimescale: 600))
+            savedPosition = newer
+            self.savedAt = .now
+        }
         problem = nil
         let session = AVAudioSession.sharedInstance()
         do {
@@ -228,6 +243,9 @@ final class WatchPlayer {
                 self.log.flush()
                 self.sample()
                 if let key = self.item?.key { self.places.finished(key) }
+                // Finished is its place now: stopping mustn't save the end over it as unfinished.
+                self.savedPosition = self.currentTime
+                self.savedAt = .now
                 self.updateNowPlaying()
             }
         }
@@ -251,9 +269,13 @@ final class WatchPlayer {
         onChange?()
     }
 
+    /// Saves the place, when it moved since it was loaded or last saved: an unmoved one stamped
+    /// now would win over a newer one the phone sent meanwhile.
     private func savePlace() {
-        guard let item, player != nil else { return }
+        guard let item, player != nil, PlaceRules.savesOnClose(position: currentTime, saved: savedPosition) else { return }
         places.save(item.key, position: currentTime)
+        savedPosition = currentTime
+        savedAt = .now
     }
 
     // MARK: Now Playing
