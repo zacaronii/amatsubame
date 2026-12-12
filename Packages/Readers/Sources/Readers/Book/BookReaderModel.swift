@@ -265,7 +265,9 @@ public final class BookReaderModel {
               let url = BookSchemeHandler.url(chapterId: chapter.chapterId, path: package.spine[section].path) else { return }
         spineIndex = section
         if section != sectionCount - 1 { finishedHere = false }
-        web?.load(url, settings: jsSettings, at: position.script)
+        // The page tells which section it is in its reports: the last one's page lives on until
+        // the new one has loaded, and a late report of it isn't this section's.
+        web?.load(url, settings: jsSettings.merging(["section": section]) { $1 }, at: position.script)
     }
 
     var jsSettings: [String: Any] {
@@ -402,7 +404,7 @@ public final class BookReaderModel {
             if let cue = readAlongCue, cue.section == spineIndex {
                 companion?.run("window.bookReader?.readAlong.show(\(cue.run), \(cue.offset), \(cue.length), false)")
             }
-        case let .position(page, pages, _, _, _, _, _, _):
+        case let .position(page, pages, _, _, _, _, _, _, _):
             // The facing page must be the one after this page, with the same page breaks: when
             // it isn't (laid out at another size, or a turn it missed), ask again, a few times.
             let wanted = sectionPage + 1
@@ -435,7 +437,8 @@ public final class BookReaderModel {
 
     func handle(_ event: BookWebEvent) {
         switch event {
-        case let .position(page, pages, xpath, vertical, characters, sectionCharacters, moved, atEnd):
+        case let .position(page, pages, xpath, vertical, characters, sectionCharacters, moved, atEnd, section):
+            if let section, section != spineIndex { return }
             if moved { hasMoved = true }
             let readBefore = charactersRead
             sectionPage = page

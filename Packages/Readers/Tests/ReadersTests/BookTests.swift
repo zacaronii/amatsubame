@@ -353,6 +353,23 @@ enum TestEpub {
         #expect(try lastQueued(outbox)?.pageNum == 3, "scrolled to the end: read")
     }
 
+    /// The last section's page is loading while the one before still reports (its scroll timer):
+    /// a late report of it, at its end, isn't the last section's.
+    @Test func aLateReportFromTheSectionBeforeIsntTheEnd() throws {
+        let (model, outbox, _) = try model()
+        model.goToSection(1)
+        model.handle(.ready)
+        model.handle(.edge(forward: true))
+        #expect(model.spineIndex == 2)
+        model.handle(.position(page: 0, pages: 1, xpath: "/html/body/p[9]", vertical: true, characters: 0, sectionCharacters: 10,
+                               moved: true, atEnd: true, section: 1))
+        model.handle(.ready)
+        model.handle(.position(page: 0, pages: 1, xpath: "/html/body/p[1]", vertical: true, characters: 0, sectionCharacters: 10,
+                               moved: true, atEnd: false, section: 2))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 2, "in the last section, not read")
+    }
+
     /// Facing pages with an even count: the last page is on the right, so the left one shown is
     /// pages − 2; the page says it's the end.
     @Test func aSpreadEndingOnTheRightIsRead() throws {

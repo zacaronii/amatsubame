@@ -316,7 +316,7 @@
     state.place = {xpath, fraction: total ? before / total : null};
     post({kind: 'position', page: state.page, pages: state.pages.length, xpath, vertical: state.vertical,
           moved: state.moved || state.settings.layout === 'scroll' && (scrolledByUser || autoSpeed > 0),
-          characters: before, total, atEnd: atEnd()});
+          characters: before, total, atEnd: atEnd(), section: state.settings.section});
   }
 
   /// The section's end is on screen: its last page (or spread) when paging, scrolled to within a
