@@ -184,6 +184,27 @@ import Testing
         #expect(try swapped.library.dictionaries().map(\.title) == ["B", "C"])
     }
 
+    /// With the App Group and Hiku's own setup, the app and the extension share the folder and
+    /// the app adds dictionaries of the user's: the extension removes only the built-in ones it
+    /// set up itself, and leaves the user's order alone.
+    @Test func dictionariesAddedInTheAppStay() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "browser-\(UUID().uuidString)")
+        let defaults = UserDefaults(suiteName: "browser-\(UUID().uuidString)")!
+        let first = try Self.bundle([Self.titled("A", "映画", "movie"), Self.titled("B", "見る", "to see")])
+        let one = try service(root: root, defaults: defaults, bundled: first)
+        _ = await one.handle(["action": "status"])
+        _ = try await one.library.importDictionary(at: try Self.titled("Mine", "食べる", "to eat").write())
+        let mine = try #require(try one.library.dictionaries().first { $0.title == "Mine" })
+        try await one.library.reorder([mine.id] + (try one.library.dictionaries().filter { $0.id != mine.id }.map(\.id)))
+        let again = try service(root: root, defaults: defaults, bundled: first)
+        _ = await again.handle(["action": "status"])
+        #expect(try again.library.dictionaries().map(\.title) == ["Mine", "A", "B"], "kept, in the user's order")
+        // A build with another set swaps the built-in ones only.
+        let swapped = try service(root: root, defaults: defaults, bundled: [first[1]] + (try Self.bundle([Self.titled("C", "食べる", "to eat")])))
+        _ = await swapped.handle(["action": "status"])
+        #expect(Set(try swapped.library.dictionaries().map(\.title)) == ["Mine", "B", "C"])
+    }
+
     /// iOS stopped the extension while setting up B: the next launch keeps A, retries B, and
     /// after B stops it twice, skips it so lookups work.
     @Test func setupResumesAndSkipsADictionaryThatKeepsFailing() async throws {
