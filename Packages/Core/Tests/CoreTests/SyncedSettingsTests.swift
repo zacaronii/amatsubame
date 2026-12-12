@@ -325,6 +325,73 @@ import Testing
         #expect(try ActivityLog(database: a.database).kechimochiURL() == nil)
     }
 
+    /// Signing out takes this device's server-scoped records away, but that isn't deleting
+    /// them: the other devices keep their hidden libraries, Kiku's playback settings and the
+    /// read-along pairings, and nothing goes out as a deletion.
+    @Test func signingOutDeletesNothingElsewhere() throws {
+        let yomu: [any SyncedCollection] = [TableCollection.hiddenLibraries, ReadAlongPairCollection()]
+        let a = device("aaaa", "yomu", yomu), b = device("bbbb", "yomu", yomu)
+        try server(a, "kavita", "https://k.example"); try server(b, "kavita", "https://k.example")
+        try a.database.writer.write {
+            try $0.execute(sql: "INSERT INTO hiddenLibrary (libraryId) VALUES (3)")
+            try ReadAlongPair(chapterId: 7, itemId: "book", bookTitle: "Book", createdAt: start).save($0)
+        }
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        #expect(try count(b, "SELECT COUNT(*) FROM hiddenLibrary") == 1 && count(b, "SELECT COUNT(*) FROM readAlongPair") == 1)
+        try a.database.writer.write { try $0.execute(sql: "DELETE FROM serverAccount") }
+        try a.sync(folder, at: start.addingTimeInterval(20))
+        try b.sync(folder, at: start.addingTimeInterval(30))
+        #expect(try count(b, "SELECT COUNT(*) FROM hiddenLibrary") == 1, "b still hides library 3")
+        #expect(try count(b, "SELECT COUNT(*) FROM readAlongPair") == 1, "b keeps its pairing")
+        #expect(try count(a, "SELECT COUNT(*) FROM syncRecord WHERE deleted") == 0, "no deletion sent")
+
+        let kiku: [any SyncedCollection] = [TableCollection.listenSettings, TableCollection.kikuHiddenLibraries]
+        let c = device("cccc", "kiku", kiku), d = device("dddd", "kiku", kiku)
+        try server(c, "audiobookshelf", "https://a.example"); try server(d, "audiobookshelf", "https://a.example")
+        try ListenSettings(speed: 1.2, hiddenLibraries: ["english"]).save(c.database)
+        try c.sync(folder, at: start)
+        try d.sync(folder, at: start.addingTimeInterval(10))
+        try c.database.writer.write { try $0.execute(sql: "DELETE FROM serverAccount") }
+        try c.sync(folder, at: start.addingTimeInterval(20))
+        try d.sync(folder, at: start.addingTimeInterval(30))
+        let onD = ListenSettings.load(d.database)
+        #expect(onD.speed == 1.2, "d's playback settings stay: \(onD.speed)")
+        #expect(onD.hiddenLibraries == ["english"], "\(onD.hiddenLibraries)")
+    }
+
+    /// A new server address is another server: the old one's records stay on the devices still
+    /// using it, and coming back to it finds them unchanged.
+    @Test func changingTheAddressDeletesNothingElsewhere() throws {
+        let collections: [any SyncedCollection] = [TableCollection.hiddenLibraries]
+        let a = device("aaaa", "yomu", collections), b = device("bbbb", "yomu", collections)
+        try server(a, "kavita", "https://k.example"); try server(b, "kavita", "https://k.example")
+        try a.database.writer.write { try $0.execute(sql: "INSERT INTO hiddenLibrary (libraryId) VALUES (3)") }
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        try server(a, "kavita", "https://new.example")
+        try a.sync(folder, at: start.addingTimeInterval(20))
+        try b.sync(folder, at: start.addingTimeInterval(30))
+        #expect(try count(b, "SELECT COUNT(*) FROM hiddenLibrary") == 1, "b still hides library 3")
+        try server(a, "kavita", "https://k.example")
+        try a.sync(folder, at: start.addingTimeInterval(40))
+        #expect(try count(a, "SELECT COUNT(*) FROM syncRecord WHERE deleted") == 0)
+    }
+
+    /// A deleted record of a collection that syncs only some columns resets those columns:
+    /// the rest of the row (Kiku's speed and skips) stays.
+    @Test func aDeletionOfSomeColumnsKeepsTheRow() throws {
+        let d = device("dddd", "kiku", [])
+        try server(d, "audiobookshelf", "https://a.example")
+        try ListenSettings(speed: 1.2, hiddenLibraries: ["english"]).save(d.database)
+        try d.database.writer.write { db in
+            let id = try #require(try TableCollection.kikuHiddenLibraries.records(db).keys.first)
+            try TableCollection.kikuHiddenLibraries.apply(id: id, value: nil, db)
+        }
+        let settings = ListenSettings.load(d.database)
+        #expect(settings.speed == 1.2 && settings.hiddenLibraries.isEmpty, "\(settings.speed) \(settings.hiddenLibraries)")
+    }
+
     /// The popup's settings in a shared setup: written by one app on one device, read by
     /// another app on another (they're the setup's, not an app's).
     @Test func popupSettingsAcrossAppsAndDevices() throws {

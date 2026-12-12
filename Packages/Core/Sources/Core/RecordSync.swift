@@ -12,10 +12,14 @@ public protocol SyncedCollection: Sendable {
     func apply(id: String, value: Data?, _ db: Database) throws
     /// A record that says nothing yet (every value empty): not an edit before the first sync.
     func isBlank(_ value: Data) -> Bool
+    /// Whether this device could hold the record now: false for a record of another server
+    /// (or of a server this device is signed out of), whose absence here isn't a deletion.
+    func holds(id: String, _ db: Database) throws -> Bool
 }
 
 public extension SyncedCollection {
     func isBlank(_ value: Data) -> Bool { false }
+    func holds(id: String, _ db: Database) throws -> Bool { true }
 }
 
 /// One device's records of one collection, as kept in the sync folder (iCloud): like Stats, a
@@ -77,7 +81,8 @@ public struct RecordSync: Sendable {
 
     /// Compares what the collection holds with what was last synced: a new or changed record is
     /// this device's edit, stamped now (never before an edit already seen, whatever the clock
-    /// says); a missing one is deleted.
+    /// says); a missing one is deleted, unless it belongs to a server this device isn't on now
+    /// (signed out, or another address): that one is kept as it was.
     func noteLocalEdits(_ collection: any SyncedCollection, device: String) throws {
         try database.writer.write { db in
             let current = try collection.records(db)
@@ -93,7 +98,7 @@ public struct RecordSync: Sendable {
                 if let value = current[record.id] {
                     guard record.deleted || record.value != value else { continue }
                     try SyncRecord(collection: collection.name, id: record.id, value: value, editedAt: next(), deleted: false, device: device).save(db)
-                } else if !record.deleted {
+                } else if !record.deleted, try collection.holds(id: record.id, db) {
                     try SyncRecord(collection: collection.name, id: record.id, value: nil, editedAt: next(), deleted: true, device: device).save(db)
                 }
             }
