@@ -182,6 +182,10 @@ public struct RecordSync: Sendable {
             let before = try others.map { Set(try $0.records(db).keys) }
             for file in files {
                 for record in file.records {
+                    // A record this device can't hold now (signed out, another address) waits:
+                    // remembered, a deletion would read as this device's new edit once it's
+                    // back on that server. It's newer than what's remembered and applied then.
+                    guard try collection.holds(id: record.id, db) else { continue }
                     // An expired tombstone is still taken while another file holds the record.
                     if record.deleted, record.editedAt < cutoff, !held.contains(record.id) { continue }
                     let incoming = SyncRecord(collection: collection.name, id: record.id, value: record.value.map { Data($0.utf8) },

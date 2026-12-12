@@ -360,6 +360,26 @@ import Testing
         #expect(onD.hiddenLibraries == ["english"], "\(onD.hiddenLibraries)")
     }
 
+    /// A deletion made elsewhere while this device was signed out is applied once it's back on
+    /// that server, not taken for this device's new edit (which would bring the record back).
+    @Test func aDeletionWhileSignedOutIsAppliedOnSigningIn() throws {
+        let collections: [any SyncedCollection] = [TableCollection.hiddenLibraries]
+        let a = device("aaaa", "yomu", collections), b = device("bbbb", "yomu", collections)
+        try server(a, "kavita", "https://k.example"); try server(b, "kavita", "https://k.example")
+        try a.database.writer.write { try $0.execute(sql: "INSERT INTO hiddenLibrary (libraryId) VALUES (3)") }
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        try a.database.writer.write { try $0.execute(sql: "DELETE FROM serverAccount") }
+        try b.database.writer.write { try $0.execute(sql: "DELETE FROM hiddenLibrary") }
+        try b.sync(folder, at: start.addingTimeInterval(20))
+        try a.sync(folder, at: start.addingTimeInterval(30))
+        try server(a, "kavita", "https://k.example")
+        try a.sync(folder, at: start.addingTimeInterval(40))
+        try b.sync(folder, at: start.addingTimeInterval(50))
+        #expect(try count(a, "SELECT COUNT(*) FROM hiddenLibrary") == 0, "gone on a")
+        #expect(try count(b, "SELECT COUNT(*) FROM hiddenLibrary") == 0, "still gone on b")
+    }
+
     /// A new server address is another server: the old one's records stay on the devices still
     /// using it, and coming back to it finds them unchanged.
     @Test func changingTheAddressDeletesNothingElsewhere() throws {
@@ -420,6 +440,23 @@ import Testing
         try a.sync(folder, at: start.addingTimeInterval(86_500))
         try b.sync(folder, at: start.addingTimeInterval(86_510))
         #expect(try b.database.reader.read { try String.fetchOne($0, sql: "SELECT theme FROM testSetting") } == "dark")
+    }
+
+    /// A first value in an empty column is an edit, not an added column: an empty column is
+    /// remembered as null, so the key was there already.
+    @Test func aFirstValueInAnEmptyColumnIsAnEdit() throws {
+        let table = TableCollection(name: "testSettings", table: "testSetting", keyColumn: "id")
+        let a = device("aaaa", "miru", [table]), b = device("bbbb", "miru", [table])
+        for d in [a, b] {
+            try d.database.writer.write { try $0.execute(sql: "CREATE TABLE testSetting (id INTEGER PRIMARY KEY, note TEXT)") }
+        }
+        try a.database.writer.write { try $0.execute(sql: "INSERT INTO testSetting (id) VALUES (1)") }
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        try a.database.writer.write { try $0.execute(sql: "UPDATE testSetting SET note = 'set'") }
+        try a.sync(folder, at: start.addingTimeInterval(20))
+        try b.sync(folder, at: start.addingTimeInterval(30))
+        #expect(try b.database.reader.read { try String.fetchOne($0, sql: "SELECT note FROM testSetting") } == "set")
     }
 
     /// A fresh install's first-install popup settings aren't an edit: the settings another
