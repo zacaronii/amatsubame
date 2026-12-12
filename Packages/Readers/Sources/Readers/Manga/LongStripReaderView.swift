@@ -37,7 +37,7 @@ struct LongStripReaderView: View {
                 if last >= endId {
                     model.reachedEnd()
                 } else {
-                    model.pagesShown(first: first, lastVisible: last, waitsForMove: true)
+                    model.pagesShown(first: first, lastVisible: last, settles: true)
                 }
             }
             // In the coordinates `scrollTo(y:)` takes, 0 at the top: the content offset plus the

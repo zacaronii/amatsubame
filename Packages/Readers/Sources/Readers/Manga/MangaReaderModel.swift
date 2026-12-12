@@ -236,6 +236,7 @@ public final class MangaReaderModel {
             ?? ProgressSyncPolicy.startPage(local: local, server: server, pages: pageCount, unsent: recorder.queuedChangeStillGoes(server: server))
         currentPage = startPage
         recorder.start(at: startPage)
+        readyAt = clock()
         state = .ready
         prefetch(around: startPage)
         requestText(around: startPage)
@@ -282,22 +283,38 @@ public final class MangaReaderModel {
     /// Called as pages scroll into view. `lastVisible` is what counts as read, once the reader
     /// has moved: the pages shown on opening are where it was (in a long strip, the place
     /// and the page below it), and recording those would move the place on at every opening.
-    /// `waitsForMove`: the long strip's pages settle into place by themselves on opening (it
-    /// scrolls to the place after laying out), so nothing counts until `readerMoved()`.
-    public func pagesShown(first: Int, lastVisible: Int, waitsForMove: Bool = false) {
-        pagesShown(first: first, lastVisible: lastVisible, finished: false, waitsForMove: waitsForMove)
+    /// `settles`: the long strip settles into place by itself on opening (laid out at the top,
+    /// then scrolled to the place, pages filling in), so its reports only say where it is
+    /// until that's over: half a second after the place showed at the top, 2 s after opening at
+    /// most, or the reader moving it first. After that every change counts, whatever moved it
+    /// (a wheel or keys may not say).
+    public func pagesShown(first: Int, lastVisible: Int, settles: Bool = false) {
+        pagesShown(first: first, lastVisible: lastVisible, finished: false, settles: settles)
     }
 
-    /// The reader moved the long strip: a finger, auto-scroll or the scrubber.
+    /// The reader moved the long strip (a finger, auto-scroll, the scrubber): settled.
     public func readerMoved() {
         hasReaderMoved = true
     }
 
     @ObservationIgnored private var hasReaderMoved = false
+    @ObservationIgnored private var readyAt: Date?
+    @ObservationIgnored private var landedAt: Date?
+    @ObservationIgnored var clock: () -> Date = Date.init
 
-    private func pagesShown(first: Int, lastVisible: Int, finished: Bool, waitsForMove: Bool = false) {
+    private func isSettling(first: Int) -> Bool {
+        guard !hasReaderMoved else { return false }
+        let now = clock()
+        if let landedAt, now.timeIntervalSince(landedAt) >= 0.5 { return false }
+        if let readyAt, now.timeIntervalSince(readyAt) >= 2 { return false }
+        if landedAt == nil, first == startPage { landedAt = now }
+        return true
+    }
+
+    private func pagesShown(first: Int, lastVisible: Int, finished: Bool, settles: Bool = false) {
         guard state == .ready else { return }
-        let opening = lastShown == nil || (waitsForMove && !hasReaderMoved)
+        let settling = settles && isSettling(first: first)
+        let opening = lastShown == nil || settling
         // Stats: a page or a spread forward counts as pages read; other moves only as time.
         if !opening, let lastShown, lastShown != lastVisible {
             let step = lastVisible - lastShown
