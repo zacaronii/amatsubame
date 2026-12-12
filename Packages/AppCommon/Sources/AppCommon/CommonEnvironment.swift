@@ -133,7 +133,10 @@ public final class CommonEnvironment {
         #else
         let lowMemoryImport = false
         #endif
-        dictionaries = DictionaryLibrary(database: setupDatabase, directory: setupDictionaries, lowMemoryImport: lowMemoryImport)
+        // Over the stand-in database a startup error leaves, every dictionary folder would look
+        // unused: nothing is cleaned up then.
+        dictionaries = DictionaryLibrary(database: setupDatabase, directory: setupDictionaries, lowMemoryImport: lowMemoryImport,
+                                         cleansUp: startupError == nil)
         lookup = LookupService(library: dictionaries, audio: AudioService(database: setupDatabase, http: http, secrets: routedSecrets), history: database)
         dictionaryUpdater = DictionaryUpdater(library: dictionaries, lookup: lookup, reachability: reachability)
         // Portraits beside the dictionaries (in the shared setup when it's shared).
