@@ -79,6 +79,21 @@ public struct RecordSync: Sendable {
         return changed
     }
 
+    /// Remembers the collection's records not yet synced (but those in `except`) as never
+    /// edited: any other device's record wins over them, and they're not sent. For rows nobody
+    /// chose, like a fresh install's first-install popup settings.
+    static func markUnedited(_ collection: any SyncedCollection, except: Set<String>, _ db: Database) throws {
+        let known = Set(try String.fetchAll(db, sql: "SELECT id FROM syncRecord WHERE collection = ?", arguments: [collection.name]))
+        for (id, value) in try collection.records(db) where !known.contains(id) && !except.contains(id) {
+            try SyncRecord(collection: collection.name, id: id, value: value, editedAt: 0, deleted: false, device: "").save(db)
+        }
+    }
+
+    /// Whether a file in the folder is another device's of this app.
+    func isOthers(_ name: String, device: String) -> Bool {
+        name.hasPrefix("\(app)-") && name != RecordSyncFile.name(app: app, device: device)
+    }
+
     /// Compares what the collection holds with what was last synced: a new or changed record is
     /// this device's edit, stamped now (never before an edit already seen, whatever the clock
     /// says); a missing one is deleted, unless it belongs to a server this device isn't on now
@@ -97,6 +112,15 @@ public struct RecordSync: Sendable {
                 seen.insert(record.id)
                 if let value = current[record.id] {
                     guard record.deleted || record.value != value else { continue }
+                    if !record.deleted, let old = record.value, Self.onlyAdds(value, to: old) {
+                        // Only keys the remembered value didn't have (a column an update added,
+                        // at its default): not an edit. Remembered with them, unstamped, so a
+                        // later change of them is one.
+                        var kept = record
+                        kept.value = value
+                        try kept.save(db)
+                        continue
+                    }
                     try SyncRecord(collection: collection.name, id: record.id, value: value, editedAt: next(), deleted: false, device: device).save(db)
                 } else if !record.deleted, try collection.holds(id: record.id, db) {
                     try SyncRecord(collection: collection.name, id: record.id, value: nil, editedAt: next(), deleted: true, device: device).save(db)
@@ -105,10 +129,15 @@ public struct RecordSync: Sendable {
             for (id, value) in current where !seen.contains(id) && !(first && collection.isBlank(value)) {
                 try SyncRecord(collection: collection.name, id: id, value: value, editedAt: next(), deleted: false, device: device).save(db)
             }
-            // Old tombstones go (from here, and so from this device's file).
-            let cutoff = Int64((now().timeIntervalSince1970 - Self.tombstoneLife) * 1000)
-            try SyncRecord.filter(Column("collection") == collection.name && Column("deleted") == true && Column("editedAt") < cutoff).deleteAll(db)
         }
+    }
+
+    /// Whether `new` is `old` with keys added and nothing else changed (both JSON objects).
+    static func onlyAdds(_ new: Data, to old: Data) -> Bool {
+        guard let new = try? JSONSerialization.jsonObject(with: new) as? [String: Any],
+              let old = try? JSONSerialization.jsonObject(with: old) as? [String: Any],
+              new.count > old.count, old.keys.allSatisfy({ new[$0] != nil }) else { return false }
+        return NSDictionary(dictionary: new.filter { old[$0.key] != nil }).isEqual(to: old)
     }
 
     /// The edit time for a new edit: now, or just after the newest edit seen if that's later
@@ -122,18 +151,39 @@ public struct RecordSync: Sendable {
     func applyOthers(_ collection: any SyncedCollection, folder: StatsSyncFolder, entries: [StatsSyncFolder.Entry], device: String) throws -> Bool {
         let own = RecordSyncFile.name(app: app, device: device)
         var files: [RecordSyncFile] = []
+        var complete = true
         for entry in entries where entry.isCurrent && entry.name != own && entry.name.hasPrefix("\(app)-") {
             guard let file = try? JSONDecoder().decode(RecordSyncFile.self, from: folder.read(entry.name)),
-                  file.app == app, file.device != device, entry.name == RecordSyncFile.name(app: file.app, device: file.device) else { continue }
+                  file.app == app, file.device != device, entry.name == RecordSyncFile.name(app: file.app, device: file.device) else {
+                complete = false
+                continue
+            }
             files.append(file)
+        }
+        if entries.contains(where: { !$0.isCurrent && isOthers($0.name, device: device) }) { complete = false }
+        let cutoff = Int64((now().timeIntervalSince1970 - Self.tombstoneLife) * 1000)
+        // Old tombstones go (from here, and so from this device's file), but only once no other
+        // device's file still holds the record: one that never syncs again (a replaced phone)
+        // would bring it back. Not while a file couldn't be read.
+        let held = Set(files.flatMap { $0.records.filter { !$0.deleted }.map(\.id) })
+        if complete {
+            try database.writer.write { db in
+                let old = try SyncRecord.filter(Column("collection") == collection.name && Column("deleted") == true && Column("editedAt") < cutoff).fetchAll(db)
+                for record in old where !held.contains(record.id) { try record.delete(db) }
+            }
         }
         guard !files.isEmpty else { return false }
         return try database.writer.write { db in
             var applied = false
-            let cutoff = Int64((now().timeIntervalSince1970 - Self.tombstoneLife) * 1000)
+            // A row this collection's records make in another's table (Kiku's playback settings,
+            // with their defaults, when its hidden libraries arrive first) isn't an edit there:
+            // remembered as never edited, its defaults don't go out as the newest settings.
+            let others = collections.filter { $0.name != collection.name }
+            let before = try others.map { Set(try $0.records(db).keys) }
             for file in files {
                 for record in file.records {
-                    if record.deleted, record.editedAt < cutoff { continue }
+                    // An expired tombstone is still taken while another file holds the record.
+                    if record.deleted, record.editedAt < cutoff, !held.contains(record.id) { continue }
                     let incoming = SyncRecord(collection: collection.name, id: record.id, value: record.value.map { Data($0.utf8) },
                                               editedAt: record.editedAt, deleted: record.deleted, device: file.device)
                     let here = try SyncRecord.fetchOne(db, key: ["collection": collection.name, "id": record.id])
@@ -150,6 +200,9 @@ public struct RecordSync: Sendable {
                     try kept.save(db)
                     applied = true
                 }
+            }
+            if applied {
+                for (other, keys) in zip(others, before) { try Self.markUnedited(other, except: keys, db) }
             }
             return applied
         }

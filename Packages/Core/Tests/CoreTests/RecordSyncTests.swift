@@ -115,6 +115,33 @@ import Testing
         #expect(count == 0)
     }
 
+    /// A device that never syncs again (a replaced phone) keeps a deleted record in its file:
+    /// the tombstone stays as long as that file holds it, so the record doesn't come back
+    /// after 90 days.
+    @Test func aReplacedDevicesFileDoesntBringADeletionBack() throws {
+        let a = try Device("aaaa", at: start), b = try Device("bbbb", at: start), old = try Device("cccc", at: start)
+        try old.set("1", "x")
+        try old.sync(folder)
+        try a.sync(folder)
+        try b.sync(folder)
+        a.clock.now = start.addingTimeInterval(60)
+        try a.set("1", nil)
+        try a.sync(folder)
+        b.clock.now = start.addingTimeInterval(120)
+        try b.sync(folder)
+        let later = start.addingTimeInterval(RecordSync.tombstoneLife + 3600)
+        a.clock.now = later
+        b.clock.now = later
+        try a.sync(folder)
+        try b.sync(folder)
+        try a.sync(folder)
+        #expect(try a.notes().isEmpty && b.notes().isEmpty)
+        // A brand-new device takes the tombstone, not the old file's record.
+        let c = try Device("dddd", at: later.addingTimeInterval(60))
+        try c.sync(folder)
+        #expect(try c.notes().isEmpty)
+    }
+
     /// A device whose clock is behind still stamps after the newest edit it has seen, so its
     /// later edit wins.
     @Test func aSlowClockStillStampsAfterWhatItHasSeen() throws {

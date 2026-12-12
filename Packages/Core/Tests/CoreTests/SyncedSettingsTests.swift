@@ -392,6 +392,79 @@ import Testing
         #expect(settings.speed == 1.2 && settings.hiddenLibraries.isEmpty, "\(settings.speed) \(settings.hiddenLibraries)")
     }
 
+    /// An update adds a column: on a device that hadn't synced for a while, its rows aren't
+    /// edits now, so they don't overwrite what another device changed meanwhile.
+    @Test func aColumnAddedByAnUpdateIsntAnEdit() throws {
+        let table = TableCollection(name: "testSettings", table: "testSetting", keyColumn: "id")
+        let a = device("aaaa", "miru", [table]), b = device("bbbb", "miru", [table])
+        for d in [a, b] {
+            try d.database.writer.write {
+                try $0.execute(sql: "CREATE TABLE testSetting (id INTEGER PRIMARY KEY, size INTEGER NOT NULL DEFAULT 1)")
+                try $0.execute(sql: "INSERT INTO testSetting (id, size) VALUES (1, 1)")
+            }
+        }
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        try b.database.writer.write { try $0.execute(sql: "UPDATE testSetting SET size = 2") }
+        try b.sync(folder, at: start.addingTimeInterval(20))
+        // a, unused meanwhile, is updated: a new column, then its first sync since.
+        try a.database.writer.write { try $0.execute(sql: "ALTER TABLE testSetting ADD COLUMN theme TEXT NOT NULL DEFAULT 'plain'") }
+        try a.sync(folder, at: start.addingTimeInterval(86_400))
+        try b.sync(folder, at: start.addingTimeInterval(86_410))
+        let size = { (d: SyncedSettingsTests.Device) in try d.database.reader.read { try Int.fetchOne($0, sql: "SELECT size FROM testSetting") } }
+        #expect(try size(a) == 2, "a takes b's newer size")
+        #expect(try size(b) == 2, "b keeps it")
+        // The new column, changed later, is an edit like any other.
+        try a.database.writer.write { try $0.execute(sql: "UPDATE testSetting SET theme = 'dark'") }
+        try b.database.writer.write { try $0.execute(sql: "ALTER TABLE testSetting ADD COLUMN theme TEXT NOT NULL DEFAULT 'plain'") }
+        try a.sync(folder, at: start.addingTimeInterval(86_500))
+        try b.sync(folder, at: start.addingTimeInterval(86_510))
+        #expect(try b.database.reader.read { try String.fetchOne($0, sql: "SELECT theme FROM testSetting") } == "dark")
+    }
+
+    /// A fresh install's first-install popup settings aren't an edit: the settings another
+    /// device has win, and b's own changes later are edits like any other.
+    @Test func aFreshInstallTakesTheSettingsItFinds() throws {
+        let collections: [any SyncedCollection] = [TableCollection.popupSettings]
+        let a = device("yomu-aaaa", "setup", collections), b = device("kiku-bbbb", "setup", collections)
+        let opacity = { (d: SyncedSettingsTests.Device) in
+            try d.database.reader.read { try Int.fetchOne($0, sql: "SELECT backgroundOpacityPercent FROM popupSettings WHERE id = 1") }
+        }
+        try a.database.writer.write { try $0.execute(sql: "INSERT INTO popupSettings (id, backgroundOpacityPercent) VALUES (1, 60)") }
+        try a.sync(folder, at: start)
+        // b is installed a day later.
+        #expect(try LookupCountStore(database: b.database).saveFirstInstallSettings())
+        try b.sync(folder, at: start.addingTimeInterval(86_400))
+        try a.sync(folder, at: start.addingTimeInterval(86_500))
+        #expect(try opacity(b) == 60, "b takes a's settings")
+        #expect(try opacity(a) == 60, "a keeps them")
+        try b.database.writer.write { try $0.execute(sql: "UPDATE popupSettings SET backgroundOpacityPercent = 40") }
+        try b.sync(folder, at: start.addingTimeInterval(86_600))
+        try a.sync(folder, at: start.addingTimeInterval(86_700))
+        #expect(try opacity(a) == 40)
+    }
+
+    /// Kiku's hidden libraries arriving before its playback settings (their file still coming
+    /// down) make the settings row with its defaults: those defaults aren't an edit, so the
+    /// settings from the other device win once they arrive.
+    @Test func aRowMadeByAnotherCollectionIsntAnEdit() throws {
+        let kiku: [any SyncedCollection] = [TableCollection.listenSettings, TableCollection.kikuHiddenLibraries]
+        let c = device("cccc", "kiku", kiku), d = device("dddd", "kiku", kiku)
+        try server(c, "audiobookshelf", "https://a.example"); try server(d, "audiobookshelf", "https://a.example")
+        try ListenSettings(speed: 1.2, hiddenLibraries: ["english"]).save(c.database)
+        try c.sync(folder, at: start)
+        let settings = folder.appending(path: "listenSettings")
+        let file = settings.appending(path: "kiku-cccc.json"), placeholder = settings.appending(path: ".kiku-cccc.json.icloud")
+        try FileManager.default.moveItem(at: file, to: placeholder)
+        try d.sync(folder, at: start.addingTimeInterval(3600))
+        #expect(ListenSettings.load(d.database).hiddenLibraries == ["english"])
+        try FileManager.default.moveItem(at: placeholder, to: file)
+        try d.sync(folder, at: start.addingTimeInterval(3700))
+        try c.sync(folder, at: start.addingTimeInterval(3800))
+        #expect(ListenSettings.load(d.database).speed == 1.2, "d takes c's speed")
+        #expect(ListenSettings.load(c.database).speed == 1.2, "c keeps it")
+    }
+
     /// The popup's settings in a shared setup: written by one app on one device, read by
     /// another app on another (they're the setup's, not an app's).
     @Test func popupSettingsAcrossAppsAndDevices() throws {
