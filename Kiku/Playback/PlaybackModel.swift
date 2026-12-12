@@ -656,9 +656,9 @@ final class PlaybackModel: Identifiable, LineLookupHost {
             updateShakeWatch()
         }
         if playing {
-            // From the start of the line the pause cut off.
-            if let pausedAt, let target = TranscriptFollow.resumeTarget(at: audio.currentTime, in: sentences,
-                                                                        pausedFor: Date.now.timeIntervalSince(pausedAt)) {
+            // Moved on elsewhere meanwhile: from there. Else from the start of the line the pause cut off.
+            if !catchUp(), let pausedAt, let target = TranscriptFollow.resumeTarget(at: audio.currentTime, in: sentences,
+                                                                                    pausedFor: Date.now.timeIntervalSince(pausedAt)) {
                 audio.seek(to: target)
             }
             pausedAt = nil
@@ -709,10 +709,14 @@ final class PlaybackModel: Identifiable, LineLookupHost {
         finished || (wasFinished && time >= min(duration, stop > 0 ? stop : duration) - 5)
     }
 
-    /// Before playing on after a pause: a place saved elsewhere since (the watch, Audiobookshelf's
-    /// web player, Mark as Played) is where to go on from, as when the episode is opened.
-    func catchUp() {
-        guard !audio.isPlaying, let savedAt else { return }
+    /// Playing on after a pause, however it started (the player, the mini player, the Lock
+    /// Screen, AirPods, CarPlay, Siri): a place saved elsewhere since (the watch, Audiobookshelf's
+    /// web player, Mark as Played) is where to go on from, as when the episode is opened. Only
+    /// while the place is the one this player last saved: a seek or a chapter chosen since is
+    /// the answer. Returns whether it moved.
+    @discardableResult
+    func catchUp() -> Bool {
+        guard let savedAt, !PlaceRules.savesOnClose(position: audio.currentTime, saved: lastSaved) else { return false }
         var places: [PlaceRules.Place] = []
         if let local = try? environment.listenProgress.progress(itemId: key) {
             places.append(.init(position: local.position, updatedAt: local.updatedAt))
@@ -720,12 +724,13 @@ final class PlaybackModel: Identifiable, LineLookupHost {
         if let server = environment.library.progress[key], !server.isFinished {
             places.append(.init(position: server.currentTime, updatedAt: Date(timeIntervalSince1970: server.lastUpdate / 1000)))
         }
-        guard var position = PlaceRules.newerPlace(than: audio.currentTime, savedAt: savedAt, in: places) else { return }
+        guard var position = PlaceRules.newerPlace(than: audio.currentTime, savedAt: savedAt, in: places) else { return false }
         // Marked played, or saved at the end: from the start, as opening it would.
         if audio.duration > 0, position > audio.duration - 5 { position = 0 }
         audio.seek(to: position)
         lastSaved = position
         self.savedAt = .now
+        return true
     }
 
     /// The episode was marked played or not started while loaded: that's its place now, not

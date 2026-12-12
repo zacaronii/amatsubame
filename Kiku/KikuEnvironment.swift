@@ -344,7 +344,7 @@ final class KikuEnvironment {
         // Started from Up Next or anywhere else: it leaves the queue.
         leaveUpNext(entry)
         if let playback, playback.key == entry.id {
-            if let time { playback.audio.seek(to: time) } else { playback.catchUp() }
+            if let time { playback.audio.seek(to: time) }
             if !playback.audio.isPlaying { playback.audio.play() }
             showsPlayer = true
             return
@@ -405,7 +405,6 @@ final class KikuEnvironment {
     /// first in Continue Listening. Its title, or nil with nothing to play.
     func resumeListening() async -> String? {
         if let playback {
-            playback.catchUp()
             if !playback.audio.isPlaying { playback.audio.play() }
             return playback.entry.episode.title
         }
