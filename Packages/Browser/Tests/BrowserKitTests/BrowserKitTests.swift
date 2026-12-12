@@ -205,6 +205,28 @@ import Testing
         #expect(Set(try swapped.library.dictionaries().map(\.title)) == ["Mine", "B", "C"])
     }
 
+    /// Over the stand-in database a startup error leaves, the built-in setup doesn't run: what
+    /// it remembers installing stays for the next good start.
+    @Test func aStartupErrorLeavesTheBuiltInSetupAlone() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "browser-\(UUID().uuidString)")
+        let defaults = UserDefaults(suiteName: "browser-\(UUID().uuidString)")!
+        let items = try Self.bundle([Self.titled("A", "映画", "movie")])
+        let good = try service(root: root, defaults: defaults, bundled: items)
+        _ = await good.handle(["action": "status"])
+        let remembered = defaults.dictionary(forKey: "bundledDictionaries.installed") as? [String: String]
+        #expect(remembered?.count == 1)
+        let common = CommonEnvironment(database: try AppDatabase.inMemory(), secrets: InMemorySecretStore(),
+                                       mediaDirectory: root.appending(path: "Media"), dictionaryDirectory: root.appending(path: "Dictionaries"),
+                                       startupError: "Couldn't open the database")
+        let standIn = BrowserService(common: common, bundledDictionaries: items, defaults: defaults)
+        _ = await standIn.handle(["action": "status"])
+        #expect(defaults.dictionary(forKey: "bundledDictionaries.installed") as? [String: String] == remembered)
+        #expect(try standIn.library.dictionaries().isEmpty, "nothing imported into the stand-in")
+        let again = try service(root: root, defaults: defaults, bundled: items)
+        _ = await again.handle(["action": "status"])
+        #expect(try again.library.dictionaries().map(\.title) == ["A"], "the same one, not a second copy")
+    }
+
     /// iOS stopped the extension while setting up B: the next launch keeps A, retries B, and
     /// after B stops it twice, skips it so lookups work.
     @Test func setupResumesAndSkipsADictionaryThatKeepsFailing() async throws {

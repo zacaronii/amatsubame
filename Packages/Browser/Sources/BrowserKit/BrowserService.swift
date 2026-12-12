@@ -176,9 +176,12 @@ public final class BrowserService {
             if try library.dictionaries().isEmpty {
                 for item in bundledDictionaries { _ = try? await install(item) }
             }
-        } else {
+        } else if common.startupError == nil {
             try await syncBundled()
         }
+        // Over the stand-in database a startup error leaves (its own setup couldn't be opened),
+        // nothing is set up: what it remembers installing would be forgotten, and the built-in
+        // dictionaries imported again for good at the next start.
         try? common.lookup.audio.installDefaultSourcesIfNeeded()
         try? common.lookup.audio.moveKeysToKeychain()
         try await common.lookup.reload()
