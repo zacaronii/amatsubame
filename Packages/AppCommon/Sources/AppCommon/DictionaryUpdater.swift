@@ -243,11 +243,15 @@ public final class DictionaryUpdater {
         await Task { [library] in try? await library.updateSettings { $0.lastUpdateCheck = Date() } }.value
 
         let sources = (try? library.sources()) ?? [:]
-        var updated: [String] = [], failed: [String] = []
+        var updated: [String] = [], failed: [String] = [], kept: [String] = []
         for record in (try? library.dictionaries()) ?? [] {
             guard let source = sources[record.id], source.updates, let indexURL = source.indexUrl.flatMap(URL.init(string:)) else { continue }
             do {
-                if let title = try await update(record, source: source, indexURL: indexURL) { updated.append(title) }
+                switch try await update(record, source: source, indexURL: indexURL) {
+                case .updated(let title): updated.append(title)
+                case .kept: kept.append(record.title)
+                case .unchanged: break
+                }
             } catch {
                 guard !error.isCancellation else { return }
                 failed.append(record.title)
@@ -256,18 +260,25 @@ public final class DictionaryUpdater {
         }
         try? await library.updateSettings { $0.lastUpdateCheck = Date() }
         if !updated.isEmpty { try? await lookup.reload() }
-        lastResult = if !failed.isEmpty {
-            "Couldn't check \(failed.joined(separator: ", "))."
-        } else if updated.isEmpty {
-            "Everything is up to date."
-        } else {
-            "Updated \(updated.joined(separator: ", "))."
+        var parts: [String] = []
+        if !failed.isEmpty { parts.append("Couldn't check \(failed.joined(separator: ", ")).") }
+        if !updated.isEmpty { parts.append("Updated \(updated.joined(separator: ", ")).") }
+        if !kept.isEmpty {
+            parts.append("Kept \(kept.joined(separator: ", ")): \(kept.count == 1 ? "its new version has" : "their new versions have") files that couldn't be read.")
         }
+        lastResult = parts.isEmpty ? "Everything is up to date." : parts.joined(separator: " ")
         AppLog.info(.dictionaries, "Update check: \(lastResult ?? "")")
     }
 
-    /// Updates one dictionary when its index names a different revision; returns its new title.
-    private func update(_ record: DictionaryRecord, source: DictionarySource, indexURL: URL) async throws -> String? {
+    enum UpdateOutcome {
+        case updated(title: String)
+        case unchanged
+        /// The new version had files that couldn't be read: the installed one stays.
+        case kept
+    }
+
+    /// Updates one dictionary when its index names a different revision.
+    private func update(_ record: DictionaryRecord, source: DictionarySource, indexURL: URL) async throws -> UpdateOutcome {
         var source = source
         let (data, response) = try await session.data(from: indexURL)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
@@ -281,32 +292,38 @@ public final class DictionaryUpdater {
                 ?? source.catalogId.flatMap(RecommendedDictionaries.entry)?.downloadURL
         else {
             try await library.saveSource(source)
-            return nil
+            return .unchanged
         }
         let zip = try await FileDownload.download(download, into: downloads, session: session)
         defer { try? FileManager.default.removeItem(at: zip) }
         do {
-            let outcome = try await library.importDictionary(at: zip, replacing: record.id)
+            let outcome = try await library.importDictionary(at: zip, replacing: record.id, keepsCompleteVersion: true)
             AppLog.info(.dictionaries, "Updated \(record.title) (\(record.revision ?? "?")) to \(outcome.dictionary.revision ?? "?")")
-            return outcome.dictionary.title
+            return .updated(title: outcome.dictionary.title)
         } catch DictionaryError.alreadyInstalled {
             // The download still had the old revision: don't fetch it again until the index
             // names a newer one.
             source.undeliveredRevision = revision
             try await library.saveSource(source)
             AppLog.info(.dictionaries, "\(record.title): the download was still \(record.revision ?? "?"), not \(revision)")
-            return nil
+            return .unchanged
         } catch DictionaryError.notFound {
             // Deleted while the check ran: it stays deleted.
             AppLog.info(.dictionaries, "\(record.title) was deleted during its update; not installed again")
-            return nil
+            return .unchanged
         } catch DictionaryError.empty {
             // A broken release with no entries: the working dictionary stays, and this revision
             // isn't fetched again.
             source.undeliveredRevision = revision
             try await library.saveSource(source)
             AppLog.error(.dictionaries, "\(record.title): revision \(revision) has no entries; keeping \(record.revision ?? "the installed one")")
-            return nil
+            return .unchanged
+        } catch DictionaryError.unreadableFiles(let count) {
+            // Like an empty release: the complete version stays and this revision isn't fetched again.
+            source.undeliveredRevision = revision
+            try await library.saveSource(source)
+            AppLog.error(.dictionaries, "\(record.title): revision \(revision) has \(count) unreadable files; keeping \(record.revision ?? "the installed one")")
+            return .kept
         }
     }
 

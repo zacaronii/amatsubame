@@ -123,9 +123,12 @@ public final class DictionaryLibrary: Sendable {
     /// it in place (keeping its id, order and enabled state); the same revision again is
     /// rejected. `replacing`: the dictionary this updates (its title may have changed, as
     /// Jitendex's does with each version); otherwise one with the same title.
-    /// `catalogId`: its entry in the recommended set.
+    /// `catalogId`: its entry in the recommended set. `keepsCompleteVersion` (automatic updates):
+    /// a new version with files the importer couldn't read doesn't replace an installed one
+    /// (`unreadableFiles`); an import the user starts goes through, with its `warning`.
     @discardableResult
-    public func importDictionary(at zip: URL, replacing: String? = nil, catalogId: String? = nil) async throws -> DictionaryImportOutcome {
+    public func importDictionary(at zip: URL, replacing: String? = nil, catalogId: String? = nil,
+                                 keepsCompleteVersion: Bool = false) async throws -> DictionaryImportOutcome {
         let started = Date()
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -145,7 +148,7 @@ public final class DictionaryLibrary: Sendable {
             throw DictionaryError.importFailed("The importer produced no dictionary folder.")
         }
         return try await install(imported, summary: summary, started: started, copy: false,
-                                 replacing: replacing, catalogId: catalogId)
+                                 replacing: replacing, catalogId: catalogId, keepsCompleteVersion: keepsCompleteVersion)
     }
 
     /// Converts a zip on the Mac into a prebuilt package (`<name>.hoshidict`: the hoshidicts
@@ -212,7 +215,8 @@ public final class DictionaryLibrary: Sendable {
     /// Moves (or copies) an imported hoshidicts folder into place and records it; a newer
     /// revision of an installed dictionary replaces it in place.
     private func install(_ imported: URL, summary: ImportSummary, started: Date, copy: Bool,
-                         replacing: String? = nil, catalogId: String? = nil, updatesItself: Bool = true) async throws -> DictionaryImportOutcome {
+                         replacing: String? = nil, catalogId: String? = nil, updatesItself: Bool = true,
+                         keepsCompleteVersion: Bool = false) async throws -> DictionaryImportOutcome {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         let index = Self.readIndex(in: imported) ?? DictionaryIndex()
@@ -229,6 +233,9 @@ public final class DictionaryLibrary: Sendable {
         // Another dictionary already has the new title (installed separately).
         if let sameTitle, sameTitle.id != existing?.id {
             throw DictionaryError.alreadyInstalled(title: summary.title, revision: sameTitle.revision)
+        }
+        if keepsCompleteVersion, existing != nil, let unreadable = summary.unreadableBanks, unreadable > 0 {
+            throw DictionaryError.unreadableFiles(unreadable)
         }
 
         // An update keeps the id and goes in a new folder beside the old one, which the engine

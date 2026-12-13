@@ -82,6 +82,41 @@ import Testing
         #expect(outcome.warning == "Left out 1 file it couldn't read.")
     }
 
+    /// A version of "Words" whose second bank doesn't parse: one entry instead of three.
+    func partlyUnreadable(revision: String) throws -> URL {
+        var zip = ZipWriter()
+        try zip.add("index.json", json: ["title": "Words", "revision": revision, "format": 3])
+        try zip.add("term_bank_1.json", json: [["読む", "よむ", "", "v5", 0, ["to read"], 1, ""]])
+        zip.add("term_bank_2.json", Data("[[\"broken".utf8))
+        let url = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).zip")
+        try zip.data().write(to: url)
+        return url
+    }
+
+    func completeWords() throws -> URL {
+        var builder = TestDictionaryBuilder(title: "Words", revision: "1")
+        builder.terms = [.init("読む", "よむ"), .init("書く", "かく"), .init("見る", "みる")]
+        return try builder.write()
+    }
+
+    @Test func anUpdateWithUnreadableFilesKeepsTheCompleteVersion() async throws {
+        let library = try makeLibrary()
+        let old = try await library.importDictionary(at: try completeWords()).dictionary
+        await #expect(throws: DictionaryError.unreadableFiles(1)) {
+            try await library.importDictionary(at: try partlyUnreadable(revision: "2"), replacing: old.id, keepsCompleteVersion: true)
+        }
+        #expect(try library.dictionaries().map(\.termCount) == [3])
+        #expect(await !library.engine.lookup("書く").isEmpty)
+    }
+
+    @Test func anImportTheUserStartsGoesThroughWithItsWarning() async throws {
+        let library = try makeLibrary()
+        _ = try await library.importDictionary(at: try completeWords())
+        let outcome = try await library.importDictionary(at: try partlyUnreadable(revision: "2"))
+        #expect(outcome.replacedPrevious && outcome.dictionary.termCount == 1)
+        #expect(outcome.warning == "Left out 1 file it couldn't read.")
+    }
+
     @Test func aCleanImportHasNoWarning() async throws {
         var builder = TestDictionaryBuilder(title: "Clean")
         builder.terms = [.init("読む", "よむ")]

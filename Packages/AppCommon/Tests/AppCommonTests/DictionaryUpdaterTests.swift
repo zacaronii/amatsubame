@@ -184,6 +184,28 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         #expect(StubURLProtocol.requests == [index], "the empty release isn't downloaded again")
     }
 
+    @Test func anUpdateWithUnreadableFilesKeepsTheInstalledVersion() async throws {
+        let library = library()
+        var complete = TestDictionaryBuilder(title: "Freq", revision: "1")
+        complete.terms = [.init("食べる", "たべる"), .init("飲む", "のむ"), .init("見る", "みる")]
+        let old = try await library.importDictionary(at: try complete.write()).dictionary
+        try await library.saveSource(DictionarySource(dictionaryId: old.id, indexUrl: index, isUpdatable: true))
+        var zip = ZipWriter()
+        try zip.add("index.json", json: ["title": "Freq", "revision": "2", "format": 3])
+        try zip.add("term_bank_1.json", json: [["食べる", "たべる", "", "", 0, ["to eat"], 1, ""]])
+        zip.add("term_bank_2.json", Data("[[\"broken".utf8))
+        let updater = updater(library)
+        serve(revision: "2", zip: zip.data())
+        await updater.checkForUpdates()
+        let now = try #require(try library.dictionaries().first)
+        #expect(now.revision == "1" && now.termCount == 3, "the complete version stays")
+        #expect(try library.sources()[old.id]?.undeliveredRevision == "2")
+        #expect(updater.lastResult == "Kept Freq: its new version has files that couldn't be read.")
+        StubURLProtocol.requests = []
+        await updater.checkForUpdates()
+        #expect(StubURLProtocol.requests == [index], "that revision isn't downloaded again")
+    }
+
     @Test func anEmptyLatestReleaseFallsBackToThePreviousOne() async throws {
         let library = library()
         let updater = updater(library)
