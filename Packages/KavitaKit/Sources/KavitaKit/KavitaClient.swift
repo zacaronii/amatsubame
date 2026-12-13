@@ -13,6 +13,8 @@ public struct KavitaServerInfo: Decodable, Equatable, Sendable {
     public var kavitaVersion: String
     public var isDocker: Bool?
     public var firstInstallVersion: String?
+    /// The install's own id (`ServerInfoSlimDto.InstallId`); the endpoint is admins only.
+    public var installId: String?
 }
 
 public struct KavitaUser: Decodable, Equatable, Sendable {

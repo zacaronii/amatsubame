@@ -17,6 +17,7 @@ import UIKit
 /// injects both into the SwiftUI environment; shared screens read this one.
 @Observable
 public final class CommonEnvironment {
+
     public let database: AppDatabase
     public let secrets: any SecretStore
     public let accounts: AccountStore

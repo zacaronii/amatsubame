@@ -619,6 +619,38 @@ struct FirstLaunchSetup<Flow: View>: ViewModifier {
     }
 }
 
+/// "Is this the same server?" on the form that signs in (a sign-in with the same username at a
+/// new address): Same Server keeps the account key, so what's stored and waiting under it stays
+/// its own; Another Server starts afresh at the new address; Cancel (or leaving) changes nothing.
+public struct SameServerQuestionAlert: ViewModifier {
+    let model: ServerSettingsModel
+
+    public init(model: ServerSettingsModel) {
+        self.model = model
+    }
+
+    private var isShown: Binding<Bool> {
+        Binding(get: { model.sameServerQuestion != nil },
+                set: { shown in if !shown, model.sameServerQuestion != nil { model.answerSameServer(.cancel) } })
+    }
+
+    public func body(content: Content) -> some View {
+        content
+            .onAppear { model.questionPresenters += 1 }
+            .onDisappear {
+                model.questionPresenters -= 1
+                if model.questionPresenters == 0 { model.answerSameServer(.cancel) }
+            }
+            .alert("Is this the same server?", isPresented: isShown, presenting: model.sameServerQuestion) { _ in
+                Button("Same Server") { model.answerSameServer(.same) }
+                Button("Another Server") { model.answerSameServer(.other) }
+                Button("Cancel", role: .cancel) { model.answerSameServer(.cancel) }
+            } message: { question in
+                Text("You used \(question.old.host() ?? question.old.absoluteString) with this username before. If \(question.new.host() ?? question.new.absoluteString) is the same server at another address, your waiting changes, lists and places stay with it.")
+            }
+    }
+}
+
 #if os(iOS)
 /// Full screen on an iPhone; a sheet on an iPad.
 struct SetupPresentation<Flow: View>: ViewModifier {

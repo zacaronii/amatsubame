@@ -1198,6 +1198,55 @@ public final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v76_outbox_account") { db in
+            // The account a job was made under: held while another account is signed in.
+            try db.alter(table: "outboxJob") { t in
+                t.add(column: "account", .text)
+            }
+            // One waiting job per item and account (another server's item can have the same id).
+            try db.execute(sql: """
+                DROP INDEX outboxJob_pendingCoalesceKey;
+                CREATE UNIQUE INDEX outboxJob_pendingCoalesceKey ON outboxJob(coalesceKey, IFNULL(account, ''))
+                WHERE coalesceKey IS NOT NULL AND state = 'pending';
+                """)
+        }
+
+        migrator.registerMigration("v77_known_account") { db in
+            // The last account of each kind of server, kept through signing out: a new sign-in is
+            // compared with it (the same server at a new address moves what's stored along).
+            // The key a server signed in to at a new address keeps (the old address's).
+            try db.alter(table: "serverAccount") { t in
+                t.add(column: "identityKey", .text)
+            }
+            try db.create(table: "knownAccount") { t in
+                t.column("kind", .text).notNull()
+                t.column("addressKey", .text).notNull()
+                t.column("identityKey", .text).notNull()
+                t.column("baseURL", .text).notNull()
+                t.column("username", .text)
+                t.column("installId", .text)
+                t.column("updatedAt", .datetime).notNull()
+                t.column("answeredOther", .boolean).notNull().defaults(to: false)
+                t.column("signedOutAt", .datetime)
+                t.primaryKey(["kind", "addressKey"])
+            }
+            // Read as plain rows: a row that doesn't make an account is left out.
+            for row in try Row.fetchAll(db, sql: "SELECT kind, baseURL, username, userId FROM serverAccount") {
+                guard let kind = ServerKind(rawValue: row["kind"] ?? ""), kind != .anki,
+                      let url = URL(string: row["baseURL"] ?? ""), url.scheme != nil else { continue }
+                try AccountIdentity.note(ServerAccount(kind: kind, baseURL: url, username: row["username"], userId: row["userId"]),
+                                         installId: nil, db)
+            }
+            // Signed out while updating: the account the stored rows were made under.
+            let seeds: [(ServerKind, [String])] = [
+                (.kavita, ["readerMark", "kavitaFeature", "wantToRead", "kavitaCollection", "kavitaReadingList"]),
+                (.jellyfin, ["jellyfinWatchList"]),
+            ]
+            for (kind, tables) in seeds where try KnownAccount.filter(Column("kind") == kind.rawValue).fetchCount(db) == 0 {
+                try AccountIdentity.seed(kind: kind, tables: tables, db)?.insert(db)
+            }
+        }
+
         return migrator
     }
 }

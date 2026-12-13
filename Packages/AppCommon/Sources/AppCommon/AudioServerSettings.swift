@@ -78,7 +78,7 @@ public final class AudiobookshelfSettingsModel: ServerSettingsModel {
                 }
                 secrets = [.audiobookshelfToken: key, .audiobookshelfRefreshToken: nil]
             }
-            try saveAccount(
+            try await saveAccount(
                 ServerAccount(kind: .audiobookshelf, baseURL: url, username: user.username, userId: user.id,
                               serverName: "Audiobookshelf", serverVersion: status.serverVersion, lastCheckedAt: .now),
                 secrets: secrets
@@ -114,7 +114,7 @@ public final class KakuSettingsModel: ServerSettingsModel {
             let client = KakuClient(baseURL: url, token: token, http: environment.http)
             let health = try await client.health()
             try await client.authorizedCheck()
-            try saveAccount(
+            try await saveAccount(
                 ServerAccount(kind: .kaku, baseURL: url, serverName: "Kaku", serverVersion: health.version, lastCheckedAt: .now),
                 secrets: [.kakuAPIToken: token]
             )

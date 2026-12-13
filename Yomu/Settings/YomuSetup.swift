@@ -62,6 +62,7 @@ struct YomuServerStep: View {
             .onChange(of: model.urlText) { found = nil }
             .onChange(of: model.authKey) { found = nil }
             .task { await signInToDemo(model) }
+            .modifier(SameServerQuestionAlert(model: model))
         } else {
             Color.clear.onAppear {
                 model = KavitaSettingsModel(environment: environment.common)
