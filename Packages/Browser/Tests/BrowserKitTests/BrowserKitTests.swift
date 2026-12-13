@@ -283,6 +283,22 @@ import Testing
         #expect(try service.common.outbox.jobs(states: [.pending, .failed, .inFlight]).isEmpty)
     }
 
+    /// Messages that come in together while the extension sets up the first time share that one
+    /// setup: the built-in dictionaries are set up once, not once per message.
+    @Test func messagesDuringTheFirstSetupShareIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "browser-\(UUID().uuidString)")
+        let defaults = UserDefaults(suiteName: "browser-\(UUID().uuidString)")!
+        let service = try service(root: root, defaults: defaults,
+                                  bundled: try Self.bundle([Self.titled("Z", "映画", "movie")], zip: true))
+        let first = Task { await service.handle(["action": "status"])["error"] == nil }
+        let second = Task { await service.handle(["action": "lookup", "text": "映画", "offset": 0])["error"] == nil }
+        let (a, b) = (await first.value, await second.value)
+        #expect(a && b)
+        #expect(try service.library.dictionaries().map(\.title) == ["Z"])
+        // The second message didn't take the first one's setup for one that stopped the process.
+        #expect(defaults.dictionary(forKey: "bundledDictionaries.failures") == nil)
+    }
+
     @Test func ankiIsCheckedBeforeItsSaved() async throws {
         let down = try makeService(dictionary: Self.eat)
         #expect(await down.handle(["action": "saveAnki", "url": "anki.local:8765"])["error"] != nil)

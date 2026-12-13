@@ -158,6 +158,9 @@ public final class BrowserService {
 
     // MARK: Lookup
 
+    /// The first setup, which messages arriving meanwhile wait for instead of starting their own.
+    private var settingUp: Task<Int?, any Error>?
+
     /// Imports the bundled dictionaries the first time, then loads them; afterwards reloads
     /// if another app changed them. Returns how long it took (nil when nothing to do).
     func prepare() async throws -> Int? {
@@ -169,6 +172,15 @@ public final class BrowserService {
             loaded = current
             return Self.milliseconds(ContinuousClock.now - start)
         }
+        if let settingUp { return try await settingUp.value }
+        let task = Task { try await setUp() }
+        settingUp = task
+        defer { settingUp = nil }
+        return try await task.value
+    }
+
+    /// The first setup (`prepare`), run once however many messages come in meanwhile.
+    private func setUp() async throws -> Int? {
         let start = ContinuousClock.now
         library.removeUnfinishedImports()
         if common.setupMode == .shared {
