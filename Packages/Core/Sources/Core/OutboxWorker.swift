@@ -22,6 +22,13 @@ public struct OutboxWait: Error, LocalizedError {
 }
 
 /// Delivers one kind of outbox job to its server.
+/// Thrown by a handler after it sent the job: it's sent, and `message` stays on it in the
+/// queue (what went without, say).
+public struct OutboxSentWithNotice: Error, Sendable {
+    public let message: String
+    public init(_ message: String) { self.message = message }
+}
+
 public protocol OutboxHandler: Sendable {
     var kind: OutboxJobKind { get }
     /// `media` are absolute file URLs in the same order as `job.media`.
@@ -139,14 +146,18 @@ public actor OutboxWorker {
             let files = try store.markSent(id)
             mediaStorage.remove(files)
             report.sent += 1
+        } catch let sent as OutboxSentWithNotice {
+            let files = (try? store.markSent(id, notice: sent.message)) ?? []
+            mediaStorage.remove(files)
+            report.sent += 1
         } catch let wait as OutboxWait {
-            try? store.markWaiting(id, for: wait.message, after: wait.retryAfter)
+            try? store.markWaiting(id, for: wait.message, after: wait.retryAfter, claimedAt: claimed.job.updatedAt)
             report.waiting += 1
         } catch let failure as OutboxPermanentFailure {
-            try? store.markFailed(id, error: failure.message)
+            try? store.markFailed(id, error: failure.message, claimedAt: claimed.job.updatedAt)
             report.failed += 1
         } catch {
-            try? store.markRetry(id, error: error.localizedDescription)
+            try? store.markRetry(id, error: error.localizedDescription, claimedAt: claimed.job.updatedAt)
             report.retried += 1
         }
     }

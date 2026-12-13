@@ -313,6 +313,8 @@ private struct ReadAlongRow: View {
         preparing = 0
         defer { preparing = nil }
         message = nil
+        // The server this book is from: an alignment that ends after a switch isn't saved.
+        let server = environment.readAlongPairs.generation()
         do {
             let document: KakuTranscript
             switch try await kaku.transcript(itemId: pair.itemId, episodeId: "") {
@@ -326,9 +328,16 @@ private struct ReadAlongRow: View {
                 return
             }
             preparing = 0.1
-            let runs = try await BookTextCollector.runs(chapterId: chapter.id, repository: environment.books) { fraction in
+            let text = try await BookTextCollector.text(chapterId: chapter.id, repository: environment.books) { fraction in
                 preparing = 0.1 + fraction * 0.7
             }
+            // Part of the book couldn't be read: a match made without it would miss that part
+            // for good, so none is saved (the last one, if any, stays).
+            guard text.complete else {
+                message = "Part of the book couldn't be read, so nothing was matched. \(pair.cues == nil ? "Get it ready" : "Match") again to try once more."
+                return
+            }
+            let runs = text.runs
             let words = document.sentences.flatMap { sentence in
                 sentence.words.isEmpty ? [TimedWord(text: sentence.text, start: sentence.start, end: sentence.end)]
                     : sentence.words.map { TimedWord(text: $0.text, start: $0.start, end: $0.end) }
@@ -338,7 +347,8 @@ private struct ReadAlongRow: View {
             try environment.readAlongPairs.saveAlignment(
                 chapterId: chapter.id, cues: ReadAlongCues(cues).data, version: ReadAlongCues.version,
                 fingerprint: document.source.fingerprint, matched: cues.count, total: total, at: .now,
-                model: document.source.model, kaku: document.source.kaku, transcribedAt: document.source.created)
+                model: document.source.model, kaku: document.source.kaku, transcribedAt: document.source.created,
+                started: server)
             if cues.isEmpty { message = "The book and the audiobook didn't match. Is it the same edition?" }
         } catch {
             message = error.localizedDescription

@@ -172,7 +172,9 @@ final class FakeEngine: PlayerEngine {
         model.timeChanged()
     }
 
-    func load(_ url: URL, headers: [String: String], start: Double) {}
+    /// What `load` was asked to open.
+    @ObservationIgnored private(set) var loaded: [URL] = []
+    func load(_ url: URL, headers: [String: String], start: Double) { loaded.append(url) }
     func shutdown() {}
     func setPaused(_ paused: Bool) {
         if pausesLate {
@@ -182,7 +184,13 @@ final class FakeEngine: PlayerEngine {
         if paused, !isPaused { pausedAt.append(timePosition) }
         isPaused = paused
     }
-    func seek(to seconds: Double) { timePosition = seconds }
+    /// Like mpv: a seek lands later (`landSeek`), not at once.
+    @ObservationIgnored var seeksLate = false
+    @ObservationIgnored private(set) var pendingSeek: Double?
+    func landSeek() { pendingSeek.map { timePosition = $0 }; pendingSeek = nil }
+    func seek(to seconds: Double) {
+        if seeksLate { pendingSeek = seconds } else { timePosition = seconds }
+    }
     func seek(by seconds: Double) { timePosition += seconds }
     func setVolume(_ value: Double) { volume = value }
     func setSpeed(_ value: Double) { speed = value }

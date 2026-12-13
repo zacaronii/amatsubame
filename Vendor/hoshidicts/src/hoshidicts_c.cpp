@@ -59,6 +59,10 @@ uint64_t hd_import_result_media_count(const hd_import_result* r) { return r->res
 
 const char* hd_import_result_error(const hd_import_result* r) { return r->result.error.c_str(); }
 
+uint64_t hd_import_result_skipped_entries(const hd_import_result* r) { return r->result.warnings.skippedEntries; }
+
+uint64_t hd_import_result_unreadable_banks(const hd_import_result* r) { return r->result.warnings.unreadableBanks; }
+
 // deinflector
 struct hd_deinflector {
   Deinflector deinflector;

@@ -24,10 +24,31 @@ public struct AudiobookshelfUser: Decodable, Equatable, Sendable {
     public var id: String
     public var username: String
     public var type: String?
+    /// The records this app can read: one it can't (a null, a field from another version) is
+    /// left out rather than failing the sign-in or the whole answer.
     public var mediaProgress: [AudiobookshelfProgress]
     /// Only in sign-in and refresh answers.
     public var accessToken: String?
     public var refreshToken: String?
+
+    enum CodingKeys: String, CodingKey { case id, username, type, mediaProgress, accessToken, refreshToken }
+
+    /// One element of a list, or nothing when it can't be read.
+    private struct Lenient<Value: Decodable>: Decodable {
+        let value: Value?
+        init(from decoder: any Decoder) throws { value = try? Value(from: decoder) }
+    }
+
+    public init(from decoder: any Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        id = try container.decode(String.self, forKey: .id)
+        username = try container.decode(String.self, forKey: .username)
+        type = try container.decodeIfPresent(String.self, forKey: .type)
+        mediaProgress = ((try? container.decodeIfPresent([Lenient<AudiobookshelfProgress>].self, forKey: .mediaProgress)) ?? [])
+            .compactMap(\.value)
+        accessToken = try container.decodeIfPresent(String.self, forKey: .accessToken)
+        refreshToken = try container.decodeIfPresent(String.self, forKey: .refreshToken)
+    }
 }
 
 /// An API key (Settings ▸ API Keys): `apiKey` is the token, only in the answer that created it.
@@ -35,6 +56,9 @@ public struct AudiobookshelfAPIKey: Decodable, Equatable, Sendable {
     public var id: String
     public var name: String
     public var apiKey: String?
+    /// When it runs out: nil when it never does (no `expiresIn`, or a server that ignored it).
+    public var expiresAt: Date?
+    public var createdAt: Date?
 }
 
 /// The listener's place in one episode.

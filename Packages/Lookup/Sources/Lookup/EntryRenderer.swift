@@ -201,6 +201,9 @@ public enum LookupPage {
         let scoped = dictionaryStyles.sorted { $0.key < $1.key }.map { title, css in
             "[data-dictionary=\"\(cssString(title))\"] {\n\(css)\n}"
         }.joined(separator: "\n")
+            // A dictionary's stylesheet (or title) can't end its style element: `</` never appears
+            // in valid CSS outside a string, and `<\/` reads the same inside one.
+            .replacingOccurrences(of: "</", with: "<\\/")
         return """
         <!doctype html>
         <html lang="en"><head><meta charset="utf-8">

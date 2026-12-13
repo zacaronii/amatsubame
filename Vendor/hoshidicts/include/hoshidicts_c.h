@@ -29,6 +29,9 @@ uint64_t hd_import_result_kanji_count(const hd_import_result* r);
 uint64_t hd_import_result_media_count(const hd_import_result* r);
 
 const char* hd_import_result_error(const hd_import_result* r);
+// Local patch (VENDORED.md): rows left out, banks that could not be read.
+uint64_t hd_import_result_skipped_entries(const hd_import_result* r);
+uint64_t hd_import_result_unreadable_banks(const hd_import_result* r);
 
 // deinflector
 typedef struct hd_deinflector hd_deinflector;

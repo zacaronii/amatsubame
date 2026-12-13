@@ -10,6 +10,38 @@ import Testing
         String(data: try! JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), encoding: .utf8)!
     }
 
+    @Test func dataKeysThatArentPlainNamesAreDropped() {
+        // A key is an attribute name: one with a space, quote or `=` could add its own attributes.
+        let html = renderer.render(glossaryJSON: json([[
+            "type": "structured-content",
+            "content": ["tag": "span", "data": [
+                "x onmouseover=alert(1) y": "v", "a\"b": "v", "c'd": "v", "e<f": "v", "g/h": "v", "i\tj": "v",
+                "ok-key2": "kept", "用例囲み-g": "kept", "snake_key": "kept",
+            ], "content": "word"],
+        ]]))
+        #expect(html.contains(#"data-sc-ok-key2="kept""#))
+        // Japanese dictionaries' stylesheets (and Lapis's card CSS) select on keys like these.
+        #expect(html.contains(#"data-sc用例囲み-g="kept""#))
+        #expect(html.contains(#"data-sc-snake_key="kept""#))
+        for refused in ["c'd", "e<f", "g/h", "i\tj"] { #expect(!html.contains(refused)) }
+        #expect(!html.contains("onmouseover"))
+        #expect(!html.contains(#"a"b"#))
+    }
+
+    @Test func aQuoteOrBracketJoinedToAnotherScalarIsStillEscaped() {
+        // Swift makes `"` + U+0301 and U+0600 + `<` single Characters unequal to the plain ones.
+        let html = renderer.render(glossaryJSON: json([[
+            "type": "structured-content",
+            "content": ["tag": "span", "title": "x\"\u{301} onmouseover=alert(1) y", "content": "\u{600}<img src=x onerror=alert(2)>"],
+        ]]))
+        let rawQuote = "\"\u{301}", rawBracket = "\u{600}<"
+        let hasRawQuote = html.contains(rawQuote), hasRawBracket = html.contains(rawBracket)
+        #expect(hasRawQuote == false)
+        #expect(hasRawBracket == false)
+        #expect(html.contains("&quot;\u{301}"))
+        #expect(html.contains("\u{600}&lt;img"))
+    }
+
     @Test func plainStringDefinitionsAreEscaped() {
         #expect(renderer.render(glossaryJSON: json(["a <b> & c"])) == #"<div class="gloss-content">a &lt;b&gt; &amp; c</div>"#)
     }
@@ -143,6 +175,14 @@ import Testing
 
     @Test func emptyResultsSayNoResults() {
         #expect(EntryRenderer.entries([]).contains("No results"))
+    }
+
+    @Test func aStylesheetCantEndItsStyleElement() {
+        let html = LookupPage.document(body: "<p>x</p>", dictionaryStyles: [
+            "Evil</style><script>alert(1)</script>": "span { color: red; } </STYLE><script>alert(2)</script>",
+        ])
+        // Only the page's own four style elements end; the rest stays text inside the stylesheet.
+        #expect(html.lowercased().components(separatedBy: "</style").count - 1 == 4)
     }
 
     @Test func documentScopesDictionaryCSSAndIncludesBridge() {

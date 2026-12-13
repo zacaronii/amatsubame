@@ -101,6 +101,54 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         #expect(updater.lastResult == "Everything is up to date.")
     }
 
+    func installedUpdatable(_ library: DictionaryLibrary) async throws -> DictionaryRecord {
+        let old = try await library.importDictionary(at: try terms("Freq", revision: "1")).dictionary
+        try await library.saveSource(DictionarySource(dictionaryId: old.id, indexUrl: index, isUpdatable: true))
+        return old
+    }
+
+    func writeLock(_ library: DictionaryLibrary, _ contents: String) throws {
+        try FileManager.default.createDirectory(at: library.directory, withIntermediateDirectories: true)
+        try Data(contents.utf8).write(to: library.directory.appending(path: ".update-lock"))
+    }
+
+    @Test func aLockThisAppLeftWhenItStoppedDoesntBlockCheckNow() async throws {
+        let library = library()
+        _ = try await installedUpdatable(library)
+        // A lock from this app's earlier run (it stopped mid-update), minutes old.
+        try writeLock(library, "\(ProcessInfo.processInfo.processName) 99999")
+        let updater = updater(library)
+        serve(revision: "2", zip: try frequency("Freq", revision: "2"))
+        await updater.checkForUpdates()
+        #expect(try library.dictionaries().first?.revision == "2")
+        #expect(updater.lastResult == "Updated Freq.")
+    }
+
+    @Test func aCheckThatDoesntFinishStillCountsAsTheWeeksCheck() async throws {
+        // Stopped partway (here cancelled; in use, the app quitting or being stopped during a
+        // large import): the next automatic check waits a week rather than retrying at once.
+        let library = library()
+        _ = try await installedUpdatable(library)
+        let updater = updater(library)
+        serve(revision: "2", zip: try frequency("Freq", revision: "2"))
+        let check = Task { await updater.checkForUpdates() }
+        check.cancel()
+        await check.value
+        #expect(try library.dictionaries().first?.revision == "1", "it stopped before updating")
+        #expect(updater.lastCheck != nil)
+    }
+
+    @Test func checkNowSaysWhenAnotherAppIsUpdating() async throws {
+        let library = library()
+        _ = try await installedUpdatable(library)
+        try writeLock(library, "SomeOtherApp 99999")
+        let updater = updater(library)
+        StubURLProtocol.requests = []
+        await updater.checkForUpdates()
+        #expect(StubURLProtocol.requests.isEmpty)
+        #expect(updater.lastResult == "Another app is updating the dictionaries. Try again in a few minutes.")
+    }
+
     @Test func aDownloadStillOnTheOldRevisionIsntTriedAgain() async throws {
         let library = library()
         let old = try await library.importDictionary(at: try terms("Freq", revision: "1")).dictionary
@@ -134,6 +182,28 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         StubURLProtocol.requests = []
         await updater.checkForUpdates()
         #expect(StubURLProtocol.requests == [index], "the empty release isn't downloaded again")
+    }
+
+    @Test func anUpdateWithUnreadableFilesKeepsTheInstalledVersion() async throws {
+        let library = library()
+        var complete = TestDictionaryBuilder(title: "Freq", revision: "1")
+        complete.terms = [.init("食べる", "たべる"), .init("飲む", "のむ"), .init("見る", "みる")]
+        let old = try await library.importDictionary(at: try complete.write()).dictionary
+        try await library.saveSource(DictionarySource(dictionaryId: old.id, indexUrl: index, isUpdatable: true))
+        var zip = ZipWriter()
+        try zip.add("index.json", json: ["title": "Freq", "revision": "2", "format": 3])
+        try zip.add("term_bank_1.json", json: [["食べる", "たべる", "", "", 0, ["to eat"], 1, ""]])
+        zip.add("term_bank_2.json", Data("[[\"broken".utf8))
+        let updater = updater(library)
+        serve(revision: "2", zip: zip.data())
+        await updater.checkForUpdates()
+        let now = try #require(try library.dictionaries().first)
+        #expect(now.revision == "1" && now.termCount == 3, "the complete version stays")
+        #expect(try library.sources()[old.id]?.undeliveredRevision == "2")
+        #expect(updater.lastResult == "Kept Freq: its new version has files that couldn't be read.")
+        StubURLProtocol.requests = []
+        await updater.checkForUpdates()
+        #expect(StubURLProtocol.requests == [index], "that revision isn't downloaded again")
     }
 
     @Test func anEmptyLatestReleaseFallsBackToThePreviousOne() async throws {

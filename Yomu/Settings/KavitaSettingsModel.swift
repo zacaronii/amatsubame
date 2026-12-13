@@ -33,6 +33,20 @@ final class KavitaSettingsModel: ServerSettingsModel {
         }
     }
 
+    /// Downloads and places on this device from before Yomu kept them per server (or set aside as
+    /// such): asked whether they're this server's. Yes keeps them as its; no sets them aside.
+    override func beforeSaving(_ account: ServerAccount) async throws {
+        guard !account.isDemo else { return }
+        let identity = ReaderMarkStore.accountKey(account), database = environment.database
+        guard try await database.reader.read({ try ReaderNamespace.asksAboutUnclaimed(identity, $0) }) else { return }
+        switch await ask(.booksFrom, new: account.baseURL) {
+        case .same:
+            try await database.writer.write { try ReaderNamespace.adoptUnclaimed(identity, label: account.baseURL.host() ?? "", $0) }
+        case .other: break
+        case .cancel: throw SignInCancelled()
+        }
+    }
+
     func remove() {
         remove(secrets: [.kavitaAuthKey])
         authKey = ""

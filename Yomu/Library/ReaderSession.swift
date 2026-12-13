@@ -143,6 +143,14 @@ struct ReaderContainer: View {
             environment.autoDownloads.schedule(after: 10)
         }
         .focusedSceneValue(\.readerClose, closeReader)
+        #if os(macOS)
+        // Escape closes the reader like its Close button: closing elsewhere left the volume
+        // counted as open, so automatic downloads kept it and Clear Cache skipped it.
+        .onKeyPress(.escape) {
+            closeReader()
+            return .handled
+        }
+        #endif
         #if DEBUG
         .overlay(alignment: .topLeading) {
             Color.clear.frame(width: 1, height: 1)
@@ -268,9 +276,21 @@ extension View {
         fullScreenCover(item: session) { value in
             ReaderContainer(session: value) { session.wrappedValue = nil }
         }
+        .modifier(CloseReaderOnSwitch(session: session))
         #else
         modifier(OpenReaderInMainWindow(session: session))
         #endif
+    }
+}
+
+/// Another Kavita server (or account) signed in to: the book open is the last one's, and its
+/// place couldn't be kept, so the reader closes (on the Mac `AppEnvironment.follow` clears it).
+private struct CloseReaderOnSwitch: ViewModifier {
+    @Binding var session: ReaderSession?
+    @Environment(AppEnvironment.self) private var environment
+
+    func body(content: Content) -> some View {
+        content.onChange(of: environment.serverGeneration) { session = nil }
     }
 }
 

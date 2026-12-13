@@ -290,10 +290,14 @@ public struct MinedWordStore: Sendable {
         }
     }
 
-    /// Forgets a queued word whose card was cancelled or deleted.
-    public func removeQueued(jobId: Int64) throws {
+    /// Forgets a queued word whose card was cancelled or deleted. `jobId` is the app's own
+    /// outbox number, while this table may be the shared setup's: with `word` given, only that
+    /// word goes, so another app's queued word with the same number stays.
+    public func removeQueued(jobId: Int64, word: (expression: String, reading: String)? = nil) throws {
         _ = try database.writer.write { db in
-            try MinedWordRecord.filter(Column("jobId") == jobId && Column("source") == MinedWordRecord.Source.queued.rawValue).deleteAll(db)
+            var request = MinedWordRecord.filter(Column("jobId") == jobId && Column("source") == MinedWordRecord.Source.queued.rawValue)
+            if let word { request = request.filter(Column("expression") == word.expression && Column("reading") == word.reading) }
+            return try request.deleteAll(db)
         }
     }
 

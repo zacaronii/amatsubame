@@ -78,7 +78,9 @@ public enum AnkiNoteBuilder {
             case .slot(.sentenceAudio):
                 fields[field] = sentenceAudioFile.map { "[sound:\($0)]" } ?? ""
             case .slot(let slot):
-                fields[field] = slot == .expression ? card.expression : slot == .reading ? card.reading : card.content[slot] ?? ""
+                // The word and reading are plain text from the dictionary; fields are HTML.
+                fields[field] = slot == .expression ? CardFormatting.escape(card.expression)
+                    : slot == .reading ? CardFormatting.escape(card.reading) : card.content[slot] ?? ""
             }
         }
         let note = AnkiNote(deckName: card.deck, modelName: card.noteType, fields: fields, tags: card.tags, allowDuplicate: card.allowDuplicate)
