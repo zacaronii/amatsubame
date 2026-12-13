@@ -287,10 +287,10 @@ enum TestEpub {
     }
 }
 
-/// Turning on while the next section loads: the page still showing is the last section's,
-/// and its edge again mustn't skip a section or mark the book read.
-@MainActor @Suite struct BookSectionTurnTests {
-    func model() throws -> (BookReaderModel, OutboxStore) {
+/// A book's last section can be long: in it the book is in progress with its place kept, and
+/// it's read once its last page is reached by reading (or paged past).
+@MainActor @Suite struct BookEndTests {
+    func model() throws -> (BookReaderModel, OutboxStore, AppDatabase) {
         let folder = FileManager.default.temporaryDirectory.appending(path: "epub-\(UUID().uuidString)")
         try BookRepository.unpack(try TestEpub.zip(TestEpub.files()), into: folder)
         let database = try AppDatabase.inMemory()
@@ -303,38 +303,117 @@ enum TestEpub {
             outbox: outbox, lookup: nil, serverProgress: { _ in throw URLError(.notConnectedToInternet) }, syncNow: {}
         )
         model.package = try EpubPackage.parse(folder: folder)
-        return (model, outbox)
+        return (model, outbox, database)
     }
 
-    @Test func aSecondTurnWhileTheNextSectionLoadsIsIgnored() throws {
-        let (model, _) = try model()
-        model.handle(.edge(forward: true))
-        #expect(model.spineIndex == 1)
-        model.handle(.edge(forward: true))
-        #expect(model.spineIndex == 1, "the old page's edge again: not one more section")
-        model.handle(.ready)
-        model.handle(.edge(forward: true))
-        #expect(model.spineIndex == 2, "once it's shown, turning on works")
+    func lastQueued(_ outbox: OutboxStore) throws -> KavitaProgressPayload? {
+        try outbox.jobs(states: [.pending]).compactMap { try $0.decodePayload(KavitaProgressPayload.self) }.last
     }
 
-    @Test func aSecondTurnIntoTheLastSectionDoesntMarkTheBookRead() throws {
-        let (model, outbox) = try model()
-        model.handle(.edge(forward: true))
+    func position(page: Int, pages: Int, xpath: String = "/html/body/p[3]", atEnd: Bool? = nil) -> BookWebEvent {
+        .position(page: page, pages: pages, xpath: xpath, vertical: true, characters: 0, sectionCharacters: 10, moved: true,
+                  atEnd: atEnd ?? (page == pages - 1))
+    }
+
+    @Test func inTheLastSectionTheBookIsInProgress() throws {
+        let (model, outbox, database) = try model()
+        model.goToSection(2)
         model.handle(.ready)
-        model.handle(.edge(forward: true))
-        model.handle(.edge(forward: true))
-        #expect(!model.reachedEnd)
+        model.handle(position(page: 0, pages: 4))
         model.flushProgress()
-        #expect(try outbox.jobs(states: [.pending]).compactMap { try $0.decodePayload(KavitaProgressPayload.self).pageNum }.allSatisfy { $0 < 2 },
-                "not read to the end")
+        #expect(try lastQueued(outbox)?.pageNum == 2, "in progress, not read")
+        #expect(try lastQueued(outbox)?.bookScrollId == "/html/body/p[3]")
+        let saved = try #require(try ReadingProgressStore(database: database).progress(chapterId: 359))
+        #expect(ProgressSyncPolicy.startPosition(local: saved, server: nil, pages: 3) == (2, "/html/body/p[3]"), "reopens at its place")
     }
 
-    @Test func aLoadThatNeverAnswersDoesntStopPaging() throws {
-        let (model, _) = try model()
-        model.handle(.edge(forward: true))
-        model.loadingSince = .now.addingTimeInterval(-5)
+    @Test func itsLastPageReachedByReadingIsRead() throws {
+        let (model, outbox, database) = try model()
+        model.goToSection(2)
+        model.handle(.ready)
+        model.handle(position(page: 2, pages: 4))
+        model.handle(position(page: 3, pages: 4))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 3, "read")
+        let saved = try #require(try ReadingProgressStore(database: database).progress(chapterId: 359))
+        #expect(saved.pagesRead == 3)
+        #expect(ProgressSyncPolicy.startPosition(local: saved, server: nil, pages: 3).page == 0, "read: from the start next time")
+    }
+
+    /// The scroll layout is one long page: only scrolling to its end is the end.
+    @Test func scrollingIsReadAtTheEndOfTheScroll() throws {
+        let (model, outbox, _) = try model()
+        model.goToSection(2)
+        model.handle(.ready)
+        model.handle(position(page: 0, pages: 1, atEnd: false))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 2, "opened and scrolled a little: in progress")
+        model.handle(position(page: 0, pages: 1, xpath: "/html/body/p[40]", atEnd: true))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 3, "scrolled to the end: read")
+    }
+
+    /// The last section's page is loading while the one before still reports (its scroll timer):
+    /// a late report of it, at its end, isn't the last section's.
+    @Test func aLateReportFromTheSectionBeforeIsntTheEnd() throws {
+        let (model, outbox, _) = try model()
+        model.goToSection(1)
+        model.handle(.ready)
         model.handle(.edge(forward: true))
         #expect(model.spineIndex == 2)
+        model.handle(.position(page: 0, pages: 1, xpath: "/html/body/p[9]", vertical: true, characters: 0, sectionCharacters: 10,
+                               moved: true, atEnd: true, section: 1))
+        model.handle(.ready)
+        model.handle(.position(page: 0, pages: 1, xpath: "/html/body/p[1]", vertical: true, characters: 0, sectionCharacters: 10,
+                               moved: true, atEnd: false, section: 2))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 2, "in the last section, not read")
+    }
+
+    /// Facing pages with an even count: the last page is on the right, so the left one shown is
+    /// pages − 2; the page says it's the end.
+    @Test func aSpreadEndingOnTheRightIsRead() throws {
+        let (model, outbox, _) = try model()
+        model.goToSection(2)
+        model.handle(.ready)
+        model.handle(position(page: 0, pages: 4, atEnd: false))
+        model.handle(position(page: 2, pages: 4, atEnd: true))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 3)
+    }
+
+    /// Read to the end, then a page back in the last section: still read (and a new layout's
+    /// report after paging past the end too).
+    @Test func aPageBackAfterTheEndStaysRead() throws {
+        let (model, outbox, _) = try model()
+        model.goToSection(2)
+        model.handle(.ready)
+        model.handle(position(page: 3, pages: 4))
+        model.handle(position(page: 2, pages: 4, xpath: "/html/body/p[30]", atEnd: false))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 3)
+        // Leaving the last section ends that.
+        model.goToSection(1)
+        model.handle(.ready)
+        model.handle(position(page: 0, pages: 4, atEnd: false))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 1)
+    }
+
+    @Test func pagingPastTheEndIsRead() throws {
+        let (model, outbox, _) = try model()
+        model.goToSection(2)
+        model.handle(.ready)
+        model.handle(.edge(forward: true))
+        model.flushProgress()
+        #expect(try lastQueued(outbox)?.pageNum == 3)
+    }
+
+    @Test func mangaKeepsItsRule() {
+        #expect(LocalReadingProgress.pagesRead(forPage: 19, pages: 20) == 20, "a manga's last page is read")
+        #expect(LocalReadingProgress.pagesRead(forPage: 19, pages: 20, isBook: true) == 19, "a book's last section is in progress")
+        #expect(LocalReadingProgress.pagesRead(forPage: 20, pages: 20, isBook: true) == 20)
+        #expect(LocalReadingProgress.pagesRead(forPage: 0, pages: 1, isBook: true) == 0, "a one-section book isn't read on opening")
     }
 }
 
@@ -439,3 +518,55 @@ enum TestEpub {
         #expect(index.charactersLeftInChapter(read: 130, section: 1, chapterStarts: []) == nil)
     }
 }
+
+/// Turning on while the next section loads: the page still showing is the last section's,
+/// and its edge again mustn't skip a section or mark the book read.
+@MainActor @Suite struct BookSectionTurnTests {
+    func model() throws -> (BookReaderModel, OutboxStore) {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "epub-\(UUID().uuidString)")
+        try BookRepository.unpack(try TestEpub.zip(TestEpub.files()), into: folder)
+        let database = try AppDatabase.inMemory()
+        let outbox = OutboxStore(database: database)
+        let chapter = ReaderChapter(chapterId: 359, volumeId: 359, seriesId: 34, libraryId: 4, pages: 3, title: "1", seriesTitle: "そら")
+        let model = BookReaderModel(
+            chapter: chapter, nextChapter: nil,
+            repository: BookRepository(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)) { _ in Data() },
+            settingsStore: BookReaderSettingsStore(database: database), progressStore: ReadingProgressStore(database: database),
+            outbox: outbox, lookup: nil, serverProgress: { _ in throw URLError(.notConnectedToInternet) }, syncNow: {}
+        )
+        model.package = try EpubPackage.parse(folder: folder)
+        return (model, outbox)
+    }
+
+    @Test func aSecondTurnWhileTheNextSectionLoadsIsIgnored() throws {
+        let (model, _) = try model()
+        model.handle(.edge(forward: true))
+        #expect(model.spineIndex == 1)
+        model.handle(.edge(forward: true))
+        #expect(model.spineIndex == 1, "the old page's edge again: not one more section")
+        model.handle(.ready)
+        model.handle(.edge(forward: true))
+        #expect(model.spineIndex == 2, "once it's shown, turning on works")
+    }
+
+    @Test func aSecondTurnIntoTheLastSectionDoesntMarkTheBookRead() throws {
+        let (model, outbox) = try model()
+        model.handle(.edge(forward: true))
+        model.handle(.ready)
+        model.handle(.edge(forward: true))
+        model.handle(.edge(forward: true))
+        #expect(!model.reachedEnd)
+        model.flushProgress()
+        #expect(try outbox.jobs(states: [.pending]).compactMap { try $0.decodePayload(KavitaProgressPayload.self).pageNum }.allSatisfy { $0 < 2 },
+                "not read to the end")
+    }
+
+    @Test func aLoadThatNeverAnswersDoesntStopPaging() throws {
+        let (model, _) = try model()
+        model.handle(.edge(forward: true))
+        model.loadingSince = .now.addingTimeInterval(-5)
+        model.handle(.edge(forward: true))
+        #expect(model.spineIndex == 2)
+    }
+}
+
