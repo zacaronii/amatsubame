@@ -137,5 +137,25 @@ import WebKit
         let lookups = try await extensionValue(view, "return window.sent.filter((m) => m.action === 'lookup').length") as? Int
         #expect(lookups == 0)
     }
+
+    // MARK: Popup documents
+
+    /// Safari unloads the background page between messages: a popup document it kept is still
+    /// there for Back once it's loaded again.
+    @Test func popupDocumentsOutliveTheBackgroundPage() async throws {
+        let answers = "{lookup: {id: 'A', found: true, html: '<p>first</p>'}}"
+        let first = try await page("", scripts: ["background.js"], answers: answers)
+        let kept = try await extensionValue(first, """
+            await window.listener({action: 'lookup', text: '猫', offset: 0});
+            return (await window.listener({action: 'popupDocument', id: 'A'})).html
+            """) as? String
+        #expect(kept == "<p>first</p>")
+        try await Task.sleep(for: .milliseconds(100))
+        let stored = try #require(try await extensionValue(first, "return JSON.stringify(window.stored)") as? String)
+        // Loaded again: memory is gone, the session storage stays.
+        let again = try await page("", scripts: ["background.js"], answers: answers, stored: stored)
+        let html = try await extensionValue(again, "return (await window.listener({action: 'popupDocument', id: 'A'})).html") as? String
+        #expect(html == "<p>first</p>")
+    }
 }
 #endif
