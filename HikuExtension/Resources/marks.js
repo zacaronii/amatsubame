@@ -47,7 +47,9 @@
     started = true;
     const host = document.createElement('div');
     host.setAttribute('aria-hidden', 'true');
-    host.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:0;';
+    // margin and padding marked important: a site's rules for every div would move the lines.
+    host.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:0;' +
+      'margin:0!important;padding:0!important;';
     layer = host.attachShadow({mode: 'closed'});
     document.documentElement.appendChild(host);
     // The page's layout changes (a resize, fonts, a section opening): draw the lines again.

@@ -105,6 +105,37 @@ import WebKit
         #expect(Self.hasGreen(image), "the mark is still drawn")
     }
 
+    /// A site's rules for every div (margins, padding) don't move the lines off their words.
+    @Test func sitesStylesDontMoveTheMarks() async throws {
+        let view = try await page("""
+            <style>div { margin: 100px !important; padding: 100px !important; }</style>
+            <p id="p" style="margin: 20px">猫が食べる</p>
+            """, scripts: ["marks.js"], answers: """
+            {marks: (message) => ({marks: message.texts.map(() => [[0, 1, 'km-new']]), accent: '#00ff00'})}
+            """)
+        try await Task.sleep(for: .milliseconds(800))
+        let word = try #require(try await pageValue(view, """
+            const r = document.createRange(); const t = document.getElementById('p').firstChild;
+            r.setStart(t, 0); r.setEnd(t, 1); const b = r.getBoundingClientRect(); return [b.left, b.top, b.right, b.bottom]
+            """) as? [Double])
+        let image = try await view.takeSnapshot(configuration: nil)
+        #expect(Self.hasGreen(image, in: CGRect(x: word[0] - 4, y: word[1], width: word[2] - word[0] + 8, height: word[3] - word[1] + 6),
+                              viewSize: view.frame.size), "the line is under the word")
+    }
+
+    /// Whether there's green within `rect` (page points, top-left origin).
+    static func hasGreen(_ image: NSImage, in rect: CGRect, viewSize: CGSize) -> Bool {
+        guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return false }
+        let scale = Double(bitmap.pixelsWide) / viewSize.width
+        for x in Int(rect.minX * scale)..<Int(rect.maxX * scale) {
+            for y in Int(rect.minY * scale)..<Int(rect.maxY * scale) {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if color.greenComponent > 0.8 && color.redComponent < 0.3 && color.blueComponent < 0.3 { return true }
+            }
+        }
+        return false
+    }
+
     static func hasGreen(_ image: NSImage) -> Bool {
         guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return false }
         for x in stride(from: 0, to: bitmap.pixelsWide, by: 1) {
