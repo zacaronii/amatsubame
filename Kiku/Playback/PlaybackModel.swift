@@ -269,10 +269,23 @@ final class PlaybackModel: Identifiable, LineLookupHost {
         guard lastRecovery.map({ Date.now.timeIntervalSince($0) > 60 }) ?? true else { return }
         lastRecovery = .now
         Task {
-            guard let source = await episodeAudio.renewStream(environment: environment) else { return }
+            // Closed meanwhile: loading it again would take the Lock Screen back for nothing.
+            guard let source = await renewedStream(), !closed else { return }
             audio.reload(url: source.url, headers: source.headers)
         }
     }
+
+    private func renewedStream() async -> (url: URL, headers: [String: String])? {
+        #if DEBUG
+        if let renewsStreamForTests { return await renewsStreamForTests() }
+        #endif
+        return await episodeAudio.renewStream(environment: environment)
+    }
+
+    #if DEBUG
+    /// Unit tests: the renewed stream, in place of asking Audiobookshelf.
+    @ObservationIgnored var renewsStreamForTests: (() async -> (url: URL, headers: [String: String])?)?
+    #endif
 
     /// Whether Kaku's transcript is another one than the saved copy (made at another time).
     static func isNewer(_ document: KakuTranscript, than saved: AudioTranscriptInfo?) -> Bool {
