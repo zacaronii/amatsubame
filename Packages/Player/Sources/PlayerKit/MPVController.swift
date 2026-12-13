@@ -100,8 +100,10 @@ public final class MPVController {
     /// Stops playback and frees mpv. Call when the player closes.
     public func shutdown() {
         guard let mpv = handle else { return }
-        handle = nil
         mpv_set_wakeup_callback(mpv, nil, nil)
+        // Events are read on their own queue: wait for a read under way to finish before mpv
+        // goes (it used mpv as it was freed), and any read queued after finds nothing.
+        events.sync { handle = nil }
         mpv_terminate_destroy(mpv)
     }
 
