@@ -79,8 +79,9 @@ final class PlayerEnvironment {
                     JellyfinPlayedHandler(makeClient: makeClient, didSend: { itemId in
                         Task { @MainActor in NotificationCenter.default.post(name: .playbackDidClose, object: itemId) }
                     }),
-                    JellyfinSubtitleHandler(makeClient: makeClient, didUpload: { itemId in
-                        try? subtitles.markUploaded(itemId: itemId, at: Date())
+                    JellyfinSubtitleHandler(makeClient: makeClient, didUpload: { upload in
+                        let itemId = upload.itemId
+                        Self.recordSubtitleUpload(upload, in: subtitles)
                         Task { @MainActor in
                             NotificationCenter.default.post(name: .localSubtitleUploaded, object: itemId)
                         }
@@ -398,6 +399,16 @@ final class PlayerEnvironment {
         Task { try? await client.stopTranscoding(playSessionId: id) }
     }
     #endif
+
+    /// Jellyfin has the device's subtitle file: saved now. When it replaced a server file and the
+    /// new one was seen, the device's copy names the new file from now on, so the next save
+    /// replaces that one (the old path is gone, and may be the name the next upload gets).
+    nonisolated static func recordSubtitleUpload(_ upload: JellyfinSubtitleUpload, in subtitles: LocalSubtitleStore, at date: Date = Date()) {
+        if let old = upload.replacedPath, let new = upload.newPath {
+            try? subtitles.moveServerPath(itemId: upload.itemId, from: old, to: new)
+        }
+        try? subtitles.markUploaded(itemId: upload.itemId, at: date)
+    }
 
     func jellyfinClient() -> JellyfinClient? {
         try? Self.jellyfinClientFactory(accounts: common.accounts, secrets: common.secrets, identity: identity, http: common.http)()
