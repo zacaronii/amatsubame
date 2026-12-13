@@ -103,7 +103,8 @@ extension TermLookupResult {
             },
             frequencies: (term.frequencies ?? []).map { entry in
                 FrequencyGroup(dictionary: entry.dictionary, values: entry.frequencies.map {
-                    let value = Int($0.value.rounded())
+                    // The host's number as sent: one that isn't finite, or past Int's range, is 0.
+                    let value = $0.value.isFinite && abs($0.value) < 9e18 ? Int($0.value.rounded()) : 0
                     let display = $0.displayValue ?? ""
                     return Frequency(value: value, display: display.isEmpty ? String(value) : display)
                 })

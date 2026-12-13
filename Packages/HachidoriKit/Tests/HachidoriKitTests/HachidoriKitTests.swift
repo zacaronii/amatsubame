@@ -449,3 +449,13 @@ struct LiveLinkTests {
         try? FileManager.default.removeItem(at: work)
     }
 }
+
+/// A Hachidori host's number past Int's range isn't an Int (instead of stopping the app).
+@Suite struct OddJSONNumbersTests {
+    @Test func hugeNumbersArentInts() throws {
+        #expect(JSONValue.number(1e300).int == nil)
+        #expect(JSONValue.number(42).int == 42)
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: Data(#"{"n": 1e300}"#.utf8))
+        #expect(decoded["n"]?.int == nil)
+    }
+}
