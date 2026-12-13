@@ -48,7 +48,8 @@ final class Uploads: Sendable {
         #expect(uploaded.ids.withLock { $0 } == ["E"])
     }
 
-    /// Replacing a separate server file: removed by its path first, then the new one goes up.
+    /// Replacing a separate server file: the new one goes up, then the old one is removed, found
+    /// by its path (the upload numbers the external files again).
     @Test func replacingDeletesTheOldFileOnlyWhileItsPathMatches() async throws {
         @Sendable func item(_ streams: String) -> Data {
             Data(#"{"Id":"E","Name":"Ep","Type":"Episode","MediaSources":[{"Id":"M","MediaStreams":[\#(streams)]}]}"#.utf8)
@@ -61,12 +62,42 @@ final class Uploads: Sendable {
         let first = StubTransport { request in request.httpMethod == "GET" ? (200, item(other + "," + old)) : (204, Data()) }
         try await handler(first).send(try job(payload), media: media)
         #expect(first.requests.map { "\($0.httpMethod ?? "") \($0.url!.path())" }
-                == ["GET /Items/E", "DELETE /Videos/E/Subtitles/3", "POST /Videos/E/Subtitles"])
+                == ["POST /Videos/E/Subtitles", "GET /Items/E", "DELETE /Videos/E/Subtitles/3"])
 
-        // A retry after the delete went through: the file's gone, so nothing else is deleted.
-        let retry = StubTransport { request in request.httpMethod == "GET" ? (200, item(other)) : (204, Data()) }
-        try await handler(retry).send(try job(payload), media: media)
-        #expect(retry.requests.map { $0.httpMethod ?? "" } == ["GET", "POST"])
+        // The old file is gone already (removed by hand): nothing else is deleted.
+        let gone = StubTransport { request in request.httpMethod == "GET" ? (200, item(other)) : (204, Data()) }
+        try await handler(gone).send(try job(payload), media: media)
+        #expect(gone.requests.map { $0.httpMethod ?? "" } == ["POST", "GET"])
+
+        // Uploaded, but the old file couldn't be removed: the job is done (a retry would upload
+        // the new one twice), and the old file stays beside it.
+        let uploaded = Uploads()
+        let stuck = StubTransport { request in
+            switch request.httpMethod {
+            case "GET": (200, item(other + "," + old))
+            case "DELETE": (503, Data())
+            default: (204, Data())
+            }
+        }
+        try await handler(stuck, uploaded: uploaded).send(try job(payload), media: media)
+        #expect(uploaded.ids.withLock { $0 } == ["E"])
+    }
+
+    /// Replacing, and Jellyfin refuses the new file for good: the old one is still there.
+    @Test func aRefusedReplacementKeepsTheOldFile() async throws {
+        let item = Data(#"{"Id":"E","Name":"Ep","Type":"Episode","MediaSources":[{"Id":"M","MediaStreams":[{"Index":3,"Type":"Subtitle","Language":"jpn","Codec":"subrip","IsExternal":true,"Path":"/m/ep.ja.srt"}]}]}"#.utf8)
+        let payload = try JSONEncoder().encode(JellyfinSubtitlePayload(itemId: "E", format: "srt", replacesPath: "/m/ep.ja.srt"))
+        let transport = StubTransport { request in
+            switch request.httpMethod {
+            case "GET": (200, item)
+            case "POST": (400, Data())
+            default: (204, Data())
+            }
+        }
+        await #expect(throws: OutboxPermanentFailure.self) {
+            try await handler(transport).send(try job(payload), media: [(JellyfinSubtitleHandler.mediaField, try file())])
+        }
+        #expect(!transport.requests.contains { $0.httpMethod == "DELETE" })
     }
 
     @Test func olderJobsWithoutReplacingDecode() throws {
