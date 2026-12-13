@@ -190,6 +190,9 @@ public struct SettingsStatusCard: View {
                 if let error = environment.startupError {
                     Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.red)
                 }
+                if let problem = environment.sharedSetupProblem {
+                    Label(problem, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                }
                 Label(headline, systemImage: headlineSymbol)
                     .font(.headline)
                     .foregroundStyle(failing.isEmpty ? .primary : Color.orange)

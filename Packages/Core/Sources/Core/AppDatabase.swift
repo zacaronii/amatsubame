@@ -19,6 +19,9 @@ public final class AppDatabase: Sendable {
         let url = directory.appending(path: "app.sqlite")
         var configuration = configuration
         configuration.observesSuspensionNotifications = shared
+        // Another process (another app sharing the setup, Hiku's extension) may be writing: wait
+        // for it a little instead of failing at once, often silently.
+        configuration.busyMode = .timeout(Self.busyTimeout)
         return try AppDatabase(DatabasePool(path: url.path, configuration: configuration))
     }
 
@@ -49,6 +52,9 @@ public final class AppDatabase: Sendable {
             continuation.onTermination = { _ in cancellable.cancel() }
         }
     }
+
+    /// How long a write waits for another process's lock before failing.
+    static let busyTimeout: TimeInterval = 2
 
     public static func inMemory() throws -> AppDatabase {
         try AppDatabase(DatabaseQueue(configuration: configuration))
