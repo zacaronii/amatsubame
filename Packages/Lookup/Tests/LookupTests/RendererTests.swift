@@ -14,9 +14,16 @@ import Testing
         // A key is an attribute name: one with a space, quote or `=` could add its own attributes.
         let html = renderer.render(glossaryJSON: json([[
             "type": "structured-content",
-            "content": ["tag": "span", "data": ["x onmouseover=alert(1) y": "v", "a\"b": "v", "ok-key2": "kept"], "content": "word"],
+            "content": ["tag": "span", "data": [
+                "x onmouseover=alert(1) y": "v", "a\"b": "v", "c'd": "v", "e<f": "v", "g/h": "v", "i\tj": "v",
+                "ok-key2": "kept", "用例囲み-g": "kept", "snake_key": "kept",
+            ], "content": "word"],
         ]]))
         #expect(html.contains(#"data-sc-ok-key2="kept""#))
+        // Japanese dictionaries' stylesheets (and Lapis's card CSS) select on keys like these.
+        #expect(html.contains(#"data-sc用例囲み-g="kept""#))
+        #expect(html.contains(#"data-sc-snake_key="kept""#))
+        for refused in ["c'd", "e<f", "g/h", "i\tj"] { #expect(!html.contains(refused)) }
         #expect(!html.contains("onmouseover"))
         #expect(!html.contains(#"a"b"#))
     }

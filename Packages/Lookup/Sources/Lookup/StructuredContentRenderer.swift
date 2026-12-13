@@ -132,8 +132,8 @@ public struct StructuredContentRenderer: Sendable {
         var attributes = "class=\"gloss-sc-\(tag)\"" + extraAttributes
         if let lang = object["lang"] as? String { attributes += " lang=\"\(HTML.escape(lang))\"" }
         if let data = object["data"] as? [String: Any] {
-            // A key becomes an attribute name, so only plain ones: a space, quote or `=` in it
-            // would let a dictionary add attributes of its own (event handlers).
+            // A key becomes an attribute name: a space, quote or `=` in it would let a dictionary
+            // add attributes of its own (event handlers).
             for (key, value) in data.sorted(by: { $0.key < $1.key }) where Self.isPlainDataKey(key) {
                 let name = "sc" + key.prefix(1).uppercased() + key.dropFirst()
                 attributes += " data-\(HTML.kebab(name))=\"\(HTML.escape("\(value)"))\""
@@ -150,8 +150,12 @@ public struct StructuredContentRenderer: Sendable {
         return "<\(tag) \(attributes)>\(content(object["content"]))</\(tag)>"
     }
 
+    /// Any key an attribute name can hold: Japanese dictionaries' stylesheets select on keys like
+    /// `用例囲み-g`. Refused: whitespace, control characters and `" ' < > / =`.
     static func isPlainDataKey(_ key: String) -> Bool {
-        !key.isEmpty && key.unicodeScalars.allSatisfy { $0.isASCII && ($0.properties.isAlphabetic || ("0"..."9").contains($0) || $0 == "-") }
+        !key.isEmpty && !key.unicodeScalars.contains { scalar in
+            scalar.properties.isWhitespace || scalar.properties.generalCategory == .control || "\"'<>/=".unicodeScalars.contains(scalar)
+        }
     }
 
     /// The style properties Yomitan allows; numeric margins are in em.
