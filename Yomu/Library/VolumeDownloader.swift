@@ -232,10 +232,14 @@ final class VolumeDownloader {
     /// Every page and the page sizes, pinned so the cache never evicts them.
     private func downloadPages(id: Int64, chapterId: Int, count: Int) async throws {
         _ = try await pages.dimensions(chapterId: chapterId)
+        // Paused or deleted during each fetch: nothing pinned after it. A deleted volume's pages
+        // were removed; pinning the one that came in meanwhile would keep it for good, in no list.
+        if stopped.contains(id) { return }
         try pageCache.setPinned(chapterId: chapterId, true)
         for page in 0..<count {
             if stopped.contains(id) { return }
             _ = try await pages.pageData(chapterId: chapterId, page: page)
+            if stopped.contains(id) { return }
             // Pin as we go, so a long volume can't push its own first pages out.
             try pageCache.setPinned(chapterId: chapterId, true)
             let bytes = Int64(try pageCache.bytes(chapterId: chapterId))
