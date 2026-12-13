@@ -79,8 +79,8 @@ import Testing
 
     func item(_ episode: String) -> UpNextItem { UpNextItem(itemId: "show", episodeId: episode, title: episode, showTitle: "番組") }
 
-    func send(_ handler: AudiobookshelfUpNextHandler, _ episodes: [String]) async throws {
-        let payload = AudiobookshelfUpNextPayload(libraryId: "lib", items: episodes.map(item))
+    func send(_ handler: AudiobookshelfUpNextHandler, _ episodes: [String], base: [String]? = nil) async throws {
+        let payload = AudiobookshelfUpNextPayload(libraryId: "lib", items: episodes.map(item), base: base?.map(item))
         try await handler.send(OutboxJob(id: 1, kind: .audiobookshelfUpNext, coalesceKey: payload.coalesceKey, payload: try JSONEncoder().encode(payload),
                                          state: .inFlight, attempts: 0, lastError: nil, nextAttemptAt: date, createdAt: date, updatedAt: date), media: [])
     }
@@ -110,6 +110,27 @@ import Testing
         server.log.withLock { $0.removeAll() }
         try await send(handler, ["d", "a", "c"])
         #expect(server.log.withLock { $0 }.allSatisfy { $0.hasPrefix("GET") })
+    }
+
+    /// Another device changed the playlist since this one last had it: its additions stay (at
+    /// the end) and its removals hold, alongside what changed here.
+    @Test func otherDevicesChangesSurviveThisOnes() async throws {
+        let (server, handler, store) = try setUp()
+        try await send(handler, ["a", "b"])
+        let id = try #require(try store.playlistId(libraryId: "lib"))
+        // Elsewhere: x added, b played (removed).
+        server.playlists.withLock { $0[id]!.items = [["libraryItemId": "show", "episodeId": "a"], ["libraryItemId": "show", "episodeId": "x"]] }
+        // Here, from [a, b]: c added at the front, a removed.
+        try await send(handler, ["c", "b"], base: ["a", "b"])
+        #expect(server.items(id) == ["c", "x"])
+    }
+
+    @Test func aQueueChangedOnlyHereIsTheList() async throws {
+        let (server, handler, store) = try setUp()
+        try await send(handler, ["a", "b"])
+        let id = try #require(try store.playlistId(libraryId: "lib"))
+        try await send(handler, ["b", "a", "c"], base: ["a", "b"])
+        #expect(server.items(id) == ["b", "a", "c"])
     }
 
     /// The whole queue replaced: the new items go in first, so the playlist never empties

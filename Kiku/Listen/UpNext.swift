@@ -94,11 +94,15 @@ extension KikuEnvironment {
     func refreshUpNext() async {
         reloadUpNext()
         guard let client = audiobookshelfClient() else { return }
-        let waiting = Set(((try? common.outbox.jobs(states: [.pending, .inFlight, .failed])) ?? [])
-            .filter { $0.kind == .audiobookshelfUpNext }.compactMap(\.coalesceKey))
+        let waiting = {
+            Set(((try? self.common.outbox.jobs(states: [.pending, .inFlight, .failed])) ?? [])
+                .filter { $0.kind == .audiobookshelfUpNext }.compactMap(\.coalesceKey))
+        }
         for podcasts in library.libraries where podcasts.mediaType == .podcast {
             let id = podcasts.id
-            guard !waiting.contains(AudiobookshelfUpNextPayload(libraryId: id, items: []).coalesceKey) else { continue }
+            let key = AudiobookshelfUpNextPayload(libraryId: id, items: []).coalesceKey
+            guard !waiting().contains(key) else { continue }
+            let before = upNext[id] ?? []
             var playlist: AudiobookshelfPlaylist?
             if let known = try? upNextStore.playlistId(libraryId: id) {
                 playlist = try? await client.playlist(id: known)
@@ -114,14 +118,22 @@ extension KikuEnvironment {
                 return UpNextItem(itemId: item.libraryItemId, episodeId: episodeId,
                                   title: item.title ?? known?.title ?? "", showTitle: item.showTitle ?? known?.showTitle ?? "")
             }
+            // Changed here while the server answered: that change wins, and goes out next.
+            guard !waiting().contains(key), ((try? upNextStore.all()[id]) ?? []) == before else { continue }
             try? upNextStore.set(items, libraryId: id)
         }
         reloadUpNext()
     }
 
     private func changedUpNext(_ list: [UpNextItem], libraryId: String) {
+        // The list this change started from: a waiting change's own base, else the list as it was
+        // (as last refreshed from or sent to the server). The handler keeps other devices' changes.
+        let key = AudiobookshelfUpNextPayload(libraryId: libraryId, items: []).coalesceKey
+        let waiting = ((try? common.outbox.jobs(states: [.pending])) ?? [])
+            .first { $0.kind == .audiobookshelfUpNext && $0.coalesceKey == key }
+        let base = waiting.map { (try? $0.decodePayload(AudiobookshelfUpNextPayload.self))?.base } ?? (upNext[libraryId] ?? [])
         reloadUpNext()
-        let payload = AudiobookshelfUpNextPayload(libraryId: libraryId, items: list)
+        let payload = AudiobookshelfUpNextPayload(libraryId: libraryId, items: list, base: base)
         try? common.outbox.enqueue(payload, kind: .audiobookshelfUpNext, coalesceKey: payload.coalesceKey)
         common.syncNow(retryWaiting: false)
     }

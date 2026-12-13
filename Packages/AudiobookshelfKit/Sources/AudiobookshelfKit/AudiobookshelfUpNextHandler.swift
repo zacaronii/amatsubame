@@ -2,20 +2,39 @@ import Core
 import Foundation
 
 /// Kiku's Up Next for one podcast library, queued in the outbox as the whole list (coalesced
-/// per library: only the latest matters).
+/// per library: only the latest matters), with the list it was changed from.
 public struct AudiobookshelfUpNextPayload: Codable, Equatable, Sendable {
     public var libraryId: String
     public var items: [UpNextItem]
+    /// The list as this device last had it from (or sent to) the server, before the changes in
+    /// `items`: what was added or removed here is told from what other devices did meanwhile.
+    /// Nil in jobs from before: `items` is then the whole list.
+    public var base: [UpNextItem]?
 
-    public init(libraryId: String, items: [UpNextItem]) {
+    public init(libraryId: String, items: [UpNextItem], base: [UpNextItem]? = nil) {
         self.libraryId = libraryId
         self.items = items
+        self.base = base
+    }
+
+    /// What the playlist should hold, from what it holds now (`server`): this device's list, less
+    /// what another device removed since `base`, plus what another device added (at the end), less
+    /// what was removed here. Without a base, this device's list.
+    public func merged(with server: [AudiobookshelfPlaylist.Item]) -> [AudiobookshelfPlaylist.Item] {
+        let local = items.map { AudiobookshelfPlaylist.Item(libraryItemId: $0.itemId, episodeId: $0.episodeId) }
+        guard let base else { return local }
+        let before = Set(base.map { AudiobookshelfPlaylist.Item(libraryItemId: $0.itemId, episodeId: $0.episodeId) })
+        let now = Set(server), here = Set(local)
+        var result = local.filter { now.contains($0) || !before.contains($0) }
+        for item in server where !before.contains(item) && !here.contains(item) && !result.contains(item) { result.append(item) }
+        return result
     }
 
     public var coalesceKey: String { "abs-upnext:\(libraryId)" }
 }
 
-/// Makes the library's "Up Next" playlist on Audiobookshelf hold the queued list, in order.
+/// Makes the library's "Up Next" playlist on Audiobookshelf hold the queued list, in order,
+/// merged with what other devices changed since (`AudiobookshelfUpNextPayload.merged`).
 /// The playlist is the one Kiku made (its id kept here), else one of the user's own named
 /// "Up Next" in that library, else a new one. Audiobookshelf deletes a playlist when its last
 /// item goes and only reorders the same items, so new items go in before old ones come out,
@@ -59,12 +78,13 @@ public struct AudiobookshelfUpNextHandler: OutboxHandler {
 
     private func apply(_ payload: AudiobookshelfUpNextPayload, client: AudiobookshelfClient) async throws(ConnectionError) {
         let library = payload.libraryId
-        let wanted = payload.items.map { AudiobookshelfPlaylist.Item(libraryItemId: $0.itemId, episodeId: $0.episodeId) }
         var playlist: AudiobookshelfPlaylist?
         if let id = try? store.playlistId(libraryId: library) { playlist = try await client.playlist(id: id) }
         if playlist == nil {
             playlist = try await client.playlists(libraryId: library).first { $0.name == Self.playlistName }
         }
+        // Other devices' changes since this one's base stay (the whole list would undo them).
+        let wanted = payload.merged(with: playlist?.items ?? [])
         guard let playlist else {
             guard !wanted.isEmpty else { return }
             let made = try await client.createPlaylist(libraryId: library, name: Self.playlistName, items: wanted)
