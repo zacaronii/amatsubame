@@ -299,6 +299,14 @@ import Testing
         #expect(defaults.dictionary(forKey: "bundledDictionaries.failures") == nil)
     }
 
+    /// Known and Ignore show in Safari's popup once AnkiConnect is set up, as in the apps.
+    @Test func knownAndIgnoreShowOnceAnkiIsSetUp() async throws {
+        let service = try makeService(dictionary: Self.eat)
+        try service.common.accounts.save(ServerAccount(kind: .anki, baseURL: URL(string: "http://anki.local:8765")!))
+        let lookup = await service.handle(["action": "lookup", "text": "食べた", "offset": 0])
+        #expect((lookup["html"] as? String)?.contains(#"data-action="known""#) == true)
+    }
+
     @Test func ankiIsCheckedBeforeItsSaved() async throws {
         let down = try makeService(dictionary: Self.eat)
         #expect(await down.handle(["action": "saveAnki", "url": "anki.local:8765"])["error"] != nil)

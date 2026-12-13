@@ -164,6 +164,9 @@ public final class BrowserService {
     /// Imports the bundled dictionaries the first time, then loads them; afterwards reloads
     /// if another app changed them. Returns how long it took (nil when nothing to do).
     func prepare() async throws -> Int? {
+        // Known and Ignore show while words are marked, which needs AnkiConnect (as in the
+        // apps, whose environment keeps this current). It may have been set up in the app since.
+        common.mining.ankiConnected = (try? common.accounts.account(.anki)) != nil
         if isReady {
             let current = try library.dictionaries()
             guard current != loaded else { return nil }
