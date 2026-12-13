@@ -28,6 +28,20 @@ import Testing
         #expect(!html.contains(#"a"b"#))
     }
 
+    @Test func aQuoteOrBracketJoinedToAnotherScalarIsStillEscaped() {
+        // Swift makes `"` + U+0301 and U+0600 + `<` single Characters unequal to the plain ones.
+        let html = renderer.render(glossaryJSON: json([[
+            "type": "structured-content",
+            "content": ["tag": "span", "title": "x\"\u{301} onmouseover=alert(1) y", "content": "\u{600}<img src=x onerror=alert(2)>"],
+        ]]))
+        let rawQuote = "\"\u{301}", rawBracket = "\u{600}<"
+        let hasRawQuote = html.contains(rawQuote), hasRawBracket = html.contains(rawBracket)
+        #expect(hasRawQuote == false)
+        #expect(hasRawBracket == false)
+        #expect(html.contains("&quot;\u{301}"))
+        #expect(html.contains("\u{600}&lt;img"))
+    }
+
     @Test func plainStringDefinitionsAreEscaped() {
         #expect(renderer.render(glossaryJSON: json(["a <b> & c"])) == #"<div class="gloss-content">a &lt;b&gt; &amp; c</div>"#)
     }

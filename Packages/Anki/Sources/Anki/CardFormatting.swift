@@ -130,10 +130,19 @@ public enum CardFormatting {
         return stripped.isEmpty ? gloss.trimmingCharacters(in: .whitespaces) : stripped
     }
 
+    /// By scalar, not Character: Swift joins `"` + U+0301 or U+0600 + `<` into one Character
+    /// that isn't equal to the plain one, but Anki's HTML still sees the quote or bracket.
     public static func escape(_ text: String) -> String {
-        text.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
-            .replacingOccurrences(of: "\"", with: "&quot;")
+        var result = String.UnicodeScalarView()
+        for scalar in text.unicodeScalars {
+            switch scalar {
+            case "&": result.append(contentsOf: "&amp;".unicodeScalars)
+            case "<": result.append(contentsOf: "&lt;".unicodeScalars)
+            case ">": result.append(contentsOf: "&gt;".unicodeScalars)
+            case "\"": result.append(contentsOf: "&quot;".unicodeScalars)
+            default: result.append(scalar)
+            }
+        }
+        return String(result)
     }
 }

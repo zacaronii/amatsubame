@@ -145,6 +145,11 @@ import Testing
         #expect(CardFormatting.furigana(expression: "食べる", reading: "たべる") == "食[た]べる")
     }
 
+    @Test func escapingWorksScalarByScalar() {
+        #expect(CardFormatting.escape("\u{600}<b>") == "\u{600}&lt;b&gt;")
+        #expect(CardFormatting.escape("\"\u{301}") == "&quot;\u{301}")
+    }
+
     @Test func readerCardsLeaveSentenceAudioEmpty() throws {
         let result = try AnkiNoteBuilder.note(for: card, mapping: AnkiSettings.lapisFields, fieldNames: lapisFields,
                                               pictureFile: nil, audioFile: nil)
