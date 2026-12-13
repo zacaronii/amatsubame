@@ -26,9 +26,11 @@ Kaku only reads from Audiobookshelf and Jellyfin; it never changes anything on t
 - For each one it downloads the audio, transcribes it, saves the transcript and deletes the audio.
 - If an episode's audio file changes, it's transcribed again. A failed job is retried twice, then
   waits until something asks for it again. While Audiobookshelf or Jellyfin isn't answering, their
-  jobs simply wait, and go on when it's back.
-- A new transcript never replaces a good one with an empty or cut-off one: the old one stays, and the
-  job is listed under **Problems** with the reason.
+  jobs simply wait, and go on when it's back. They also wait out a full disk or a GPU without free
+  memory.
+- A new transcript doesn't replace a good one when it's empty or misses much of it: the old one stays,
+  and the job is listed under **Problems** with the reason. **Transcribe Again** takes the new one
+  anyway, and the replaced one is kept beside it on the server (`.json.old`).
 - Whisper loads on the first job and is unloaded after 10 minutes with nothing to do, giving the GPU
   memory back to anything else that uses it.
 
