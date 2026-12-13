@@ -647,8 +647,9 @@ final class PlaybackModel: Identifiable, LineLookupHost {
         if index != currentIndex { currentIndex = index }
         if audio.isPlaying, let lastTick {
             let step = time - lastTick
-            // Only real playback counts (not seeks), at any speed.
-            if step > 0, step < 1.5 { unlogged += 0.25 }
+            // Only real playback counts (not seeks), at any speed, as the time it took: the
+            // ticks come every quarter second of the audio, so twice as often at 2×.
+            if step > 0, step < 1.5 { unlogged += step / Double(max(audio.rate, 0.1)) }
         }
         lastTick = time
         if unlogged >= 10 { flushListening() }
