@@ -87,10 +87,12 @@ public actor WordScanner {
                 )
                 var results: UnsafePointer<hd_lookup_result>?
                 var count = 0
-                guard let handle = hd_lookup_run_with_options(lookup, textPointer, 8, 12, &options, &results, &count), count > 0 else {
+                guard let handle = hd_lookup_run_with_options(lookup, textPointer, 8, 12, &options, &results, &count) else {
                     return nil
                 }
+                // Freed with no matches too.
                 defer { hd_lookup_results_free(handle) }
+                guard count > 0 else { return nil }
                 // Results are ordered by frequency; the first of the longest wins.
                 var best = results![0]
                 for index in 1..<count where results![index].matched.len > best.matched.len { best = results![index] }
