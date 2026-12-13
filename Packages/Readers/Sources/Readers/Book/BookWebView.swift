@@ -82,8 +82,9 @@ enum BookWebEvent: Equatable {
     /// `section`: the spine index the page was loaded as (nil from a page loaded without one).
     case position(page: Int, pages: Int, xpath: String, vertical: Bool, characters: Int, sectionCharacters: Int, moved: Bool,
                   atEnd: Bool = false, section: Int? = nil)
-    /// Paging went past the start or end of the section.
-    case edge(forward: Bool)
+    /// Paging went past the start or end of the section. `section`: the spine index the page was
+    /// loaded as (nil from a page loaded without one).
+    case edge(forward: Bool, section: Int? = nil)
     /// A character was tapped: its block's text, the character's offset, and where it is.
     case tap(text: String, offset: Int, rect: CGRect)
     /// A tap that hit no text, in page coordinates.
@@ -171,6 +172,8 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
     /// Loads a section and positions it once laid out. `at` is a JS value: 'start', 'end', {xpath}, {fragment}.
     func load(_ url: URL, settings: [String: Any], at position: String) {
         pendingOpen = (settings, position)
+        // The page being left doesn't turn (or report an edge) while the new one loads.
+        run("window.bookReader?.hold()")
         webView.load(URLRequest(url: url))
     }
 
@@ -279,7 +282,7 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
                               sectionCharacters: Int(number("total")), moved: body["moved"] as? Bool ?? false,
                               atEnd: body["atEnd"] as? Bool ?? false, section: (body["section"] as? NSNumber)?.intValue))
         case "edge":
-            onEvent(.edge(forward: body["direction"] as? String == "next"))
+            onEvent(.edge(forward: body["direction"] as? String == "next", section: (body["section"] as? NSNumber)?.intValue))
         case "tap":
             guard let text = body["text"] as? String, let offset = body["offset"] as? Int else { return }
             let rect = body["rect"] as? [String: Any]

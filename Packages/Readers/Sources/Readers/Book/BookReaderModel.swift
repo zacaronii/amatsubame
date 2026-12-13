@@ -282,7 +282,7 @@ public final class BookReaderModel {
         if section != sectionCount - 1 { finishedHere = false }
         // The place reported next is this section's (until then there's none: not the last one's).
         currentXPath = nil
-        loadingSince = .now
+        isLoadingSection = true
         openedAt = position.script
         askedPlace = position
         // The page tells which section it is in its reports: the last one's page lives on until
@@ -296,15 +296,12 @@ public final class BookReaderModel {
     /// (even after the load, before the first position) opens it there again, not at its start.
     private(set) var askedPlace: Position?
 
-    /// When a section began loading, until its page says it's ready (nil: shown). Meanwhile the
-    /// page still showing is the last section's: a turn there would report its edge again and
-    /// skip a section (or mark the book read), and its place would be taken for the new
-    /// section's. Not past a few seconds, so a load that never answers doesn't stop paging.
-    var loadingSince: Date?
-
-    var isLoadingSection: Bool {
-        loadingSince.map { Date.now.timeIntervalSince($0) < 3 } ?? false
-    }
+    /// From a section's load until its page says it's ready (or the load fails). Meanwhile the
+    /// page still showing is the last section's, and then the new one is waiting for its fonts
+    /// and pictures: turns aren't taken, however long that lasts. BookReader.js holds them too
+    /// (the page being left, and the new one until it has pages), and its edges say which
+    /// section they're from, so one from the section before is never taken for this one's.
+    var isLoadingSection = false
 
     var jsSettings: [String: Any] {
         let theme = settings.theme == .system ? (prefersDark ? "dark" : "light") : settings.theme.rawValue
@@ -509,8 +506,8 @@ public final class BookReaderModel {
                                       characters: (1...Self.pageCharacterLimit).contains(gained) ? gained : 0)
                 noteGoalReached()
             }
-        case .edge(let forward):
-            guard !isLoadingSection else { return }
+        case let .edge(forward, section):
+            guard !isLoadingSection, section == nil || section == spineIndex else { return }
             hasMoved = true
             if forward {
                 if spineIndex + 1 < sectionCount {
@@ -547,7 +544,7 @@ public final class BookReaderModel {
                 open(section: index, at: fragment.map { .fragment($0) } ?? .start)
             }
         case .ready:
-            loadingSince = nil
+            isLoadingSection = false
             Task { await markWords() }
             showMarks()
             // A new section loaded while auto-scrolling (it reached the last one's end): on.
@@ -573,7 +570,7 @@ public final class BookReaderModel {
                 }
             }
         case .failed(let message):
-            loadingSince = nil
+            isLoadingSection = false
             showMessage(message)
         case .processEnded(let opening):
             // WebKit's page process ended (memory pressure): the same section again, where it was

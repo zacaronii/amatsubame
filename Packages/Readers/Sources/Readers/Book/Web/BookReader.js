@@ -326,16 +326,26 @@
     return state.page >= state.pages.length - step();
   }
 
+  /// Turns are taken only once the section has pages: opening waits for its fonts and pictures
+  /// first, however long that takes, and a turn meanwhile would go past its edge (skipping the
+  /// section, or marking the book read in the last one). `held`: Swift is loading another
+  /// section in this page's place, so this one doesn't turn any more either.
+  let held = false;
+  const turnable = () => !held && state.pages.length > 0;
+  function hold() { held = true; autoScroll(0); }
+
   function next() {
+    if (!turnable()) return;
     state.moved = true;
     if (state.page + step() < state.pages.length) showPage(state.page + step());
-    else post({kind: 'edge', direction: 'next'});
+    else post({kind: 'edge', direction: 'next', section: state.settings.section});
   }
 
   function previous() {
+    if (!turnable()) return;
     state.moved = true;
     if (state.page > 0) showPage(spreadStart(Math.max(state.page - step(), 0)));
-    else post({kind: 'edge', direction: 'previous'});
+    else post({kind: 'edge', direction: 'previous', section: state.settings.section});
   }
 
   /// The facing page: shows page `index` of this section, or a blank page past its end (a
@@ -634,8 +644,9 @@
         dwellSpent += seconds;
         if (scrolledThisSection || dwellSpent >= dwell) {
           autoScroll(0);
+          if (!turnable()) return;
           report();
-          post({kind: 'edge', direction: 'next'});
+          post({kind: 'edge', direction: 'next', section: state.settings.section});
           return;
         }
       } else {
@@ -1182,7 +1193,7 @@
     return {xpath: currentXPath(), text: text.slice(0, 40)};
   }
 
-  window.bookReader = {open, update, repaint, next, previous, follow, currentXPath, resolveXPath, xpathTo, audit,
+  window.bookReader = {open, hold, update, repaint, next, previous, follow, currentXPath, resolveXPath, xpathTo, audit,
     highlight, clearHighlight,
     wordRuns, markWords, unmarkWords,
     marks: {show: showUserMarks, sentenceAt, markAt, pageStart},

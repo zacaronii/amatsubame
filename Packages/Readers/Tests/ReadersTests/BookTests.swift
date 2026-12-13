@@ -561,11 +561,27 @@ enum TestEpub {
                 "not read to the end")
     }
 
-    @Test func aLoadThatNeverAnswersDoesntStopPaging() throws {
+    /// However long the next section takes to open (its pictures), a late edge from the section
+    /// before isn't this one's: no time limit lets it through.
+    @Test func anEdgeFromTheSectionBeforeIsNeverTakenForThisOnes() throws {
         let (model, _) = try model()
-        model.handle(.edge(forward: true))
-        model.loadingSince = .now.addingTimeInterval(-5)
-        model.handle(.edge(forward: true))
+        model.handle(.edge(forward: true, section: 0))
+        #expect(model.spineIndex == 1)
+        model.handle(.edge(forward: true, section: 0))
+        #expect(model.spineIndex == 1, "while it loads")
+        model.handle(.ready)
+        model.handle(.edge(forward: true, section: 0))
+        #expect(model.spineIndex == 1, "after it's shown too")
+        model.handle(.edge(forward: true, section: 1))
+        #expect(model.spineIndex == 2, "its own edge turns on")
+    }
+
+    /// A load that fails lets paging go on (the reader shows the message, and turning can retry).
+    @Test func aFailedLoadDoesntStopPaging() throws {
+        let (model, _) = try model()
+        model.handle(.edge(forward: true, section: 0))
+        model.handle(.failed("gone"))
+        model.handle(.edge(forward: true, section: 1))
         #expect(model.spineIndex == 2)
     }
 }
