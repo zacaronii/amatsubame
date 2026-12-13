@@ -101,6 +101,40 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         #expect(updater.lastResult == "Everything is up to date.")
     }
 
+    func installedUpdatable(_ library: DictionaryLibrary) async throws -> DictionaryRecord {
+        let old = try await library.importDictionary(at: try terms("Freq", revision: "1")).dictionary
+        try await library.saveSource(DictionarySource(dictionaryId: old.id, indexUrl: index, isUpdatable: true))
+        return old
+    }
+
+    func writeLock(_ library: DictionaryLibrary, _ contents: String) throws {
+        try FileManager.default.createDirectory(at: library.directory, withIntermediateDirectories: true)
+        try Data(contents.utf8).write(to: library.directory.appending(path: ".update-lock"))
+    }
+
+    @Test func aLockThisAppLeftWhenItStoppedDoesntBlockCheckNow() async throws {
+        let library = library()
+        _ = try await installedUpdatable(library)
+        // A lock from this app's earlier run (it stopped mid-update), minutes old.
+        try writeLock(library, "\(ProcessInfo.processInfo.processName) 99999")
+        let updater = updater(library)
+        serve(revision: "2", zip: try frequency("Freq", revision: "2"))
+        await updater.checkForUpdates()
+        #expect(try library.dictionaries().first?.revision == "2")
+        #expect(updater.lastResult == "Updated Freq.")
+    }
+
+    @Test func checkNowSaysWhenAnotherAppIsUpdating() async throws {
+        let library = library()
+        _ = try await installedUpdatable(library)
+        try writeLock(library, "SomeOtherApp 99999")
+        let updater = updater(library)
+        StubURLProtocol.requests = []
+        await updater.checkForUpdates()
+        #expect(StubURLProtocol.requests.isEmpty)
+        #expect(updater.lastResult == "Another app is updating the dictionaries. Try again in a few minutes.")
+    }
+
     @Test func aDownloadStillOnTheOldRevisionIsntTriedAgain() async throws {
         let library = library()
         let old = try await library.importDictionary(at: try terms("Freq", revision: "1")).dictionary

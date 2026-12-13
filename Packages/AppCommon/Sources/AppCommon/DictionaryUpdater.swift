@@ -230,7 +230,10 @@ public final class DictionaryUpdater {
             guard autoUpdate, reachability.isOnline, !reachability.isExpensive else { return }
             if let last = lastCheck, Date().timeIntervalSince(last) < Self.checkInterval { return }
         }
-        guard takeLock() else { return }
+        guard takeLock() else {
+            if !automatic { lastResult = "Another app is updating the dictionaries. Try again in a few minutes." }
+            return
+        }
         defer { releaseLock() }
         isChecking = true
         defer { isChecking = false }
@@ -309,10 +312,20 @@ public final class DictionaryUpdater {
         (try? FileManager.default.attributesOfItem(atPath: lockFile.path(percentEncoded: false)))?[.modificationDate] as? Date
     }
 
+    /// The lock names its app and process ("Yomu 1234"). One this app left in an earlier run (it
+    /// stopped mid-update) doesn't count: the same app can't be updating in another process.
     private func takeLock() -> Bool {
-        if let date = lockDate(), Date().timeIntervalSince(date) < Self.lockLifetime { return false }
+        let process = ProcessInfo.processInfo
+        if let date = lockDate(), Date().timeIntervalSince(date) < Self.lockLifetime {
+            let holder = (try? String(contentsOf: lockFile, encoding: .utf8)) ?? ""
+            let ours = "\(process.processName) \(process.processIdentifier)"
+            // Older builds wrote the name alone.
+            let leftByThisApp = holder != ours && (holder == process.processName || holder.hasPrefix(process.processName + " "))
+            guard leftByThisApp else { return false }
+        }
         try? FileManager.default.createDirectory(at: library.directory, withIntermediateDirectories: true)
-        return FileManager.default.createFile(atPath: lockFile.path(percentEncoded: false), contents: Data(ProcessInfo.processInfo.processName.utf8))
+        return FileManager.default.createFile(atPath: lockFile.path(percentEncoded: false),
+                                              contents: Data("\(process.processName) \(process.processIdentifier)".utf8))
     }
 
     private func releaseLock() {
