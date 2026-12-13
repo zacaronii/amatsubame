@@ -184,6 +184,24 @@ enum TestEpub {
     }
 }
 
+extension BookRepositoryTests {
+    /// Clearing the cache while a book is open (the Mac's Settings window beside the reader)
+    /// keeps that book: its pictures and next sections still load from its folder.
+    @Test func clearingKeepsTheOpenBook() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "books-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let epub = try TestEpub.zip(TestEpub.files())
+        let repository = BookRepository(directory: directory) { _ in epub }
+        _ = try await repository.book(chapterId: 1)
+        _ = try await repository.book(chapterId: 2)
+        await repository.clear(keeping: 2)
+        #expect(await !repository.isDownloaded(chapterId: 1))
+        #expect(await repository.isDownloaded(chapterId: 2), "the open book stays")
+        await repository.clear(keeping: nil)
+        #expect(await !repository.isDownloaded(chapterId: 2))
+    }
+}
+
 @Suite struct BookProgressTests {
     @Test func newerPositionWinsAndFinishedBooksStartOver() {
         let date = Date(timeIntervalSince1970: 1_800_000_000)
