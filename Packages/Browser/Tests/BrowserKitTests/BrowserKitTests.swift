@@ -237,12 +237,26 @@ import Testing
         _ = await first.handle(["action": "status"])
         // Killed while setting up B (twice): the marker is left behind.
         defaults.set(items[1].lastPathComponent, forKey: "bundledDictionaries.attempting")
-        defaults.set([items[1].lastPathComponent: 1], forKey: "bundledDictionaries.failures")
+        defaults.set([items[1].lastPathComponent: 1], forKey: "bundledDictionaries.stops")
         let next = try service(root: root, defaults: defaults, bundled: items)
         let status = await next.handle(["action": "status"])
         #expect(try next.library.dictionaries().map(\.title) == ["A"])
         #expect(status["skipped"] as? [String] == ["B"])
         #expect((await next.handle(["action": "lookup", "text": "映画", "offset": 0])["html"] as? String)?.contains("movie") == true)
+    }
+
+    /// Counts kept before the double set-up was fixed may include failures that weren't: they're
+    /// forgotten, so a dictionary skipped by it is set up again.
+    @Test func skipsCountedBeforeTheDoubleSetUpFixAreForgotten() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "browser-\(UUID().uuidString)")
+        let defaults = UserDefaults(suiteName: "browser-\(UUID().uuidString)")!
+        let items = try Self.bundle([Self.titled("A", "映画", "movie")])
+        defaults.set([items[0].lastPathComponent: 2], forKey: "bundledDictionaries.failures")
+        let service = try service(root: root, defaults: defaults, bundled: items)
+        let status = await service.handle(["action": "status"])
+        #expect(try service.library.dictionaries().map(\.title) == ["A"])
+        #expect(status["skipped"] as? [String] == [])
+        #expect(defaults.object(forKey: "bundledDictionaries.failures") == nil, "the old count is cleared")
     }
 
     @Test func zipsStillWork() async throws {
@@ -296,7 +310,7 @@ import Testing
         #expect(a && b)
         #expect(try service.library.dictionaries().map(\.title) == ["Z"])
         // The second message didn't take the first one's setup for one that stopped the process.
-        #expect(defaults.dictionary(forKey: "bundledDictionaries.failures") == nil)
+        #expect(defaults.dictionary(forKey: "bundledDictionaries.stops") == nil)
     }
 
     /// Known and Ignore show in Safari's popup once AnkiConnect is set up, as in the apps.

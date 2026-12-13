@@ -29,7 +29,10 @@ public final class BrowserService {
     nonisolated(unsafe) let defaults: UserDefaults
     static let installedKey = "bundledDictionaries.installed"
     static let attemptingKey = "bundledDictionaries.attempting"
-    static let failuresKey = "bundledDictionaries.failures"
+    /// A new name: counts under the old one ("bundledDictionaries.failures") may hold failures
+    /// that weren't (two messages during the first set-up counted one), so they're dropped.
+    static let failuresKey = "bundledDictionaries.stops"
+    static let oldFailuresKey = "bundledDictionaries.failures"
     /// Built-in dictionaries that couldn't be set up on this device (twice), for the menu.
     public private(set) var skipped: [String] = []
 
@@ -216,6 +219,7 @@ public final class BrowserService {
     /// carries. One that stops the process twice is skipped.
     func syncBundled() async throws {
         var installed = defaults.dictionary(forKey: Self.installedKey) as? [String: String] ?? [:]
+        defaults.removeObject(forKey: Self.oldFailuresKey)
         var failures = defaults.dictionary(forKey: Self.failuresKey) as? [String: Int] ?? [:]
         if let attempting = defaults.string(forKey: Self.attemptingKey) {
             failures[attempting, default: 0] += 1
