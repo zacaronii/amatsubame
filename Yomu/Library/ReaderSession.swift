@@ -143,6 +143,14 @@ struct ReaderContainer: View {
             environment.autoDownloads.schedule(after: 10)
         }
         .focusedSceneValue(\.readerClose, closeReader)
+        #if os(macOS)
+        // Escape closes the reader like its Close button: closing elsewhere left the volume
+        // counted as open, so automatic downloads kept it and Clear Cache skipped it.
+        .onKeyPress(.escape) {
+            closeReader()
+            return .handled
+        }
+        #endif
         #if DEBUG
         .overlay(alignment: .topLeading) {
             Color.clear.frame(width: 1, height: 1)
