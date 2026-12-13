@@ -97,4 +97,29 @@ final class GatedTransport: HTTPTransport, @unchecked Sendable {
         #expect(model.subtitles?.cues.map(\.text) == ["ジマクの字幕"])
         #expect(model.usesLocalSubtitle)
     }
+    /// Quality changed while playing: the old stream's session is stopped, and its last moments
+    /// (mpv plays on until the new one loads) send no progress after that stop, which would
+    /// open the ended session again.
+    @Test func theOldStreamReportsNothingAfterAQualityChangeStopsIt() async throws {
+        let environment = PlayerEnvironment.preview()
+        let engine = FakeEngine()
+        let model = PlaybackModel(session: PlaybackSession(itemId: "A", title: "A"), environment: environment, engine: engine)
+        await model.openedForTests(try item("A"))
+        model.useServerForTests(JellyfinClient(baseURL: URL(string: "https://jellyfin.example.invalid")!,
+                                               identity: JellyfinClientIdentity(device: "d", deviceId: "i", version: "1")),
+                                streams: [], subtitleIndex: nil)
+        engine.hasStarted = true
+        engine.isPaused = false
+        for time in stride(from: 1.0, through: 5, by: 1) { engine.play(to: time, model) }
+        let quality = try #require(PlayerSettings.streamQualities.first { $0.bitrate != model.look.maxStreamBitrate })
+        model.chooseQuality(quality.bitrate)
+        // mpv still playing the old stream: a jump (which reports at once) and more time.
+        engine.seek(to: 60, model)
+        engine.play(to: 61, model)
+        let events = try environment.common.outbox.jobs(states: [.pending, .inFlight, .failed])
+            .filter { $0.kind == .jellyfinProgress }.sorted { ($0.id ?? 0) < ($1.id ?? 0) }
+            .map { try $0.decodePayload(JellyfinProgressPayload.self).event }
+        let stop = try #require(events.lastIndex(of: .stopped))
+        #expect(!events[(stop + 1)...].contains(.progress), "\(events)")
+    }
 }

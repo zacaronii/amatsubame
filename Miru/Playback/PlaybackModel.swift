@@ -2308,6 +2308,9 @@ final class PlaybackModel {
 
     private func report(_ event: JellyfinProgressPayload.Event, position: Double) {
         guard let item, let mediaSourceId, !session.isExtra else { return }
+        // The session was stopped (a quality change, or the app went away paused) and no new one
+        // has started: progress would open the ended one again on Jellyfin, at the old stream's time.
+        if event == .progress, !sessionStarted { return }
         let now = Date()
         let report = JellyfinProgressPayload(
             itemId: item.id, mediaSourceId: mediaSourceId, playSessionId: playSessionId,
