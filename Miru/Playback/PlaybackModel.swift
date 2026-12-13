@@ -429,7 +429,7 @@ final class PlaybackModel {
 
     /// Back to the app (or the small window closed): mpv takes over where picture in picture
     /// got to, playing if it was and the window wasn't closed with its ×.
-    private func endPictureInPicture(restored: Bool, failed: Bool) {
+    func endPictureInPicture(restored: Bool, failed: Bool) {
         guard pipState != .off, let pipHandoff else { return }
         let (time, wasPlaying) = pipHandoff.finish()
         self.pipHandoff = nil
@@ -438,12 +438,22 @@ final class PlaybackModel {
         engine.seek(to: time)
         if restored && wasPlaying { engine.setPaused(false) }
         if failed { showOSD("Picture in Picture couldn't start") }
-        saveProgress(.progress)
+        // mpv's seek lands later: until then its time is where picture in picture began.
+        saveProgress(.progress, at: time)
         // Closed while away, paused: the session ends as it would have.
-        if inBackground, engine.isPaused { endSessionInBackground() }
+        if inBackground, engine.isPaused { endSessionInBackground(at: time) }
     }
 
     func stopPictureInPicture() { pip.stop() }
+
+    #if DEBUG
+    /// Unit tests: picture in picture playing on `player`, as once its small window opened.
+    func pictureInPictureForTests(_ player: PiPPlayer) {
+        engine.setPaused(true)
+        pipHandoff = PictureInPictureHandoff(player: player) { _ in }
+        pipState = .on
+    }
+    #endif
 
     /// UITEST_PLAYER_PIP=<seconds>: picture in picture that many seconds after `start` (the
     /// menu's items can't be reached by a UI test); says why when it isn't offered.
@@ -853,7 +863,8 @@ final class PlaybackModel {
             item = saved.item
             playSessionId = nil
         }
-        guard session.itemId == opening else { return }
+        // Closed meanwhile: nothing starts (no stream, no Jellyfin session left behind).
+        guard session.itemId == opening, !isClosed else { return }
         guard let sourceId = source?.id ?? saved?.mediaSourceId else {
             error = "Jellyfin has no playable file for this item."
             return
@@ -883,7 +894,7 @@ final class PlaybackModel {
             } else {
                 showOSD("Couldn't get a lower quality: playing the original")
             }
-            guard session.itemId == opening else { return }
+            guard session.itemId == opening, !isClosed else { return }
         }
         self.item = item
         condensed = SeriesPlayerSetting.load(environment.common.database, seriesKey: item.seriesId ?? item.id).condensed
@@ -955,13 +966,14 @@ final class PlaybackModel {
             let japanese = JellyfinSubtitlePicker.japanese(in: streams)
             await loadSubtitles(japanese, client: client, item: item, sourceId: sourceId,
                                 audioIndex: streams.first { $0.isAudio && $0.isJapanese }?.ffmpegIndex(in: streams))
+            guard !isClosed else { return }
             // None on Jellyfin: Kaku may have transcribed it (asked for with the rest of a season).
             if japanese == nil, !session.isExtra { followKaku(itemId: item.id, applies: false) }
         } else {
             loadSavedSubtitles(itemId: item.id)
         }
         let loaded = await segmentsTask.value
-        guard self.item?.id == item.id else { return }
+        guard self.item?.id == item.id, !isClosed else { return }
         segments = loaded
         updateSegment()
         await resolveUpNext(client: client, item: item)
@@ -1204,8 +1216,9 @@ final class PlaybackModel {
         subtitleState = .loading
         do {
             let text = try await client.subtitleText(itemId: item.id, mediaSourceId: sourceId, index: stream.index)
-            // The next episode was started meanwhile: these lines aren't its.
-            guard self.item?.id == item.id else { return }
+            // The next episode was started meanwhile, or a file was picked on Jimaku (or come
+            // from Kaku): these lines aren't wanted any more.
+            guard self.item?.id == item.id, !usesLocalSubtitle else { return }
             let track = SubtitleTrack(srt: text)
             subtitles = track
             unshiftedSubtitles = track
@@ -1219,7 +1232,7 @@ final class PlaybackModel {
                     lines: TranscriptLines.mergingBuildUps(track.cues.map { ($0.start, $0.end, $0.text) }))
             }
         } catch {
-            guard self.item?.id == item.id else { return }
+            guard self.item?.id == item.id, !usesLocalSubtitle else { return }
             // Offline: fall back to a saved copy.
             loadSavedSubtitles(itemId: item.id, failure: error.localizedDescription)
         }
@@ -1369,6 +1382,8 @@ final class PlaybackModel {
             format = .srt
             text = try? await client.subtitleText(itemId: item.id, mediaSourceId: mediaSourceId, index: index)
         }
+        // The next episode was started meanwhile: this copy is the last one's.
+        guard self.item?.id == item.id else { return false }
         guard let text, !usesLocalSubtitle else { return usesLocalSubtitle }
         let offset = subtitleOffset
         try? environment.localSubtitles.save(LocalSubtitle(
@@ -2106,6 +2121,14 @@ final class PlaybackModel {
         await resolveUpNext(client: nil, item: item)
     }
 
+    /// Unit tests: a server to fetch subtitles from, with the item's streams and the Japanese
+    /// track on screen.
+    func useServerForTests(_ client: JellyfinClient, streams: [JellyfinMediaStream], subtitleIndex: Int?) {
+        self.client = client
+        mediaStreams = streams
+        subtitleStreamIndex = subtitleIndex
+    }
+
     /// UI tests: `UITEST_PLAYER_SEGMENTS="Intro:0:20,Outro:50:60"` for the local test video.
     private static func testSegments() -> [JellyfinMediaSegment] {
         (ProcessInfo.processInfo.environment["UITEST_PLAYER_SEGMENTS"] ?? "").split(separator: ",").compactMap { part in
@@ -2162,7 +2185,8 @@ final class PlaybackModel {
         NotificationCenter.default.post(name: .playbackDidClose, object: nil)
     }
 
-    private func saveProgress(_ event: JellyfinProgressPayload.Event) {
+    /// `position`: where playback is when mpv's time doesn't say yet (a seek still landing).
+    private func saveProgress(_ event: JellyfinProgressPayload.Event, at position: Double? = nil) {
         guard let item, !session.isExtra else { return }
         lastSaved = Date()
         // Nothing has played yet (still loading, or the stream failed): mpv's time reads 0, or the
@@ -2173,7 +2197,7 @@ final class PlaybackModel {
             return
         }
         let duration = engine.duration > 0 ? engine.duration : item.duration ?? 0
-        var position = engine.reachedEnd ? duration : engine.timePosition
+        var position = position ?? (engine.reachedEnd ? duration : engine.timePosition)
         #if os(iOS)
         // In picture in picture, AVPlayer is the one playing.
         if pipState == .on, let pipHandoff { position = pipHandoff.player.currentTime }
@@ -2189,6 +2213,76 @@ final class PlaybackModel {
         guard let ffIndex = engine.tracks.first(where: { $0.type == "audio" && $0.isSelected })?.ffIndex else { return nil }
         return mediaStreams.first { $0.isAudio && $0.ffmpegIndex(in: mediaStreams) == ffIndex }?.index
     }
+
+    // MARK: Audio session (iOS)
+
+    #if os(iOS)
+    /// Playing when a call (or another app's audio) took the sound: plays on after it, if the
+    /// system says so.
+    @ObservationIgnored private var resumesAfterInterruption = false
+
+    /// From `AVAudioSession.interruptionNotification`.
+    func audioInterrupted(_ notification: Notification) {
+        let info = notification.userInfo
+        guard let raw = info?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            // The app being suspended isn't someone else taking the sound.
+            if let reason = (info?[AVAudioSessionInterruptionReasonKey] as? UInt).flatMap(AVAudioSession.InterruptionReason.init),
+               reason == .appWasSuspended { return }
+            audioInterruptionBegan()
+        case .ended:
+            let options = AVAudioSession.InterruptionOptions(rawValue: info?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            Task { await audioInterruptionEnded(shouldResume: options.contains(.shouldResume)) }
+        @unknown default:
+            break
+        }
+    }
+
+    /// A call began: pause. (Picture in picture's AVPlayer pauses by itself.)
+    func audioInterruptionBegan() {
+        guard item != nil, !inPictureInPicture else { return }
+        resumesAfterInterruption = !engine.isPaused
+        if resumesAfterInterruption { engine.setPaused(true) }
+    }
+
+    /// The call ended: play on only if it was playing and the system says to.
+    func audioInterruptionEnded(shouldResume: Bool) async {
+        let resumes = resumesAfterInterruption
+        resumesAfterInterruption = false
+        guard resumes, shouldResume, item != nil, !isClosed, !inPictureInPicture else { return }
+        // The session may have been let go of during the call.
+        NowPlaying.prepareAudioSession()
+        // Ended while away: the paused session had ended, and starts again.
+        await remotePlay()
+    }
+
+    /// From `AVAudioSession.routeChangeNotification`.
+    func audioRouteChanged(_ notification: Notification) {
+        let info = notification.userInfo
+        guard let raw = info?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+        let previous = info?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+        audioRouteChanged(reason: reason, previousOutputs: previous?.outputs.map(\.portType) ?? [])
+    }
+
+    /// Headphones unplugged (or AirPods gone): pause, as other apps do, rather than carry on
+    /// out loud. (Picture in picture's AVPlayer pauses by itself.)
+    func audioRouteChanged(reason: AVAudioSession.RouteChangeReason, previousOutputs: [AVAudioSession.Port]) {
+        guard Self.pausesForRouteChange(reason: reason, previousOutputs: previousOutputs) else { return }
+        // Nor does a call ending start it again out loud.
+        resumesAfterInterruption = false
+        guard item != nil, !inPictureInPicture, !engine.isPaused else { return }
+        engine.setPaused(true)
+    }
+
+    /// Whether a route change pauses: the headphones (wired or Bluetooth) it played on went away.
+    nonisolated static func pausesForRouteChange(reason: AVAudioSession.RouteChangeReason, previousOutputs: [AVAudioSession.Port]) -> Bool {
+        let headphones: Set<AVAudioSession.Port> = [.headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP]
+        return reason == .oldDeviceUnavailable && previousOutputs.contains(where: headphones.contains)
+    }
+    #endif
 
     // MARK: Background
 
@@ -2216,18 +2310,65 @@ final class PlaybackModel {
         saveProgress(.stopped)
     }
 
-    private func endSessionInBackground() {
+    private func endSessionInBackground(at position: Double? = nil) {
         guard sessionStarted else { return }
         heartbeat?.cancel()
-        saveProgress(.stopped)
+        saveProgress(.stopped, at: position)
         wasInBackground = true
     }
 
     /// Play from AirPods or the Lock Screen: after a pause in the background the session had
     /// ended, so it starts again (with the "watched further elsewhere" check).
-    private func remotePlay() async {
+    /// In picture in picture the presses go to its player: mpv waits, paused, and playing it
+    /// too would play the sound twice. (While it starts, the hand-off decides.)
+    func remotePlay() async {
+        #if os(iOS)
+        if pipState != .off {
+            if pipState == .on, let pipHandoff {
+                pipHandoff.player.play(rate: Float(engine.speed))
+                updateNowPlaying()
+            }
+            return
+        }
+        #endif
         if wasInBackground { await returnedFromBackground(staysInBackground: true) }
         engine.setPaused(false)
+    }
+
+    /// Pause from AirPods or the Lock Screen.
+    func remotePause() {
+        #if os(iOS)
+        if pipState != .off {
+            pipHandoff?.player.pause()
+            updateNowPlaying()
+            return
+        }
+        #endif
+        engine.setPaused(true)
+    }
+
+    /// Play/pause from AirPods or the Lock Screen.
+    func remoteToggle() async {
+        #if os(iOS)
+        if pipState != .off {
+            if pipHandoff?.player.isPlaying == true { remotePause() } else { await remotePlay() }
+            return
+        }
+        #endif
+        if engine.isPaused { await remotePlay() } else { remotePause() }
+    }
+
+    /// Next line (AirPods double press). Not in picture in picture: mpv isn't showing.
+    func remoteNextLine() {
+        guard !inPictureInPicture else { return }
+        nextLine()
+    }
+
+    /// The line before, playing (AirPods triple press). Not in picture in picture, where it
+    /// would play mpv alongside the small window.
+    func remoteLineBefore() {
+        guard !inPictureInPicture else { return }
+        playLineBefore()
     }
 
     /// Back on screen: if this episode was watched further elsewhere meanwhile, move there
@@ -2263,13 +2404,10 @@ final class PlaybackModel {
     private func startNowPlaying() {
         nowPlaying.start(.init(
             play: { [weak self] in Task { await self?.remotePlay() } },
-            pause: { [weak self] in self?.engine.setPaused(true) },
-            toggle: { [weak self] in
-                guard let self else { return }
-                if self.engine.isPaused { Task { await self.remotePlay() } } else { self.engine.setPaused(true) }
-            },
-            nextLine: { [weak self] in self?.nextLine() },
-            lineBefore: { [weak self] in self?.playLineBefore() },
+            pause: { [weak self] in self?.remotePause() },
+            toggle: { [weak self] in Task { await self?.remoteToggle() } },
+            nextLine: { [weak self] in self?.remoteNextLine() },
+            lineBefore: { [weak self] in self?.remoteLineBefore() },
             seek: { [weak self] position in self?.engine.seek(to: position) }))
         updateNowPlaying()
     }
@@ -2277,9 +2415,14 @@ final class PlaybackModel {
     private func updateNowPlaying() {
         guard item != nil else { return }
         let lines = titleLines
+        var position = engine.timePosition
+        #if os(iOS)
+        // In picture in picture, AVPlayer is the one playing.
+        if pipState == .on, let pipHandoff { position = pipHandoff.player.currentTime }
+        #endif
         nowPlaying.update(title: lines.detail ?? lines.main, series: lines.detail == nil ? nil : lines.main,
                           duration: engine.duration > 0 ? engine.duration : item?.duration ?? 0,
-                          position: engine.timePosition, isPaused: engine.isPaused)
+                          position: position, isPaused: reportsPaused)
     }
 
     static func clock(_ seconds: Double) -> String {
@@ -2297,6 +2440,9 @@ final class PlaybackModel {
 
     private func report(_ event: JellyfinProgressPayload.Event, position: Double) {
         guard let item, let mediaSourceId, !session.isExtra else { return }
+        // The session was stopped (a quality change, or the app went away paused) and no new one
+        // has started: progress would open the ended one again on Jellyfin, at the old stream's time.
+        if event == .progress, !sessionStarted { return }
         let now = Date()
         let report = JellyfinProgressPayload(
             itemId: item.id, mediaSourceId: mediaSourceId, playSessionId: playSessionId,

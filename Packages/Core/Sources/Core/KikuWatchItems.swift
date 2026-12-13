@@ -134,3 +134,40 @@ public struct KikuWatchDeclinedStore: Sendable {
         try database.writer.write { try $0.execute(sql: "DELETE FROM kikuWatchDeclined WHERE key = ?", arguments: [key]) }
     }
 }
+
+/// The watch's old Audiobookshelf keys still to revoke: each key's id and the identity of
+/// the server it was made on (`ReaderMarkStore.accountKey`, so another address of that server
+/// still counts and another server never does). The key itself is in the Keychain.
+public struct KikuWatchKeyRevocations: Sendable {
+    let database: AppDatabase
+
+    public init(database: AppDatabase) {
+        self.database = database
+    }
+
+    public func add(keyId: String, serverIdentity: String, at date: Date = Date()) throws {
+        try database.writer.write {
+            try $0.execute(sql: "INSERT OR REPLACE INTO kikuWatchKeyRevocation (keyId, serverIdentity, addedAt) VALUES (?, ?, ?)",
+                           arguments: [keyId, serverIdentity, date])
+        }
+    }
+
+    /// The ones made on that server, oldest first.
+    public func keyIds(serverIdentity: String) throws -> [String] {
+        try database.reader.read {
+            try String.fetchAll($0, sql: "SELECT keyId FROM kikuWatchKeyRevocation WHERE serverIdentity = ? ORDER BY addedAt, keyId",
+                                arguments: [serverIdentity])
+        }
+    }
+
+    public func all() throws -> [(keyId: String, serverIdentity: String)] {
+        try database.reader.read {
+            try Row.fetchAll($0, sql: "SELECT keyId, serverIdentity FROM kikuWatchKeyRevocation ORDER BY addedAt, keyId")
+                .map { ($0["keyId"], $0["serverIdentity"]) }
+        }
+    }
+
+    public func remove(keyId: String) throws {
+        try database.writer.write { try $0.execute(sql: "DELETE FROM kikuWatchKeyRevocation WHERE keyId = ?", arguments: [keyId]) }
+    }
+}

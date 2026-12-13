@@ -31,6 +31,12 @@ final class BookSchemeHandler: NSObject, WKURLSchemeHandler {
         return components.url
     }
 
+    /// The book path a request or link names (no leading slash). `URLComponents.path` is
+    /// already decoded: decoding it again broke names with a literal % ("a%20b.png").
+    static func path(of url: URL) -> String {
+        String((URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? "").drop(while: { $0 == "/" }))
+    }
+
     /// The file for a request, refusing anything outside the book's folder (and, for a font,
     /// anything but an id the library knows).
     func file(for url: URL) -> URL? {
@@ -40,8 +46,7 @@ final class BookSchemeHandler: NSObject, WKURLSchemeHandler {
             guard components.count == 2, components[0].isEmpty, let fonts else { return nil }
             return fonts.file(id: String(components[1]))
         }
-        let path = (URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? "").removingPercentEncoding ?? ""
-        let file = folder.appending(path: String(path.drop(while: { $0 == "/" }))).standardizedFileURL
+        let file = folder.appending(path: Self.path(of: url)).standardizedFileURL
         guard file.path(percentEncoded: false).hasPrefix(folder.path(percentEncoded: false)) else { return nil }
         return file
     }
@@ -80,10 +85,16 @@ enum BookWebEvent: Equatable {
     /// The page shown changed: index and count within this section, and the position as Kavita's XPath.
     /// `atEnd`: the section's end is on screen (its last page or spread, or scrolled to its end).
     /// `section`: the spine index the page was loaded as (nil from a page loaded without one).
+    /// `relaid`: reported because the page laid itself out again (a late picture), not because
+    /// the reader moved: shown, never recorded.
     case position(page: Int, pages: Int, xpath: String, vertical: Bool, characters: Int, sectionCharacters: Int, moved: Bool,
-                  atEnd: Bool = false, section: Int? = nil)
-    /// Paging went past the start or end of the section.
-    case edge(forward: Bool)
+                  atEnd: Bool = false, section: Int? = nil, relaid: Bool = false)
+    /// Paging went past the start or end of the section. `section`: the spine index the page was
+    /// loaded as (nil from a page loaded without one).
+    case edge(forward: Bool, section: Int? = nil)
+    /// A turn the page didn't take (its section isn't laid out yet, or it's being replaced): a
+    /// section that never gets ready can still be left (`BookReaderModel.leaveStuckSection`).
+    case heldTurn(forward: Bool)
     /// A character was tapped: its block's text, the character's offset, and where it is.
     case tap(text: String, offset: Int, rect: CGRect)
     /// A tap that hit no text, in page coordinates.
@@ -112,12 +123,18 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
     /// "off"…), asked as each section loads. The Mac only: there's no pointer to rest elsewhere.
     var hoverLookup: () -> String = { "off" }
     /// The section loading: its settings and place, given to the reader once it has loaded.
-    private var pendingOpen: (settings: [String: Any], position: String)?
+    private var pendingOpen: (settings: [String: Any], position: String, url: URL)?
+    /// The section the last `load` asked for: a ready from another one (the page it replaces) is dropped.
+    var expectedSection: Int?
     /// A load awaited without the reader's layout (read-along reads the text this way).
     private var loading: CheckedContinuation<Bool, Never>?
 
     init(folder: URL, fonts: BookFontLibrary? = nil) {
         let configuration = WKWebViewConfiguration()
+        // A book's own scripts don't run: they could post the reader's messages (turns, links,
+        // taps) or reach the internet. The reader's scripts (user scripts, evaluateJavaScript and
+        // the listeners they add) still do.
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.setURLSchemeHandler(BookSchemeHandler(folder: folder, fonts: fonts), forURLScheme: BookSchemeHandler.scheme)
         let content = configuration.userContentController
         let style = Self.resource("book", "css")
@@ -170,7 +187,10 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     /// Loads a section and positions it once laid out. `at` is a JS value: 'start', 'end', {xpath}, {fragment}.
     func load(_ url: URL, settings: [String: Any], at position: String) {
-        pendingOpen = (settings, position)
+        pendingOpen = (settings, position, url)
+        expectedSection = settings["section"] as? Int
+        // The page being left doesn't turn (or report an edge) while the new one loads.
+        run("window.bookReader?.hold()")
         webView.load(URLRequest(url: url))
     }
 
@@ -220,6 +240,13 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if finishWaiting(true) { return }
+        startOpening()
+    }
+
+    /// Hands the section loading its settings and place. On the page's 'loaded' (its document is
+    /// parsed), so a picture that never arrives (WebKit's didFinish waits for every one) doesn't
+    /// keep it blank; didFinish too, in case that message never came.
+    private func startOpening() {
         #if os(macOS)
         run("window.lookupBridge?.setHover(\(Self.jsString(hoverLookup())))")
         #endif
@@ -231,7 +258,22 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         if finishWaiting(false) { return }
+        if Self.wasReplaced(error) { return }
+        failedOpening()
         onEvent(.failed(error.localizedDescription))
+    }
+
+    /// A load stopped by the next one (another section asked for meanwhile): not a failure.
+    nonisolated static func wasReplaced(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
+            || error.domain == "WebKitErrorDomain" && error.code == 102   // frame load interrupted
+    }
+
+    /// A section that didn't load: the page still showing (held while it loaded) turns again.
+    private func failedOpening() {
+        pendingOpen = nil
+        run("window.bookReader?.hold(false)")
     }
 
     /// The page's process ended: a load being waited for has failed; a page shown is loaded again
@@ -245,6 +287,8 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         if finishWaiting(false) { return }
+        if Self.wasReplaced(error) { return }
+        failedOpening()
         onEvent(.failed(error.localizedDescription))
     }
 
@@ -253,8 +297,7 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
         guard let url = action.request.url else { return .cancel }
         if url.scheme == BookSchemeHandler.scheme {
             guard action.navigationType == .linkActivated else { return .allow }
-            let path = String((URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? "").drop(while: { $0 == "/" }))
-            onEvent(.link(path: path.removingPercentEncoding ?? path, fragment: url.fragment))
+            onEvent(.link(path: BookSchemeHandler.path(of: url), fragment: url.fragment))
             return .cancel
         }
         if action.navigationType == .linkActivated {
@@ -277,9 +320,12 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
             onEvent(.position(page: Int(number("page")), pages: Int(number("pages")), xpath: body["xpath"] as? String ?? "",
                               vertical: body["vertical"] as? Bool ?? true, characters: Int(number("characters")),
                               sectionCharacters: Int(number("total")), moved: body["moved"] as? Bool ?? false,
-                              atEnd: body["atEnd"] as? Bool ?? false, section: (body["section"] as? NSNumber)?.intValue))
+                              atEnd: body["atEnd"] as? Bool ?? false, section: (body["section"] as? NSNumber)?.intValue,
+                              relaid: body["relaid"] as? Bool ?? false))
+        case "heldTurn":
+            onEvent(.heldTurn(forward: body["direction"] as? String == "next"))
         case "edge":
-            onEvent(.edge(forward: body["direction"] as? String == "next"))
+            onEvent(.edge(forward: body["direction"] as? String == "next", section: (body["section"] as? NSNumber)?.intValue))
         case "tap":
             guard let text = body["text"] as? String, let offset = body["offset"] as? Int else { return }
             let rect = body["rect"] as? [String: Any]
@@ -291,7 +337,17 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
             onEvent(.userScrolled)
         case "input":
             onEvent(.input)
+        case "loaded":
+            // A load awaited for read-along waits for didFinish (all of the text and pictures).
+            // Only the section asked for: a page still loading when another was asked for says
+            // 'loaded' too, and isn't the one to open.
+            guard loading == nil, let pending = pendingOpen?.url, let page = (body["url"] as? String).flatMap(URL.init(string:)),
+                  page.host() == pending.host(), BookSchemeHandler.path(of: page) == BookSchemeHandler.path(of: pending) else { return }
+            startOpening()
         case "ready":
+            // The page being left can still finish opening before the new one replaces it: its
+            // ready is for its own section, not the one now loading.
+            if let section = (body["section"] as? NSNumber)?.intValue, let expectedSection, section != expectedSection { return }
             onEvent(.ready)
         default:
             break

@@ -53,6 +53,23 @@ import Testing
         #expect(library.library.acknowledged["s1"] == grown.endedAt)
     }
 
+    /// The phone keeps what it applied in its database, to the millisecond: an end time with
+    /// more digits still counts as acknowledged when it comes back (in the watch's context), or
+    /// the watch would keep and resend that listening for ever.
+    @Test func anAcknowledgementKeptToTheMillisecondCoversTheStretch() throws {
+        let environment = environment()
+        let item = WatchItem(itemId: "show", episodeId: "ep", ino: "1", fileExtension: "mp3", title: "Episode",
+                             subtitle: "Show", duration: 1800, addedAt: start)
+        var stretch = WatchListening(id: "s1", item: item, position: 100, rate: 1, at: start)
+        stretch.add(60.25, at: 160.25, rate: 1, on: start.addingTimeInterval(60.123_456_7))
+        environment.watchLibrary.apply([stretch])
+        let acknowledged = try #require(environment.watchLibrary.library.acknowledged["s1"])
+        #expect(stretch.isAcknowledged(by: acknowledged))
+        // A version that grew since isn't.
+        stretch.add(1, at: 161.25, rate: 1, on: start.addingTimeInterval(61.2))
+        #expect(!stretch.isAcknowledged(by: acknowledged))
+    }
+
     @Test func aNewerPlaceOnThePhoneStays() throws {
         let environment = environment()
         try environment.listenProgress.save(LocalWatchProgress(itemId: "show/ep", seriesId: "show", position: 900, duration: 1800,

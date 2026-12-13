@@ -25,9 +25,12 @@ public actor OCRService {
     /// Tests: stands in for the models.
     var recognizer: (@Sendable (CGImage) async throws -> (OCRPage, OCRTimings?))?
 
+    /// A page of a server's chapter: after a switch to another Kavita server, the same numbers
+    /// are another page, which doesn't join the first one's recognition.
     struct PageKey: Hashable {
         var chapterId: Int
         var page: Int
+        var generation: Int?
     }
 
     public struct OCRResult: Sendable {
@@ -58,6 +61,8 @@ public actor OCRService {
 
     /// The page's text blocks, from the cache or by running OCR on `imageData`.
     public func page(chapterId: Int, page: Int, imageData: Data) async throws -> OCRResult {
+        // Taken before the work: a result that comes after a switch isn't stored.
+        let generation = cache.generation()
         if let cached = cache.page(chapterId: chapterId, page: page) {
             // Read or measured by an older version (or not measured at all): apply the newer
             // fixes to the text and measure what changed, now, page by page (no models needed).
@@ -65,10 +70,10 @@ public actor OCRService {
                 return OCRResult(page: cached, timings: nil)
             }
             let measured = Self.measuringLines(RecognizedText.updating(cached), in: image)
-            try? cache.store(measured, chapterId: chapterId, page: page)
+            try? cache.store(measured, chapterId: chapterId, page: page, started: generation)
             return OCRResult(page: measured, timings: nil)
         }
-        let key = PageKey(chapterId: chapterId, page: page)
+        let key = PageKey(chapterId: chapterId, page: page, generation: generation)
         if inFlight[key] == nil {
             let recognize = try recognizer ?? { [pipeline = try loadedPipeline()] image in try await pipeline.recognize(page: image) }
             let cache = cache, previous = last
@@ -78,7 +83,7 @@ public actor OCRService {
                 try Task.checkCancellation()
                 let image = try Self.decode(imageData)
                 let (result, timings) = try await recognize(image)
-                try? cache.store(result, chapterId: chapterId, page: page)
+                try? cache.store(result, chapterId: chapterId, page: page, started: generation)
                 return OCRResult(page: result, timings: timings)
             }
             last = Task { _ = try? await task.value }

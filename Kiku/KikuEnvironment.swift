@@ -60,12 +60,13 @@ final class KikuEnvironment {
 
     init(database: AppDatabase, secrets: any SecretStore, mediaDirectory: URL, dictionaryDirectory: URL,
          downloadsDirectory: URL = URL.applicationSupportDirectory.appending(path: "Downloads"), backgroundDownloads: Bool = true,
-         startupError: String? = nil, sendsProgress: Bool = true, sendsCards: Bool = true, sharedSetup: SharedSetup? = nil) {
+         startupError: String? = nil, sendsProgress: Bool = true, sendsCards: Bool = true, sharedSetup: SharedSetup? = nil,
+         http: HTTPClient = HTTPClient()) {
         let tokens = AudiobookshelfTokens(secrets: secrets)
         self.tokens = tokens
         let common = CommonEnvironment(
             database: database, secrets: secrets, mediaDirectory: mediaDirectory, dictionaryDirectory: dictionaryDirectory,
-            startupError: startupError, sendsCards: sendsCards, sharedSetup: sharedSetup,
+            http: http, startupError: startupError, sendsCards: sendsCards, sharedSetup: sharedSetup,
             appHandlers: { context in
                 guard sendsProgress else { return [] }
                 let makeClient = AudioServers.audiobookshelfClientFactory(accounts: context.accounts, tokens: tokens, http: context.http)

@@ -1253,6 +1253,35 @@ public final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v78_reader_namespace") { db in
+            // Yomu: one Kavita server's local data active at a time, others set aside
+            // (`ReaderNamespace`). What's there now is the signed-in account's, or, signed out,
+            // the last one known's; with neither it's unclaimed, asked about at the next sign-in.
+            try ReaderNamespace.createTables(db)
+            let row = try Row.fetchOne(db, sql: "SELECT baseURL, username, userId, identityKey FROM serverAccount WHERE kind = 'kavita'")
+            var identity: String? = row?["identityKey"]
+            if identity == nil, let row, let url = URL(string: row["baseURL"] ?? ""), url.scheme != nil {
+                identity = ReaderMarkStore.addressKey(ServerAccount(kind: .kavita, baseURL: url, username: row["username"], userId: row["userId"]))
+            }
+            if identity == nil {
+                identity = try String.fetchOne(db, sql: "SELECT identityKey FROM knownAccount WHERE kind = 'kavita' ORDER BY updatedAt DESC LIMIT 1")
+            }
+            if let identity {
+                let label = identity.lastIndex(of: "#").flatMap { URL(string: String(identity[..<$0]))?.host() } ?? ""
+                try ReaderNamespace.claim(identity, label: label, db)
+            }
+        }
+
+        migrator.registerMigration("v79_kiku_watch_key_revocation") { db in
+            // Kiku: the watch's old Audiobookshelf keys still to revoke, by key id and the server
+            // identity they belong to (the key itself stays in the Keychain until it's revoked).
+            try db.create(table: "kikuWatchKeyRevocation") { t in
+                t.primaryKey("keyId", .text)
+                t.column("serverIdentity", .text).notNull()
+                t.column("addedAt", .datetime).notNull()
+            }
+        }
+
         return migrator
     }
 }

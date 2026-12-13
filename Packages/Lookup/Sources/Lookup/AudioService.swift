@@ -1,3 +1,4 @@
+import Anki
 import AVFoundation
 import Core
 import CryptoKit
@@ -143,6 +144,38 @@ public final class AudioService {
         return nil
     }
 
+    /// A card's word audio: the first clip, none, or `unavailable` when a source couldn't
+    /// answer and none had it (so the card can wait for the source rather than go without).
+    public func wordAudio(term: String, reading: String) async -> WordAudio {
+        let enabled = ((try? sources()) ?? []).filter(\.enabled)
+        var problem: String?
+        for source in enabled {
+            let urls: [URL]
+            switch await candidateList(source, term: term, reading: reading) {
+            case .success(let list): urls = list
+            case .failure(let error): problem = problem ?? "\(source.name): \(error.localizedDescription)"; continue
+            }
+            for url in urls {
+                switch await audio(url, source: source) {
+                case .success(let data?): return .clip(AudioClip(data: data, fileExtension: Self.fileExtension(for: url)))
+                case .success(nil): continue
+                case .failure(let error): problem = problem ?? "\(source.name): \(error.localizedDescription)"
+                }
+            }
+        }
+        return problem.map(WordAudio.unavailable) ?? .none
+    }
+
+    /// A source that couldn't answer, rather than one without the word: no connection, a
+    /// timeout, a server error, too many requests.
+    nonisolated static func couldntAnswer(_ error: ConnectionError) -> Bool {
+        switch error {
+        case .unreachable, .timeout, .tls: true
+        case .server(let status): status >= 500 || status == 408 || status == 429
+        default: false
+        }
+    }
+
     /// The URL's audio extension, or mp3 (JapanesePod101's audiomp3.php and most servers).
     nonisolated static func fileExtension(for url: URL) -> String {
         let ext = url.pathExtension.lowercased()
@@ -198,17 +231,25 @@ public final class AudioService {
     }
 
     func candidates(_ source: AudioSourceRecord, term: String, reading: String) async -> [URL] {
+        (try? await candidateList(source, term: term, reading: reading).get()) ?? []
+    }
+
+    /// The source's URLs for the word; a failure only when the source couldn't answer.
+    func candidateList(_ source: AudioSourceRecord, term: String, reading: String) async -> Result<[URL], ConnectionError> {
         var source = source
         source.template = editableTemplate(source)
         switch source.kind {
         case .jpod101:
-            return [Self.jpod101URL(term: term, reading: reading)]
+            return .success([Self.jpod101URL(term: term, reading: reading)])
         case .url:
-            return Self.expand(source.template, term: term, reading: reading).map { [$0] } ?? []
+            return .success(Self.expand(source.template, term: term, reading: reading).map { [$0] } ?? [])
         case .json:
-            guard let url = Self.expand(source.template, term: term, reading: reading),
-                  let response = try? await http.send(.get(url)) else { return [] }
-            return Self.parseAudioList(response.data, base: url)
+            guard let url = Self.expand(source.template, term: term, reading: reading) else { return .success([]) }
+            do {
+                return .success(Self.parseAudioList(try await http.send(.get(url)).data, base: url))
+            } catch {
+                return Self.couldntAnswer(error) ? .failure(error) : .success([])
+            }
         }
     }
 
@@ -221,11 +262,21 @@ public final class AudioService {
     }
 
     func fetchAudio(_ url: URL, source: AudioSourceRecord) async -> Data? {
+        (try? await audio(url, source: source).get()) ?? nil
+    }
+
+    /// The clip at `url`, nil when the source has none; a failure when it couldn't answer.
+    func audio(_ url: URL, source: AudioSourceRecord) async -> Result<Data?, ConnectionError> {
         var request = URLRequest(url: url, timeoutInterval: 4)
         request.setValue("audio/*, */*", forHTTPHeaderField: "Accept")
-        guard let response = try? await http.send(request) else { return nil }
-        return Self.isValidAudio(response.data, contentType: response.response.value(forHTTPHeaderField: "Content-Type"), kind: source.kind)
-            ? response.data : nil
+        let response: HTTPResponse
+        do {
+            response = try await http.send(request)
+        } catch {
+            return Self.couldntAnswer(error) ? .failure(error) : .success(nil)
+        }
+        return .success(Self.isValidAudio(response.data, contentType: response.response.value(forHTTPHeaderField: "Content-Type"), kind: source.kind)
+            ? response.data : nil)
     }
 
     nonisolated static func isValidAudio(_ data: Data, contentType: String?, kind: AudioSourceRecord.Kind) -> Bool {

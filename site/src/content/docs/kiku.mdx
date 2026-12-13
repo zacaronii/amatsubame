@@ -173,8 +173,12 @@ Send an episode or a book to your watch and leave your iPhone at home:
    keeps the rules in check. Remove something a rule added and it stays off.
 
 Your Audiobookshelf server needs to be reachable from the watch's own Wi-Fi or cellular connection
-for it to download. If you're an admin, Kiku adds an API key called "Kiku on Apple Watch" for this,
-and removes it when you sign out.
+for it to download. If you're an admin, Kiku adds an API key called "Kiku on Apple Watch" for this.
+It lasts 90 days and Kiku replaces it on its own well before then whenever your watch and iPhone
+meet, removing the old one; it's removed when you sign out too. If the watch goes so long without
+your iPhone that its key runs out, downloads wait with **Open Kiku on your iPhone to renew**, while
+what's already on the watch keeps playing. If you're not an admin, the watch borrows your iPhone's
+sign-in, which lasts an hour, so it needs your iPhone nearby more often to start downloads.
 
 ### Transcripts from Kaku
 

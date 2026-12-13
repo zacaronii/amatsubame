@@ -86,6 +86,8 @@ void bloom::build_to_file(const std::vector<uint64_t>& hashes, const std::filesy
     for (auto& future : futures) future.get();
   }
 
-  memory::unmap(out);
+  if (!memory::unmap(out)) {
+    throw std::runtime_error("failed to write bloom filter");
+  }
 }
 }

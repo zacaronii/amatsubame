@@ -92,7 +92,10 @@ public struct DownloadStore: Sendable {
     /// one is queued again).
     @discardableResult
     public func enqueue(_ record: DownloadRecord) throws -> DownloadRecord {
-        try database.writer.write { db in
+        let started = ReaderNamespace.workGeneration
+        return try database.writer.write { db in
+            // Planned for a server switched away from (automatic downloads): not queued here.
+            guard try !ReaderNamespace.isStale(db, started: started) else { return record }
             if var existing = try DownloadRecord.filter(Column("kind") == record.kind && Column("itemKey") == record.itemKey).fetchOne(db) {
                 if existing.state == .failed || existing.state == .paused {
                     existing.state = .queued
@@ -133,8 +136,9 @@ public struct DownloadStore: Sendable {
     }
 
     public func setState(_ id: Int64, _ state: DownloadState, error: String? = nil) throws {
-        let now = now()
+        let now = now(), started = ReaderNamespace.workGeneration
         try database.writer.write { db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
             guard var record = try DownloadRecord.fetchOne(db, key: id) else { return }
             record.state = state
             record.error = error
@@ -144,7 +148,9 @@ public struct DownloadStore: Sendable {
     }
 
     public func setProgress(_ id: Int64, done: Int64, total: Int64?) throws {
+        let started = ReaderNamespace.workGeneration
         try database.writer.write { db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
             try db.execute(sql: "UPDATE download SET bytesDone = ?, bytesTotal = COALESCE(?, bytesTotal), state = ? WHERE id = ? AND state != ?",
                            arguments: [done, total, DownloadState.downloading, id, DownloadState.done])
         }
@@ -152,8 +158,9 @@ public struct DownloadStore: Sendable {
 
     /// Marks a download finished, with its file (if one) and final size.
     public func finish(_ id: Int64, file: String?, bytes: Int64, extra: Data? = nil) throws {
-        let now = now()
+        let now = now(), started = ReaderNamespace.workGeneration
         try database.writer.write { db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
             guard var record = try DownloadRecord.fetchOne(db, key: id) else { return }
             record.state = .done
             record.file = file
@@ -168,7 +175,9 @@ public struct DownloadStore: Sendable {
 
     /// Replaces a download's app-specific metadata, leaving its state alone.
     public func setExtra(_ id: Int64, _ extra: Data?) throws {
+        let started = ReaderNamespace.workGeneration
         try database.writer.write { db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
             try db.execute(sql: "UPDATE download SET extra = ? WHERE id = ?", arguments: [extra, id])
         }
     }

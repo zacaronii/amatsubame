@@ -132,6 +132,24 @@ import Testing
         #expect(result.missingFields.isEmpty)
     }
 
+    @Test func theWordIsEscapedInItsFields() throws {
+        // The word comes from the dictionary, and Anki fields are HTML.
+        var card = card
+        card.expression = "<img src=x onerror=alert(1)>"
+        card.reading = "a&b"
+        let fields = try AnkiNoteBuilder.note(for: card, mapping: AnkiSettings.lapisFields, fieldNames: lapisFields,
+                                              pictureFile: nil, audioFile: nil).note.fields
+        #expect(fields["Expression"] == "&lt;img src=x onerror=alert(1)&gt;")
+        #expect(fields["ExpressionReading"] == "a&amp;b")
+        #expect(!CardFormatting.furigana(expression: "<b>食べる", reading: "<b>たべる").contains("<"))
+        #expect(CardFormatting.furigana(expression: "食べる", reading: "たべる") == "食[た]べる")
+    }
+
+    @Test func escapingWorksScalarByScalar() {
+        #expect(CardFormatting.escape("\u{600}<b>") == "\u{600}&lt;b&gt;")
+        #expect(CardFormatting.escape("\"\u{301}") == "&quot;\u{301}")
+    }
+
     @Test func readerCardsLeaveSentenceAudioEmpty() throws {
         let result = try AnkiNoteBuilder.note(for: card, mapping: AnkiSettings.lapisFields, fieldNames: lapisFields,
                                               pictureFile: nil, audioFile: nil)
@@ -295,12 +313,129 @@ import Testing
         #expect(try stub?.requests.contains { try $0.jsonBody()["action"] as? String == "storeMediaFile" } == false)
     }
 
+    /// Audio sources that couldn't answer: the card waits for another try (nothing uploaded
+    /// or added), and on the last try it goes without word audio and says so.
+    @Test func failingAudioSourcesRetryThenSendWithoutAndSaySo() async throws {
+        let fields = try fixture("model-field-names.json"), added = try fixture("add-note.json")
+        let transport = StubTransport { request in
+            switch try request.jsonBody()["action"] as? String {
+            case "modelFieldNames": (200, fields)
+            case "storeMediaFile": (200, Data(#"{"result":null,"error":null}"#.utf8))
+            default: (200, added)
+            }
+        }
+        let client = AnkiConnectClient(baseURL: base, http: HTTPClient(transport: transport))
+        let handler = AnkiNoteHandler(makeClient: { client }, settings: { .default },
+                                      wordAudio: { _, _ in .unavailable("Audio: the request timed out.") },
+                                      minedWords: MinedWordStore(database: try AppDatabase.inMemory()))
+        var first = try job(card)
+        do {
+            try await handler.send(first, media: [])
+            Issue.record("expected a retry")
+        } catch {
+            #expect(!(error is OutboxPermanentFailure) && !(error is OutboxSentWithNotice))
+        }
+        #expect(try transport.requests.map { try $0.jsonBody()["action"] as? String } == ["modelFieldNames"])
+
+        // Anki away twice since: those tries don't count for the audio, so it still waits.
+        first.attempts = 3
+        first.lastError = "The server can't be reached."
+        do {
+            try await handler.send(first, media: [])
+            Issue.record("expected a retry")
+        } catch let error as ConnectionError {
+            #expect(error.localizedDescription.contains("try 1 of 3"))
+        }
+
+        first.lastError = AnkiNoteHandler.audioFailure(try: AnkiNoteHandler.audioAttempts - 1, reason: "Audio: the request timed out.")
+        do {
+            try await handler.send(first, media: [])
+            Issue.record("expected a notice")
+        } catch let notice as OutboxSentWithNotice {
+            #expect(notice.message == "Sent without word audio: Audio: the request timed out.")
+        }
+        let note = try #require(try transport.requests.last?.jsonBody()["params"] as? [String: Any])["note"] as? [String: Any]
+        #expect(try transport.requests.last?.jsonBody()["action"] as? String == "addNote")
+        #expect((note?["fields"] as? [String: String])?["ExpressionAudio"] == "")
+    }
+
     @Test func duplicateIsPermanentAndMarksWord() async throws {
         let words = MinedWordStore(database: try AppDatabase.inMemory())
         var stub: StubTransport?
         let handler = try handler(try fixture("error-duplicate.json"), words: words, stub: &stub)
         await #expect(throws: OutboxPermanentFailure.self) { try await handler.send(try job(card), media: []) }
         #expect(try words.contains(expression: "必死", reading: "ひっし"))
+    }
+
+    /// Anki checks duplicates by the first field only. A word with the same spelling as a
+    /// note in the deck but another reading (辛い からい / つらい) is sent again with
+    /// allowDuplicate, and only a note with this reading marks it as in Anki.
+    func duplicateHandler(existingReading: String, words: MinedWordStore, stub: inout StubTransport?) throws -> AnkiNoteHandler {
+        let fields = try fixture("model-field-names.json"), duplicate = try fixture("error-duplicate.json")
+        let added = try fixture("add-note.json")
+        let info = Data(#"{"result":[{"noteId":7,"modelName":"Lapis","fields":{"Expression":{"value":"辛い","order":0},"ExpressionReading":{"value":"\#(existingReading)","order":2}}}],"error":null}"#.utf8)
+        let transport = StubTransport { request in
+            let body = try request.jsonBody()
+            switch body["action"] as? String {
+            case "modelFieldNames": return (200, fields)
+            case "findNotes": return (200, Data(#"{"result":[7],"error":null}"#.utf8))
+            case "notesInfo": return (200, info)
+            case "addNote":
+                let options = ((body["params"] as? [String: Any])?["note"] as? [String: Any])?["options"] as? [String: Any]
+                return (200, options?["allowDuplicate"] as? Bool == true ? added : duplicate)
+            default: return (200, Data(#"{"result":null,"error":null}"#.utf8))
+            }
+        }
+        stub = transport
+        let client = AnkiConnectClient(baseURL: base, http: HTTPClient(transport: transport))
+        return AnkiNoteHandler(makeClient: { client }, settings: { .default }, fetchAudio: { _, _ in nil }, minedWords: words)
+    }
+
+    let tsurai = MinedCard(expression: "辛い", reading: "つらい", content: [.sentence: "<b>辛い</b>"],
+                           deck: "Japanese::Mining", noteType: "Lapis", tags: ["amatsubame"])
+
+    @Test func aWordWithAnotherReadingIsAddedBesideTheOne() async throws {
+        let words = MinedWordStore(database: try AppDatabase.inMemory())
+        var stub: StubTransport?
+        let handler = try duplicateHandler(existingReading: "からい", words: words, stub: &stub)
+        try await handler.send(try job(tsurai), media: [])
+        let actions = try stub?.requests.map { try $0.jsonBody()["action"] as? String } ?? []
+        #expect(actions == ["modelFieldNames", "addNote", "findNotes", "notesInfo", "addNote"])
+        let query = try (stub?.requests[2].jsonBody()["params"] as? [String: Any])?["query"] as? String
+        #expect(query == #""deck:Japanese::Mining" "Expression:辛い""#)
+        #expect(try words.contains(expression: "辛い", reading: "つらい"))
+    }
+
+    @Test func aWordWithTheSameReadingIsStillADuplicate() async throws {
+        let words = MinedWordStore(database: try AppDatabase.inMemory())
+        var stub: StubTransport?
+        let handler = try duplicateHandler(existingReading: "つらい", words: words, stub: &stub)
+        await #expect(throws: OutboxPermanentFailure.self) { try await handler.send(try job(tsurai), media: []) }
+        let adds = try stub?.requests.filter { try $0.jsonBody()["action"] as? String == "addNote" }.count
+        #expect(adds == 1)
+        #expect(try words.contains(expression: "辛い", reading: "つらい"))
+    }
+
+    @Test func aReadingInKatakanaIsTheSameReading() async throws {
+        let words = MinedWordStore(database: try AppDatabase.inMemory())
+        var stub: StubTransport?
+        let handler = try duplicateHandler(existingReading: "ツライ", words: words, stub: &stub)
+        await #expect(throws: OutboxPermanentFailure.self) { try await handler.send(try job(tsurai), media: []) }
+        #expect(try stub?.requests.filter { try $0.jsonBody()["action"] as? String == "addNote" }.count == 1)
+    }
+
+    /// An empty reading on either side can't be told apart: still a duplicate.
+    @Test func anEmptyReadingIsStillADuplicate() async throws {
+        var stub: StubTransport?
+        let oldNote = try duplicateHandler(existingReading: "", words: MinedWordStore(database: try AppDatabase.inMemory()), stub: &stub)
+        await #expect(throws: OutboxPermanentFailure.self) { try await oldNote.send(try job(tsurai), media: []) }
+        #expect(try stub?.requests.filter { try $0.jsonBody()["action"] as? String == "addNote" }.count == 1)
+
+        var kana = tsurai
+        kana.reading = ""
+        let kanaWord = try duplicateHandler(existingReading: "からい", words: MinedWordStore(database: try AppDatabase.inMemory()), stub: &stub)
+        await #expect(throws: OutboxPermanentFailure.self) { try await kanaWord.send(try job(kana), media: []) }
+        #expect(try stub?.requests.filter { try $0.jsonBody()["action"] as? String == "addNote" }.count == 1)
     }
 
     @Test func rejectedNoteIsPermanent() async throws {

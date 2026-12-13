@@ -23,6 +23,28 @@ func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module
         await #expect(throws: ConnectionError.notThisService("Expected an Audiobookshelf server.")) { try await client(other).0.status() }
     }
 
+    /// One progress record the app can't read (a null, a field from another version) doesn't
+    /// fail the sign-in: it's left out, and the rest are kept.
+    @Test func anOddProgressRecordDoesntFailTheSignIn() async throws {
+        let answer = #"{"user":{"id":"u1","username":"ann","mediaProgress":[{"id":null,"progress":null},{"libraryItemId":"show","episodeId":"ep","duration":60,"progress":0.5,"currentTime":30,"isFinished":false,"lastUpdate":1}],"accessToken":"a","refreshToken":"r"}}"#
+        let transport = StubTransport(routes: ["/login": (200, Data(answer.utf8))])
+        let user = try await AudiobookshelfClient(baseURL: base, http: HTTPClient(transport: transport)).login(username: "ann", password: "pw")
+        #expect(user.accessToken == "a")
+        #expect(user.mediaProgress.map(\.key) == ["show/ep"])
+    }
+
+    /// Signing out ends only this session: the refresh token in its header, no allDevices, a
+    /// short wait, and any answer (or none) is fine.
+    @Test func logoutEndsOnlyThisSession() async throws {
+        let transport = StubTransport { _ in (500, Data()) }
+        await AudiobookshelfClient(baseURL: base, http: HTTPClient(transport: transport)).logout(refreshToken: "r1")
+        let request = try #require(transport.requests.first)
+        #expect(request.httpMethod == "POST" && request.url?.path() == "/logout")
+        #expect(request.url?.query() == nil, "never allDevices")
+        #expect(request.value(forHTTPHeaderField: "x-refresh-token") == "r1")
+        #expect(request.timeoutInterval <= 5)
+    }
+
     @Test func loginAsksForTokens() async throws {
         let transport = StubTransport(routes: ["/login": (200, try fixture("login.json"))])
         let user = try await AudiobookshelfClient(baseURL: base, http: HTTPClient(transport: transport)).login(username: "listener", password: "pw")
@@ -73,6 +95,44 @@ func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module
         #expect(try await client.bearerToken() == "tok")
     }
 
+    /// A key that runs out: `expiresIn` in seconds, and `expiresAt` back as Audiobookshelf 2.36.1
+    /// writes it (milliseconds, exactly `createdAt` + `expiresIn`).
+    @Test func aKeyThatRunsOut() async throws {
+        let answer = #"{"apiKey":{"apiKey":"REDACTED-api-key","id":"k2","name":"Kiku on Apple Watch","expiresAt":"2026-04-01T00:00:00.500Z","userId":"u1","isActive":true,"createdByUserId":"u1","createdAt":"2026-01-01T00:00:00.500Z","updatedAt":"2026-01-01T00:00:00.500Z"}}"#
+        let transport = StubTransport(routes: ["/api/api-keys": (200, Data(answer.utf8))])
+        let (client, _) = try client(transport)
+        let key = try await client.createAPIKey(name: "Kiku on Apple Watch", userId: "u1", expiresIn: 90 * 86_400)
+        #expect(try transport.requests.first?.jsonBody()["expiresIn"] as? Int == 90 * 86_400)
+        let created = try #require(key.createdAt), expires = try #require(key.expiresAt)
+        #expect(expires.timeIntervalSince(created) == 90 * 86_400)
+        // No expiry (or a server that ignored it): null.
+        let never = try await self.client(StubTransport(routes: ["/api/api-keys": (200, try fixture("api-key-created.json"))])).0
+            .createAPIKey(name: "Kiku on Apple Watch", userId: "u1", expiresIn: 90 * 86_400)
+        #expect(never.expiresAt == nil && never.createdAt != nil)
+    }
+
+    /// Anyone but an admin gets 403 for a key: said as such, not as a lost sign-in.
+    @Test func aNonAdminsKeyIsForbidden() async throws {
+        let (client, _) = try client(StubTransport(routes: ["/api/api-keys": (403, Data("Forbidden".utf8))]))
+        await #expect(throws: ConnectionError.server(status: 403)) {
+            try await client.createAPIKey(name: "Kiku on Apple Watch", userId: "u1", expiresIn: 60)
+        }
+    }
+
+    /// Revoking with the key itself: done once the key is gone (2xx, 404, 401), else kept.
+    @Test func revokingWithTheKeyItself() async throws {
+        let base = URL(string: "https://abs.example")!
+        for (status, done) in [(200, true), (404, true), (401, true), (403, false), (500, false), (502, false)] {
+            let transport = StubTransport { _ in (status, Data()) }
+            #expect(await AudiobookshelfClient.revokeAPIKey(id: "k1", key: "the-key", baseURL: base, http: HTTPClient(transport: transport)) == done)
+            #expect(transport.requests.first?.httpMethod == "DELETE")
+            #expect(transport.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer the-key")
+            #expect(transport.requests.first?.url?.path() == "/api/api-keys/k1")
+        }
+        let offline = StubTransport { _ in throw URLError(.notConnectedToInternet) }
+        #expect(await AudiobookshelfClient.revokeAPIKey(id: "k1", key: "the-key", baseURL: base, http: HTTPClient(transport: offline)) == false)
+    }
+
     @Test func expandedItemHasItsEpisodes() async throws {
         let transport = StubTransport(routes: ["/api/items/show": (200, try fixture("item.json"))])
         let item = try await client(transport).0.item(id: "show")
@@ -96,6 +156,32 @@ func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module
         #expect(try secrets.secret(for: .audiobookshelfRefreshToken) == "REDACTED-refresh")
         #expect(transport.requests.map { $0.url!.path() } == ["/api/libraries", "/auth/refresh", "/api/libraries"])
         #expect(transport.requests[1].value(forHTTPHeaderField: "x-refresh-token") == "r1")
+    }
+
+    /// The server has switched to the new pair, so the new refresh token is saved first: a save
+    /// that fails after it leaves the old access token (renewed again next time), not the old
+    /// refresh token, which dies ten minutes later and would sign out.
+    @Test func theNewRefreshTokenIsSavedFirst() async throws {
+        let secrets = FailingAccessSave()
+        try secrets.inner.setSecret("old", for: .audiobookshelfToken)
+        try secrets.inner.setSecret("r1", for: .audiobookshelfRefreshToken)
+        let transport = StubTransport { request in
+            request.url?.path() == "/auth/refresh" ? (200, try fixture("login.json")) : (401, Data())
+        }
+        let client = AudiobookshelfClient(baseURL: base, tokens: AudiobookshelfTokens(secrets: secrets), http: HTTPClient(transport: transport))
+        _ = try? await client.libraries()
+        #expect(try secrets.inner.secret(for: .audiobookshelfRefreshToken) == "REDACTED-refresh")
+    }
+
+    /// A refresh answered 403 or 5xx (a proxy in front, the server down) is a server problem,
+    /// said as such, not a lost sign-in; the tokens stay.
+    @Test func aServerProblemOnRefreshIsSaidAsSuch() async throws {
+        for status in [403, 502] {
+            let transport = StubTransport { request in (request.url?.path() == "/auth/refresh" ? status : 401, Data()) }
+            let (client, secrets) = try client(transport, token: "old", refresh: "r1")
+            await #expect(throws: ConnectionError.server(status: status)) { try await client.libraries() }
+            #expect(try secrets.secret(for: .audiobookshelfRefreshToken) == "r1")
+        }
     }
 
     @Test func anAPIKeyWithoutRefreshStaysUnauthorized() async throws {
@@ -525,5 +611,16 @@ func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module
         #expect(transport.requests.map { $0.url?.path() } == ["/api/items/\(item)", "/api/session/local-all"])
         let sent = try #require((try transport.requests[1].jsonBody()["sessions"] as? [[String: Any]])?.first)
         #expect(sent["displayTitle"] as? String == "第2回 サンプルエピソード")
+    }
+}
+
+/// A Keychain whose access-token save fails (the refresh token's works).
+final class FailingAccessSave: SecretStore, @unchecked Sendable {
+    let inner = InMemorySecretStore()
+    struct Failed: Error {}
+    func secret(for key: SecretKey) throws -> String? { try inner.secret(for: key) }
+    func setSecret(_ value: String?, for key: SecretKey) throws {
+        if key == .audiobookshelfToken, value != nil { throw Failed() }
+        try inner.setSecret(value, for: key)
     }
 }

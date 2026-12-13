@@ -19,7 +19,8 @@ struct mapped_file {
 
 mapped_file map_rd(const std::filesystem::path& path);
 mapped_file map_rw(const std::filesystem::path& path, size_t file_size);
-void unmap(mapped_file mapping);
+// False when writing a mapping back failed (local patch, VENDORED.md).
+bool unmap(mapped_file mapping);
 
 // Reads all of a non-empty regular file into `out` with one read of the size
 // it has, where an std::ifstream refills a small buffer with a read each time.

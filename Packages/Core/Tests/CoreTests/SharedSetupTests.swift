@@ -45,6 +45,44 @@ import Testing
         #expect(try AccountStore(database: destination).account(.kavita)?.baseURL.host() == "mine.local")
     }
 
+    @Test func copyingMergesHandMarkedWordsAndTakesCharacterNames() throws {
+        let sourceFolder = temporary("source"), destinationFolder = temporary("destination")
+        let source = try AppDatabase.onDisk(directory: sourceFolder.appending(path: "db"))
+        let destination = try AppDatabase.onDisk(directory: destinationFolder.appending(path: "db"))
+        let now = Date()
+        try source.writer.write { db in
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('猫', 'known', ?)", arguments: [now])
+            try db.execute(sql: "INSERT INTO characterCast (mediaKey, title, fetchedAt, characters) VALUES ('m', 'Cast', ?, ?)",
+                           arguments: [now, Data()])
+            try db.execute(sql: "INSERT INTO characterNameMatch (seriesKey, mediaKey, source, title, matchedAt) VALUES ('s', 'm', 'anilist', 'Cast', ?)",
+                           arguments: [now])
+            try db.execute(sql: "INSERT INTO characterNameOpenSeries (app, seriesKey, openedAt) VALUES ('yomu', 's', ?)", arguments: [now])
+            try db.execute(sql: "INSERT INTO characterNameSettings (id, enabled) VALUES (1, 0)")
+        }
+        try source.writer.write { db in
+            // Both sides marked these: the newer mark wins either way.
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('鳥', 'known', ?)", arguments: [now])
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('魚', 'known', ?)", arguments: [now.addingTimeInterval(-60)])
+        }
+        try destination.writer.write { db in
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('犬', 'ignored', ?)", arguments: [now])
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('鳥', 'ignored', ?)", arguments: [now.addingTimeInterval(-60)])
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('魚', 'ignored', ?)", arguments: [now])
+        }
+
+        try SharedSetup.copy(from: (source, sourceFolder.appending(path: "dicts")),
+                             to: (destination, destinationFolder.appending(path: "dicts")))
+
+        func strings(_ sql: String) throws -> [String] { try destination.reader.read { try String.fetchAll($0, sql: sql) } }
+        // Hand marks are merged, never deleted: the destination's own 犬 stays.
+        #expect(try strings("SELECT headword || ':' || status FROM wordStatus ORDER BY headword")
+            == ["犬:ignored", "猫:known", "魚:ignored", "鳥:known"].sorted())
+        #expect(try strings("SELECT mediaKey FROM characterCast") == ["m"])
+        #expect(try strings("SELECT seriesKey FROM characterNameMatch") == ["s"])
+        #expect(try strings("SELECT app FROM characterNameOpenSeries") == ["yomu"])
+        #expect(try strings("SELECT enabled FROM characterNameSettings") == ["0"])
+    }
+
     @Test func emptyMeansNoDictionariesAndNoAnki() throws {
         let database = try AppDatabase.inMemory()
         #expect(try SharedSetup.isEmpty(database))

@@ -67,7 +67,7 @@ public struct AudiobookshelfSettingsView: View {
             Section {
                 if model.isSignedIn {
                     ConnectionTestRow(status: model.status, disabled: model.status == .working) { Task { await model.testConnection() } }
-                    ConfirmedRemoveButton.signOut("Audiobookshelf") { model.signOut() }
+                    ConfirmedRemoveButton.signOut("Audiobookshelf") { model.signOut(endingSession: true) }
                 } else {
                     Button(model.sessionExpired ? "Sign In Again" : "Sign In") { Task { await model.signIn() } }
                         .textButtonTint()
@@ -77,7 +77,7 @@ public struct AudiobookshelfSettingsView: View {
                         Task { await model.testConnection() }
                     }
                     if model.sessionExpired {
-                        ConfirmedRemoveButton.signOut("Audiobookshelf") { model.signOut() }
+                        ConfirmedRemoveButton.signOut("Audiobookshelf") { model.signOut(endingSession: true) }
                     }
                 }
             }

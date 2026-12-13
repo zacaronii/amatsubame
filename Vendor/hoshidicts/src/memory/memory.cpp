@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <memory>
 #include <utility>
+#include <vector>
 
 #ifdef _WIN32
 #include <windows.h>
@@ -170,9 +171,24 @@ mapped_file map_rw(const std::filesystem::path& path, size_t file_size) {
     return {};
   }
 
-  if (ftruncate(fd, static_cast<off_t>(file_size)) < 0) {
-    close(fd);
-    return {};
+  // Local patch (VENDORED.md): real zeros rather than ftruncate, which gives the file its size
+  // without space, so on a full disk the writes through the mapping failed later (lost on
+  // write-back, or SIGBUS) instead of here.
+  {
+    static const std::vector<char> zeros(1 << 20, 0);
+    size_t left = file_size;
+    while (left > 0) {
+      const size_t chunk = std::min(left, zeros.size());
+      const ssize_t written = write(fd, zeros.data(), chunk);
+      if (written < 0 && errno == EINTR) {
+        continue;
+      }
+      if (written <= 0) {
+        close(fd);
+        return {};
+      }
+      left -= static_cast<size_t>(written);
+    }
   }
 
   auto* data = static_cast<uint8_t*>(mmap(nullptr, file_size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0));
@@ -191,21 +207,23 @@ mapped_file map_rw(const std::filesystem::path& path, size_t file_size) {
 #endif
 }
 
-void unmap(mapped_file mapping) {
+bool unmap(mapped_file mapping) {
   if (!mapping.data) {
-    return;
+    return true;
   }
+  bool synced = true;
 
 #ifdef _WIN32
-  FlushViewOfFile(mapping.data, 0);
+  synced = FlushViewOfFile(mapping.data, 0) != 0;
   UnmapViewOfFile(mapping.data);
 #else
-  msync(mapping.data, mapping.size, MS_SYNC);
+  synced = msync(mapping.data, mapping.size, MS_SYNC) == 0;
   munmap(mapping.data, mapping.size);
   if (mapping.fd >= 0) {
     close(mapping.fd);
   }
 #endif
+  return synced;
 }
 
 bool read_file(const std::filesystem::path& path, std::string& out) {

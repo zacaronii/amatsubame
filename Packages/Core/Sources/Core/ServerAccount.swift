@@ -79,6 +79,10 @@ public struct AccountStore: Sendable {
             if account.kind != .anki, !account.isDemo {
                 try AccountIdentity.note(account, installId: installId, answeredOther: answeredOther, db)
             }
+            // Yomu's local data follows the Kavita account in this same transaction.
+            if account.kind == .kavita, let saved = try ServerAccount.fetchOne(db, key: account.kind.rawValue) {
+                try ReaderNamespace.follow(saved, db)
+            }
         }
     }
 

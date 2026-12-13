@@ -32,6 +32,9 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     private var resumesAfterClip = false
     /// A lookup from the watch paused the episode: it plays again when the watch closes it.
     private var resumesAfterLookup = false
+    /// The last key sent while waiting for the watch to confirm it, and when: sent again at most
+    /// once a minute (the state goes out far more often), or at once when something changed.
+    private var keySent: (version: Int, at: Date)?
 
     init(environment: KikuEnvironment) {
         self.environment = environment
@@ -46,6 +49,7 @@ final class WatchBridge: NSObject, WCSessionDelegate {
         environment.watchLibrary.onChange = { [weak self] in
             guard let self else { return }
             send(currentState(), force: true)
+            deliverAccess(force: true)
         }
         environment.watchLibrary.onAdded = { [weak self] in self?.wakeWatch() }
         environment.watchLibrary.onSendFile = { [weak self] item, file in self?.transferFile(item, file: file) }
@@ -166,7 +170,10 @@ final class WatchBridge: NSObject, WCSessionDelegate {
         Task {
             if account == nil {
                 await library.signedOut()
-            } else if !library.items.isEmpty {
+            } else {
+                // Keys this server's revocation failed for before: tried again now.
+                await library.revokePending()
+                guard !library.items.isEmpty else { return }
                 await library.prepareAccess()
                 library.onChange?()
             }
@@ -197,6 +204,33 @@ final class WatchBridge: NSObject, WCSessionDelegate {
             try session.updateApplicationContext(WatchMessages.context(state, library: environment.watchLibrary.library))
             sent = state
         } catch {}
+    }
+
+    /// The watch's key (or the phone's token) by message when the watch is near, else queued
+    /// (`transferUserInfo`, gone once delivered, unlike the context): only the newest queued,
+    /// sent again until the watch confirms it saved it (`WatchCommand.accessSaved`).
+    private func deliverAccess(force: Bool = false) {
+        let session = WCSession.default
+        guard session.activationState == .activated, session.isPaired, session.isWatchAppInstalled else { return }
+        let library = environment.watchLibrary
+        guard let access = library.accessToDeliver(watchHas: library.inventory?.accessVersion) else { return }
+        if access.isAPIKey {
+            let version = access.reportedVersion
+            if !force, let keySent, keySent.version == version, Date.now.timeIntervalSince(keySent.at) < 60 { return }
+            keySent = (version, .now)
+        }
+        let message = WatchMessages.userInfo(access: access)
+        for transfer in session.outstandingUserInfoTransfers where WatchMessages.carriesAccess(transfer.userInfo) { transfer.cancel() }
+        if session.isReachable {
+            // Not delivered after all: queued instead (WCSession takes calls from any thread).
+            nonisolated(unsafe) let queued = message
+            session.sendMessage(message, replyHandler: nil) { @Sendable _ in
+                WCSession.default.transferUserInfo(queued)
+            }
+        } else {
+            session.transferUserInfo(message)
+        }
+        library.delivered(access)
     }
 
     private func isPredicted(_ state: WatchState, by sent: WatchState) -> Bool {
@@ -256,6 +290,10 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     private func perform(_ command: WatchCommand) async -> WatchReply {
         if command == .freshAccess {
             return WatchReply(access: await environment.watchLibrary.freshAccess(), state: currentState())
+        }
+        if case let .accessSaved(version) = command {
+            await environment.watchLibrary.accessSaved(version)
+            return WatchReply(state: currentState())
         }
         // Live Text following the watch's own player (milestone 5): a line of an episode this
         // phone isn't playing, from its saved transcript.
@@ -327,7 +365,7 @@ final class WatchBridge: NSObject, WCSessionDelegate {
         case let .transcriptPart(id, from):
             guard let part = transcriptPart(id, from: from, of: playback) else { return reply("That transcript isn't playing any more") }
             return WatchReply(transcriptPart: part, state: currentState())
-        case .freshAccess:
+        case .freshAccess, .accessSaved:
             break
         case let .seek(key, time):
             guard key == playback.key else { return reply("That episode isn't playing any more") }
@@ -472,6 +510,7 @@ final class WatchBridge: NSObject, WCSessionDelegate {
         Task { @MainActor in
             if let inventory { self.environment.watchLibrary.received(inventory) }
             self.send(self.currentState(), force: true)
+            self.deliverAccess(force: true)
             // Transfers carry on across launches.
             self.followTransfers()
         }
@@ -489,6 +528,11 @@ final class WatchBridge: NSObject, WCSessionDelegate {
             // Not for one cancelled because it was removed or the watch has it.
             if let message, library.contains(key), library.status(key).state != .ready { library.sendFailed(key, message) }
         }
+    }
+
+    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
+        guard session.isReachable else { return }
+        Task { @MainActor in self.deliverAccess(force: true) }
     }
 
     nonisolated func sessionWatchStateDidChange(_ session: WCSession) {
@@ -534,6 +578,11 @@ final class WatchBridge: NSObject, WCSessionDelegate {
             }
             return
         }
+        // The watch confirmed a key while the phone was out of reach.
+        if let command = WatchMessages.command(from: userInfo), case .accessSaved = command {
+            Task { @MainActor in _ = await self.perform(command) }
+            return
+        }
         guard let queued = WatchMessages.queuedMark(from: userInfo) else { return }
         Task { @MainActor in self.markQueued(queued) }
     }
@@ -541,7 +590,12 @@ final class WatchBridge: NSObject, WCSessionDelegate {
     /// The watch's context: where each item on it is.
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
         guard let inventory = WatchMessages.inventory(from: applicationContext) else { return }
-        Task { @MainActor in self.environment.watchLibrary.received(inventory) }
+        Task { @MainActor in
+            self.environment.watchLibrary.received(inventory)
+            // The watch is in use: a key that's due is replaced, and one it lacks is sent.
+            await self.environment.watchLibrary.renewIfDue()
+            self.deliverAccess()
+        }
     }
 
 }

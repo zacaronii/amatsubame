@@ -57,6 +57,12 @@ final class AutoDownloadManager {
         guard !isRunning, !settings.isEmpty, reachability.isOnline, let client = makeClient() else { return }
         isRunning = true
         defer { isRunning = false }
+        // Planned for the active server: if Yomu switches meanwhile, nothing it plans is queued.
+        guard let generation = progress.generation() else { return await plan(client) }
+        await ReaderNamespace.run(generation: generation) { await plan(client) }
+    }
+
+    private func plan(_ client: KavitaClient) async {
         for series in await seriesToCheck(client) {
             guard let rule = settings[series.libraryId] else { continue }
             let volumes = (try? await library.refreshVolumes(seriesId: series.id, using: client))

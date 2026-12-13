@@ -67,6 +67,28 @@ import Testing
         #expect(try store.statuses().isEmpty)
     }
 
+    /// Another host's address while it's on: the words already sent to the old host join the
+    /// new one's list, instead of being deleted when its (maybe empty) list comes in.
+    @Test func aNewHostAddressGetsTheMarksInsteadOfErasingThem() throws {
+        let store = WordStatusStore(database: try AppDatabase.inMemory())
+        try store.set(.known, for: "猫", host: false)
+        let old = HachidoriSettings(enabled: true, address: "old-host.local")
+        try store.hostSettingsChanged(from: HachidoriSettings(), to: old)
+        try store.sentToHost(try #require(try store.pendingHost().first))
+        #expect(try store.pendingHost().isEmpty, "the old host has it")
+
+        try store.hostSettingsChanged(from: old, to: HachidoriSettings(enabled: true, address: "new-host.local"))
+        try store.adoptHost(known: [], ignored: [])
+        #expect(try store.statuses() == ["猫": .known])
+        #expect(try store.pendingHost().map(\.headword) == ["猫"])
+
+        // The same host saved again (another field, or spacing) changes nothing.
+        try store.sentToHost(try #require(try store.pendingHost().first))
+        try store.hostSettingsChanged(from: HachidoriSettings(enabled: true, address: "new-host.local"),
+                                      to: HachidoriSettings(enabled: true, address: " new-host.local "))
+        #expect(try store.pendingHost().isEmpty)
+    }
+
     @Test func queuesOneJobPerWord() throws {
         let outbox = OutboxStore(database: try AppDatabase.inMemory())
         try outbox.queueHostWordStatus("猫")

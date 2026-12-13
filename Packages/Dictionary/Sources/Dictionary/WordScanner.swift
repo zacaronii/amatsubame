@@ -29,11 +29,19 @@ public actor WordScanner {
     private var handles: QueryHandles?
     private var frequencySortTitle: String?
     private var frequencyOrder = FrequencyOrder.ascending
+    /// The newest `DictionaryLibrary.reloadEngine` applied (0: none).
+    private var appliedGeneration = 0
 
     public init() {}
 
-    /// Loads the term (and frequency, for ordering) dictionaries the engine uses.
-    public func configure(_ dictionaries: [EngineDictionary], frequencySortTitle: String?, frequencyOrder: FrequencyOrder = .ascending) {
+    /// Loads the term (and frequency, for ordering) dictionaries the engine uses. With a
+    /// `generation`, an older reload arriving after a newer one changes nothing.
+    public func configure(_ dictionaries: [EngineDictionary], frequencySortTitle: String?, frequencyOrder: FrequencyOrder = .ascending,
+                          generation: Int? = nil) {
+        if let generation {
+            guard generation > appliedGeneration else { return }
+            appliedGeneration = generation
+        }
         let query = hd_query_new()!
         for dictionary in dictionaries {
             let path = dictionary.folder.path(percentEncoded: false)
@@ -87,10 +95,12 @@ public actor WordScanner {
                 )
                 var results: UnsafePointer<hd_lookup_result>?
                 var count = 0
-                guard let handle = hd_lookup_run_with_options(lookup, textPointer, 8, 12, &options, &results, &count), count > 0 else {
+                guard let handle = hd_lookup_run_with_options(lookup, textPointer, 8, 12, &options, &results, &count) else {
                     return nil
                 }
+                // Freed with no matches too.
                 defer { hd_lookup_results_free(handle) }
+                guard count > 0 else { return nil }
                 // Results are ordered by frequency; the first of the longest wins.
                 var best = results![0]
                 for index in 1..<count where results![index].matched.len > best.matched.len { best = results![index] }

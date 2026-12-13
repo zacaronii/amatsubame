@@ -102,7 +102,23 @@ public struct ReadingProgressStore: Sendable {
     }
 
     public func save(_ progress: LocalReadingProgress) throws {
-        try database.writer.write { try progress.save($0) }
+        try save(progress, started: ReaderNamespace.workGeneration)
+    }
+
+    /// Saves unless work begun under generation `started` was overtaken by a switch; returns
+    /// whether it saved.
+    @discardableResult
+    public func save(_ progress: LocalReadingProgress, started: Int?) throws -> Bool {
+        try database.writer.write { db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return false }
+            try progress.save(db)
+            return true
+        }
+    }
+
+    /// The active namespace generation (a reader notes it when it opens).
+    public func generation() -> Int? {
+        try? database.reader.read { try ReaderNamespace.active($0).generation }
     }
 
     /// The same, read once (before the observation's first value).
