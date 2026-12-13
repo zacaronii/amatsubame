@@ -4,7 +4,8 @@ import DictionaryTestSupport
 import Foundation
 import Testing
 
-@Suite struct WordScannerTests {
+// Serialized: the leak test counts the whole process's allocations.
+@Suite(.serialized) struct WordScannerTests {
     static func scanner() async throws -> WordScanner {
         var builder = TestDictionaryBuilder(title: "Words")
         builder.terms = [
@@ -40,11 +41,12 @@ import Testing
         var grown = Int.max
         for _ in 0..<3 {
             let before = blocksInUse()
-            for _ in 0..<50 { _ = await scanner.words(in: text) }
+            for _ in 0..<100 { _ = await scanner.words(in: text) }
             grown = min(grown, blocksInUse() - before)
         }
-        // Unfreed, each lookup leaves at least one block (about 10,000 a run).
-        #expect(grown < 5_000, "10,000 lookups that found nothing left \(grown) blocks")
+        // Unfreed, each lookup leaves at least one block: 20,000 a run. Freed, the growth is the
+        // allocator's and other tests' noise, a few thousand at most.
+        #expect(grown < 12_000, "20,000 lookups that found nothing left \(grown) blocks")
     }
 
     @Test func kanaOnlyWordsAndOtherTextAreSkipped() async throws {
