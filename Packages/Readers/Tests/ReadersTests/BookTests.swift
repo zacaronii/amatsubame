@@ -184,6 +184,24 @@ enum TestEpub {
     }
 }
 
+extension BookRepositoryTests {
+    /// Clearing the cache while a book is open (the Mac's Settings window beside the reader)
+    /// keeps that book: its pictures and next sections still load from its folder.
+    @Test func clearingKeepsTheOpenBook() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "books-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let epub = try TestEpub.zip(TestEpub.files())
+        let repository = BookRepository(directory: directory) { _ in epub }
+        _ = try await repository.book(chapterId: 1)
+        _ = try await repository.book(chapterId: 2)
+        await repository.clear(keeping: 2)
+        #expect(await !repository.isDownloaded(chapterId: 1))
+        #expect(await repository.isDownloaded(chapterId: 2), "the open book stays")
+        await repository.clear(keeping: nil)
+        #expect(await !repository.isDownloaded(chapterId: 2))
+    }
+}
+
 @Suite struct BookProgressTests {
     @Test func newerPositionWinsAndFinishedBooksStartOver() {
         let date = Date(timeIntervalSince1970: 1_800_000_000)
@@ -240,6 +258,22 @@ enum TestEpub {
         #expect(BookSchemeHandler.mimeType(URL(filePath: "a.xhtml")) == "application/xhtml+xml")
         #expect(BookSchemeHandler.mimeType(URL(filePath: "a.html")) == "text/html")
         #expect(BookSchemeHandler.mimeType(URL(filePath: "a.jpeg")) == "image/jpeg")
+    }
+
+    /// A file with a literal % in its name ("50%.png", "a%20b.png") is served as itself: the
+    /// request's path is decoded once, not twice.
+    @MainActor @Test func filesWithAPercentSignInTheirNameAreServed() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "book-\(UUID().uuidString)")
+        let handler = BookSchemeHandler(folder: folder)
+        for name in ["OEBPS/50%.png", "OEBPS/a%20b.png", "OEBPS/p 1.xhtml"] {
+            let url = try #require(BookSchemeHandler.url(chapterId: 359, path: name))
+            #expect(handler.file(for: url)?.path(percentEncoded: false) == folder.appending(path: name).standardizedFileURL.path(percentEncoded: false), "\(name)")
+            #expect(BookSchemeHandler.path(of: url) == name, "a link to \(name)")
+        }
+        // As a book's own markup writes it: % encoded as %25.
+        let linked = try #require(URL(string: "kavitabook://359/OEBPS/a%2520b.png"))
+        #expect(handler.file(for: linked)?.lastPathComponent == "a%20b.png")
+        #expect(handler.file(for: URL(string: "kavitabook://359/OEBPS/%2E%2E/%2E%2E/escape.txt")!) == nil)
     }
 
     @Test func miningSourceNamesSeriesVolumeAndChapter() async throws {
@@ -462,6 +496,27 @@ enum TestEpub {
         model.handle(position("//body/div[1]/p[3]", moved: true))
         model.flushProgress()
         #expect(try outbox.summary().pending == 1)
+    }
+
+    /// The page laying itself out again (a late picture) reports where it is: shown, but not
+    /// recorded as the reader's place, even after the reader has moved.
+    @MainActor @Test func aRelaidPageIsntRecorded() throws {
+        let database = try AppDatabase.inMemory()
+        let outbox = OutboxStore(database: database)
+        let chapter = ReaderChapter(chapterId: 359, volumeId: 359, seriesId: 34, libraryId: 4, pages: 46, title: "1", seriesTitle: "そら")
+        let model = BookReaderModel(
+            chapter: chapter, nextChapter: nil,
+            repository: BookRepository(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)) { _ in Data() },
+            settingsStore: BookReaderSettingsStore(database: database), progressStore: ReadingProgressStore(database: database),
+            outbox: outbox, lookup: nil, serverProgress: { _ in throw URLError(.notConnectedToInternet) }, syncNow: {}
+        )
+        model.handle(.position(page: 2, pages: 3, xpath: "//body/div[1]/p[3]", vertical: true, characters: 5, sectionCharacters: 10, moved: true))
+        model.flushProgress()
+        model.handle(.position(page: 0, pages: 4, xpath: "", vertical: true, characters: 0, sectionCharacters: 10, moved: true, relaid: true))
+        #expect(model.sectionPages == 4, "shown")
+        model.flushProgress()
+        let sent = try outbox.jobs(states: [.pending]).compactMap { try $0.decodePayload(KavitaProgressPayload.self).bookScrollId }
+        #expect(sent == ["//body/div[1]/p[3]"], "the reader's place stays the one recorded")
     }
 
     /// A search jump is a look: the jump and Back record nothing; the place moves on only when
