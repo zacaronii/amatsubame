@@ -10,6 +10,17 @@ import Testing
         String(data: try! JSONSerialization.data(withJSONObject: value, options: [.sortedKeys]), encoding: .utf8)!
     }
 
+    @Test func dataKeysThatArentPlainNamesAreDropped() {
+        // A key is an attribute name: one with a space, quote or `=` could add its own attributes.
+        let html = renderer.render(glossaryJSON: json([[
+            "type": "structured-content",
+            "content": ["tag": "span", "data": ["x onmouseover=alert(1) y": "v", "a\"b": "v", "ok-key2": "kept"], "content": "word"],
+        ]]))
+        #expect(html.contains(#"data-sc-ok-key2="kept""#))
+        #expect(!html.contains("onmouseover"))
+        #expect(!html.contains(#"a"b"#))
+    }
+
     @Test func plainStringDefinitionsAreEscaped() {
         #expect(renderer.render(glossaryJSON: json(["a <b> & c"])) == #"<div class="gloss-content">a &lt;b&gt; &amp; c</div>"#)
     }
