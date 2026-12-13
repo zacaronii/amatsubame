@@ -429,7 +429,7 @@ final class PlaybackModel {
 
     /// Back to the app (or the small window closed): mpv takes over where picture in picture
     /// got to, playing if it was and the window wasn't closed with its ×.
-    private func endPictureInPicture(restored: Bool, failed: Bool) {
+    func endPictureInPicture(restored: Bool, failed: Bool) {
         guard pipState != .off, let pipHandoff else { return }
         let (time, wasPlaying) = pipHandoff.finish()
         self.pipHandoff = nil
@@ -438,9 +438,10 @@ final class PlaybackModel {
         engine.seek(to: time)
         if restored && wasPlaying { engine.setPaused(false) }
         if failed { showOSD("Picture in Picture couldn't start") }
-        saveProgress(.progress)
+        // mpv's seek lands later: until then its time is where picture in picture began.
+        saveProgress(.progress, at: time)
         // Closed while away, paused: the session ends as it would have.
-        if inBackground, engine.isPaused { endSessionInBackground() }
+        if inBackground, engine.isPaused { endSessionInBackground(at: time) }
     }
 
     func stopPictureInPicture() { pip.stop() }
@@ -2173,7 +2174,8 @@ final class PlaybackModel {
         NotificationCenter.default.post(name: .playbackDidClose, object: nil)
     }
 
-    private func saveProgress(_ event: JellyfinProgressPayload.Event) {
+    /// `position`: where playback is when mpv's time doesn't say yet (a seek still landing).
+    private func saveProgress(_ event: JellyfinProgressPayload.Event, at position: Double? = nil) {
         guard let item, !session.isExtra else { return }
         lastSaved = Date()
         // Nothing has played yet (still loading, or the stream failed): mpv's time reads 0, or the
@@ -2184,7 +2186,7 @@ final class PlaybackModel {
             return
         }
         let duration = engine.duration > 0 ? engine.duration : item.duration ?? 0
-        var position = engine.reachedEnd ? duration : engine.timePosition
+        var position = position ?? (engine.reachedEnd ? duration : engine.timePosition)
         #if os(iOS)
         // In picture in picture, AVPlayer is the one playing.
         if pipState == .on, let pipHandoff { position = pipHandoff.player.currentTime }
@@ -2227,10 +2229,10 @@ final class PlaybackModel {
         saveProgress(.stopped)
     }
 
-    private func endSessionInBackground() {
+    private func endSessionInBackground(at position: Double? = nil) {
         guard sessionStarted else { return }
         heartbeat?.cancel()
-        saveProgress(.stopped)
+        saveProgress(.stopped, at: position)
         wasInBackground = true
     }
 
