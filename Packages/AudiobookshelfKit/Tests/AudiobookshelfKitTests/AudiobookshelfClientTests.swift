@@ -23,6 +23,18 @@ func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module
         await #expect(throws: ConnectionError.notThisService("Expected an Audiobookshelf server.")) { try await client(other).0.status() }
     }
 
+    /// Signing out ends only this session: the refresh token in its header, no allDevices, a
+    /// short wait, and any answer (or none) is fine.
+    @Test func logoutEndsOnlyThisSession() async throws {
+        let transport = StubTransport { _ in (500, Data()) }
+        await AudiobookshelfClient(baseURL: base, http: HTTPClient(transport: transport)).logout(refreshToken: "r1")
+        let request = try #require(transport.requests.first)
+        #expect(request.httpMethod == "POST" && request.url?.path() == "/logout")
+        #expect(request.url?.query() == nil, "never allDevices")
+        #expect(request.value(forHTTPHeaderField: "x-refresh-token") == "r1")
+        #expect(request.timeoutInterval <= 5)
+    }
+
     @Test func loginAsksForTokens() async throws {
         let transport = StubTransport(routes: ["/login": (200, try fixture("login.json"))])
         let user = try await AudiobookshelfClient(baseURL: base, http: HTTPClient(transport: transport)).login(username: "listener", password: "pw")

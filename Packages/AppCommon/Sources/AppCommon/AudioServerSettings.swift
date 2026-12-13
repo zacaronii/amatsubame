@@ -89,7 +89,16 @@ public final class AudiobookshelfSettingsModel: ServerSettingsModel {
         }
     }
 
-    public func signOut() {
+    /// `endingSession`: the user asked to sign out (Settings' Sign Out), so the session ends on
+    /// the server too, best effort and in the background: a direct call, not through the outbox,
+    /// since it needs the refresh token, which stays in the Keychain (docs/kiku.md ▸ Signing out).
+    /// Not when leaving the demo server or changing servers. Signing out finishes at once either way.
+    public func signOut(endingSession: Bool = false) {
+        let refresh = secret(.audiobookshelfRefreshToken)
+        if endingSession, !refresh.isEmpty, let url = (try? environment.accounts.account(.audiobookshelf))?.baseURL {
+            let client = AudiobookshelfClient(baseURL: url, http: environment.http)
+            Task { await client.logout(refreshToken: refresh) }
+        }
         remove(secrets: [.audiobookshelfToken, .audiobookshelfRefreshToken])
         password = ""
         apiKey = ""
