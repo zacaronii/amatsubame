@@ -8,6 +8,19 @@
     : window.webkit?.messageHandlers?.lookup?.postMessage(message);
   const blockSelector = 'p, li, td, th, dd, dt, h1, h2, h3, h4, h5, h6, blockquote, figcaption, ' +
     '[data-sc-content], .gloss-content, .expression, .entry, body';
+  // On a web page (the Safari extension) any box can hold a paragraph (div, section, article,
+  // a site's own elements), so a tap's block is the nearest element that isn't inline; the
+  // apps' own pages (the popup, Yomu's books) keep the list above.
+  const inlineDisplay = /^(inline|contents|ruby)/;
+  function blockOf(node) {
+    if (!window.lookupBridgePost) return node.parentElement.closest(blockSelector) ?? document.body;
+    for (let element = node.parentElement; element && element !== document.body; element = element.parentElement) {
+      if (!inlineDisplay.test(getComputedStyle(element).display)) return element;
+    }
+    return document.body;
+  }
+  // Text that isn't read: furigana, and on a web page scripts, styles and the like.
+  const unread = () => window.lookupBridgePost ? 'rt, rp, script, style, noscript, template' : 'rt, rp';
 
   function caretAt(x, y) {
     if (document.caretRangeFromPoint) {
@@ -90,7 +103,7 @@
       if (caret.node.parentElement?.closest('span.lookup-highlight')) return;
     }
 
-    const block = caret.node.parentElement.closest(blockSelector) ?? document.body;
+    const block = blockOf(caret.node);
     lastBlock = block;
     // A reader can note where in its own text the tap landed (Yomu's read-along).
     window.lookupBridge?.onTap?.(caret.node, index);
@@ -109,10 +122,11 @@
     post({kind: 'tap', text: textWithoutRuby(block), offset, rect, ...(hovering ? {hover: true} : {})});
   }
 
-  // Text as read, without furigana (<rt>/<rp>), so offsets line up with the base text.
+  // Text as read, without furigana (<rt>/<rp>), so offsets line up with the base text (and on
+  // a web page without script or style text).
   function textWithoutRuby(root) {
     const clone = root.cloneNode ? root.cloneNode(true) : root;
-    clone.querySelectorAll?.('rt, rp').forEach((node) => node.remove());
+    clone.querySelectorAll?.(unread()).forEach((node) => node.remove());
     return clone.textContent ?? '';
   }
 
@@ -165,7 +179,7 @@
     clearHighlight();
     if (!lastBlock || length <= 0) return;
     const walker = document.createTreeWalker(lastBlock, NodeFilter.SHOW_TEXT, {
-      acceptNode: (node) => node.parentElement?.closest('rt, rp') ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+      acceptNode: (node) => node.parentElement?.closest(unread()) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
     });
     const pieces = [];
     let position = 0;
