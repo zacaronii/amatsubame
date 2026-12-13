@@ -158,14 +158,17 @@
     hoverTimer = setTimeout(() => lookAt(at.x, at.y, true), hoverMode === 'always' ? 180 : 60);
   }
 
+  // A host can take only the user's own pointer (Hiku: a page can make up events).
+  const madeUp = (event) => window.lookupBridgeTrustedEventsOnly === true && !event.isTrusted;
+
   document.addEventListener('mousemove', (event) => {
-    if (hoverMode === 'off') return;
+    if (hoverMode === 'off' || madeUp(event)) return;
     pointer = {x: event.clientX, y: event.clientY};
     hoverSoon(event);
   });
   // The key pressed with the pointer already on a word.
   document.addEventListener('keydown', (event) => {
-    if (hoverMode !== 'off' && !event.repeat) hoverSoon(event);
+    if (hoverMode !== 'off' && !event.repeat && !madeUp(event)) hoverSoon(event);
   });
   document.addEventListener('mouseleave', () => {
     pointer = null;

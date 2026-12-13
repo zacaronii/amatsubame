@@ -72,5 +72,24 @@ import WebKit
         let text = try #require(loaded.posted.first?["text"] as? String)
         #expect(text.contains("前の箱") && text.contains("後の箱"))
     }
+
+    /// Hiku only takes the user's own pointer: a page's made-up pointer movement looks nothing up.
+    @Test func madeUpHoverIsIgnoredWhenTheHostAsks() async throws {
+        let (view, _) = try await page(webPage: true)
+        let hover = """
+            (() => { window.posted = []; const r = document.createRange(); const t = document.getElementById('t').firstChild;
+              r.setStart(t, 0); r.setEnd(t, 1); const b = r.getBoundingClientRect();
+              document.dispatchEvent(new MouseEvent('mousemove', {clientX: b.left + b.width / 2, clientY: b.top + b.height / 2, bubbles: true}));
+              return true; })()
+            """
+        _ = try await view.evaluateJavaScript("window.lookupBridge.setHover('always'); true")
+        _ = try await view.evaluateJavaScript(hover)
+        try await Task.sleep(for: .milliseconds(350))
+        #expect((try await view.evaluateJavaScript("window.posted") as? [Any])?.count == 1, "without the flag, as the apps' tests drive it")
+        _ = try await view.evaluateJavaScript("window.lookupBridgeTrustedEventsOnly = true; true")
+        _ = try await view.evaluateJavaScript(hover)
+        try await Task.sleep(for: .milliseconds(350))
+        #expect((try await view.evaluateJavaScript("window.posted") as? [Any])?.isEmpty == true)
+    }
 }
 #endif

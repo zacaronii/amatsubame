@@ -2,6 +2,9 @@
 // block and character, the native side looks it up, and the result shows in a popup frame
 // (an extension page, so the site's styles and scripts can't touch it).
 (() => {
+  // Only the user's own taps and pointer count: a page can make up events (isTrusted false),
+  // which would look words up and fill the lookup history. The tap bridge's hover follows this.
+  window.lookupBridgeTrustedEventsOnly = true;
   let enabled = true;
   // Japanese text only (on by default): a tap on English, digits or punctuation looks nothing up.
   let japaneseOnly = true;
@@ -92,16 +95,18 @@
   // Set when a tap only closed the popup, so the click it makes doesn't also follow a link.
   let swallowsClick = false;
   document.addEventListener('pointerdown', (event) => {
+    if (!event.isTrusted) return;
     down = event.isPrimary ? {x: event.clientX, y: event.clientY, time: event.timeStamp} : null;
     swallowsClick = false;
   }, true);
   document.addEventListener('click', (event) => {
-    if (!swallowsClick) return;
+    if (!swallowsClick || !event.isTrusted) return;
     swallowsClick = false;
     event.preventDefault();
     event.stopImmediatePropagation();
   }, true);
   document.addEventListener('pointerup', (event) => {
+    if (!event.isTrusted) return;
     const start = down;
     down = null;
     if (!enabled || !start || !event.isPrimary) return;
@@ -119,7 +124,7 @@
     // nothing closes it (a miss, or no result).
     window.lookupBridge?.tapAt(event.clientX, event.clientY);
   }, true);
-  document.addEventListener('pointercancel', () => { down = null; }, true);
+  document.addEventListener('pointercancel', (event) => { if (event.isTrusted) down = null; }, true);
 
   let host = null;
   let frame = null;

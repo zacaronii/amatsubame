@@ -115,5 +115,27 @@ import WebKit
         }
         return false
     }
+
+    // MARK: Taps
+
+    /// A page's made-up taps and pointer movement look nothing up (they'd fill the lookup
+    /// history); only the user's own count (HikuUITests taps for real).
+    @Test func madeUpTapsLookNothingUp() async throws {
+        let view = try await page("<p id=\"p\" style=\"margin: 20px\">猫が食べる</p>", scripts: ["TextTapBridge.js", "content.js"],
+                                  answers: "{pointer: {hover: 'shift'}, lookup: {found: false}}")
+        try await Task.sleep(for: .milliseconds(200))
+        _ = try await pageValue(view, """
+            const r = document.createRange(); const t = document.getElementById('p').firstChild;
+            r.setStart(t, 0); r.setEnd(t, 1); const b = r.getBoundingClientRect();
+            const at = {clientX: b.left + b.width / 2, clientY: b.top + b.height / 2, bubbles: true, isPrimary: true, pointerId: 1};
+            t.parentElement.dispatchEvent(new PointerEvent('pointerdown', at));
+            t.parentElement.dispatchEvent(new PointerEvent('pointerup', at));
+            document.dispatchEvent(new MouseEvent('mousemove', {...at, shiftKey: true}));
+            return true
+            """)
+        try await Task.sleep(for: .milliseconds(400))
+        let lookups = try await extensionValue(view, "return window.sent.filter((m) => m.action === 'lookup').length") as? Int
+        #expect(lookups == 0)
+    }
 }
 #endif
