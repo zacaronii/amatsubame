@@ -295,6 +295,52 @@ import Testing
         #expect(try stub?.requests.contains { try $0.jsonBody()["action"] as? String == "storeMediaFile" } == false)
     }
 
+    /// Audio sources that couldn't answer: the card waits for another try (nothing uploaded
+    /// or added), and on the last try it goes without word audio and says so.
+    @Test func failingAudioSourcesRetryThenSendWithoutAndSaySo() async throws {
+        let fields = try fixture("model-field-names.json"), added = try fixture("add-note.json")
+        let transport = StubTransport { request in
+            switch try request.jsonBody()["action"] as? String {
+            case "modelFieldNames": (200, fields)
+            case "storeMediaFile": (200, Data(#"{"result":null,"error":null}"#.utf8))
+            default: (200, added)
+            }
+        }
+        let client = AnkiConnectClient(baseURL: base, http: HTTPClient(transport: transport))
+        let handler = AnkiNoteHandler(makeClient: { client }, settings: { .default },
+                                      wordAudio: { _, _ in .unavailable("Audio: the request timed out.") },
+                                      minedWords: MinedWordStore(database: try AppDatabase.inMemory()))
+        var first = try job(card)
+        do {
+            try await handler.send(first, media: [])
+            Issue.record("expected a retry")
+        } catch {
+            #expect(!(error is OutboxPermanentFailure) && !(error is OutboxSentWithNotice))
+        }
+        #expect(try transport.requests.map { try $0.jsonBody()["action"] as? String } == ["modelFieldNames"])
+
+        // Anki away twice since: those tries don't count for the audio, so it still waits.
+        first.attempts = 3
+        first.lastError = "The server can't be reached."
+        do {
+            try await handler.send(first, media: [])
+            Issue.record("expected a retry")
+        } catch let error as ConnectionError {
+            #expect(error.localizedDescription.contains("try 1 of 3"))
+        }
+
+        first.lastError = AnkiNoteHandler.audioFailure(try: AnkiNoteHandler.audioAttempts - 1, reason: "Audio: the request timed out.")
+        do {
+            try await handler.send(first, media: [])
+            Issue.record("expected a notice")
+        } catch let notice as OutboxSentWithNotice {
+            #expect(notice.message == "Sent without word audio: Audio: the request timed out.")
+        }
+        let note = try #require(try transport.requests.last?.jsonBody()["params"] as? [String: Any])["note"] as? [String: Any]
+        #expect(try transport.requests.last?.jsonBody()["action"] as? String == "addNote")
+        #expect((note?["fields"] as? [String: String])?["ExpressionAudio"] == "")
+    }
+
     @Test func duplicateIsPermanentAndMarksWord() async throws {
         let words = MinedWordStore(database: try AppDatabase.inMemory())
         var stub: StubTransport?

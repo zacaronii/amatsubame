@@ -20,7 +20,10 @@
   const skipped = 'rt, rp, script, style, noscript, textarea, input, select, [contenteditable], svg, math';
   /// Marked words: a live range each (so a relayout moves it) and its kind.
   let marked = [];
+  /// The lines, in a closed shadow root, so the page (and any frame or ad in it) can't read
+  /// which words are in the deck and which are known.
   let layer = null;
+  let accent = '#ee4f6b';
   /// Blocks seen (observed), and blocks marked or on their way.
   const seen = new WeakSet();
   const requested = new WeakSet();
@@ -42,10 +45,13 @@
   function start() {
     if (started || off) return;
     started = true;
-    layer = document.createElement('div');
-    layer.setAttribute('aria-hidden', 'true');
-    layer.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:0;';
-    document.documentElement.appendChild(layer);
+    const host = document.createElement('div');
+    host.setAttribute('aria-hidden', 'true');
+    // margin and padding marked important: a site's rules for every div would move the lines.
+    host.style.cssText = 'position:absolute;left:0;top:0;width:0;height:0;pointer-events:none;z-index:0;' +
+      'margin:0!important;padding:0!important;';
+    layer = host.attachShadow({mode: 'closed'});
+    document.documentElement.appendChild(host);
     // The page's layout changes (a resize, fonts, a section opening): draw the lines again.
     let redrawing = null;
     const later = () => { clearTimeout(redrawing); redrawing = setTimeout(draw, 200); };
@@ -124,7 +130,7 @@
           clear();
           return;
         }
-        if (response.accent) document.documentElement.style.setProperty('--hiku-accent', response.accent);
+        if (typeof response.accent === 'string') accent = response.accent;
         items.forEach((item, index) => apply(item, response.marks?.[index] ?? []));
       }
     } finally {
@@ -156,7 +162,6 @@
   /// A short line under each line box of the word: inset at both ends, so neighbours don't join.
   function drawOne(range, kind) {
     if (!range.startContainer.isConnected) return;
-    const accent = getComputedStyle(document.documentElement).getPropertyValue('--hiku-accent').trim() || '#ee4f6b';
     for (const rect of range.getClientRects()) {
       if (rect.width < 2 || rect.height < 2) continue;
       const inset = Math.min(rect.width * 0.12, 3);

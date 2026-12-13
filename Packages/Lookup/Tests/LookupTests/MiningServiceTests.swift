@@ -222,6 +222,18 @@ struct AnimatedClipContext: MiningContext {
         #expect(cancelled == [mined.jobId])
     }
 
+    /// Mined words are in the shared setup, but job numbers are each app's own: another app's
+    /// queued word with the same number stays when this app's card is undone.
+    @Test func undoingACardLeavesAnotherAppsQueuedWord() async throws {
+        defer { try? FileManager.default.removeItem(at: mediaDirectory) }
+        let words = MinedWordStore(database: database)
+        let mined = try await service.mine(Self.hisshi, sentence: "必死だ", context: StubContext(miscInfo: "Src"))
+        try words.markQueued(expression: "平和", reading: "へいわ", jobId: mined.jobId)
+        #expect(service.cancel(mined.jobId))
+        #expect(try !words.contains(expression: "必死", reading: "ひっし"))
+        #expect(try words.contains(expression: "平和", reading: "へいわ"), "the other app's word")
+    }
+
     @Test func missingMediaIsNotedOnTheCard() async throws {
         defer { try? FileManager.default.removeItem(at: mediaDirectory) }
         let mined = try await service.mine(Self.hisshi, sentence: "必死だ", context: FailedClipContext())

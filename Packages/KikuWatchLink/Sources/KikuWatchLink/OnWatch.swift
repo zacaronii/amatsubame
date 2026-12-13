@@ -363,6 +363,12 @@ public struct WatchListening: Codable, Equatable, Sendable, Identifiable {
         self.key == key && date.timeIntervalSince(endedAt) <= Self.gap
     }
 
+    /// Whether the phone has this version: `applied` is the `endedAt` it has for this id. The
+    /// phone keeps it in its database to the millisecond, so a finer end still matches.
+    public func isAcknowledged(by applied: Date) -> Bool {
+        applied >= endedAt.addingTimeInterval(-0.001)
+    }
+
     /// `seconds` more of playback, now at `position`.
     public mutating func add(_ seconds: Double, at position: Double, rate: Double, on date: Date, finished: Bool = false) {
         self.seconds += max(seconds, 0)

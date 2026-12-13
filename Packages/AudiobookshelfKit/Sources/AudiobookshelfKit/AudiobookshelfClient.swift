@@ -191,6 +191,19 @@ public struct AudiobookshelfClient: Sendable {
         return try await http.decode(AudiobookshelfLogin.self, from: request).user
     }
 
+    /// Ends this sign-in's session on the server (`POST /logout` with the refresh token in
+    /// `x-refresh-token`; from Audiobookshelf's Auth.js). Only that session: never `allDevices`,
+    /// which would sign the user's other devices out. Best effort, with a short wait: the
+    /// answer doesn't matter, and a server without the header ignores it.
+    public func logout(refreshToken: String) async {
+        var request = URLRequest(url: baseURL.appending(path: "logout"), timeoutInterval: Self.logoutTimeout)
+        request.httpMethod = "POST"
+        request.setValue(refreshToken, forHTTPHeaderField: "x-refresh-token")
+        _ = try? await http.sendRaw(request)
+    }
+
+    static let logoutTimeout: TimeInterval = 4
+
     // MARK: Browsing
 
     public func me() async throws(ConnectionError) -> AudiobookshelfUser {
