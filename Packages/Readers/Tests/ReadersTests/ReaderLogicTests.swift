@@ -190,6 +190,32 @@ import UniformTypeIdentifiers
     }
 }
 
+/// A small PNG whose width tells pages apart (`n + 1` pixels).
+func testPage(_ n: Int) -> Data {
+    let context = CGContext(data: nil, width: n + 1, height: 1, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    let data = NSMutableData()
+    let destination = CGImageDestinationCreateWithData(data, UTType.png.identifier as CFString, 1, nil)!
+    CGImageDestinationAddImage(destination, context.makeImage()!, nil)
+    CGImageDestinationFinalize(destination)
+    return data as Data
+}
+
+/// Answers each page with what's set for it.
+final class ScriptedPageSource: MangaPageSource {
+    let answers: Mutex<[Int: Data]>
+    let requests = Mutex<[Int]>([])
+    init(_ answers: [Int: Data]) { self.answers = Mutex(answers) }
+    func dimensions(chapterId: Int) async throws -> [KavitaPageDimension] { [] }
+    func pageData(chapterId: Int, page: Int) async throws -> Data {
+        requests.withLock { $0.append(page) }
+        return answers.withLock { $0[page] } ?? Data()
+    }
+    func serverProgress(chapterId: Int) async throws -> KavitaServerProgress {
+        KavitaServerProgress(chapterId: chapterId, pageNum: 0, lastModifiedUtc: nil)
+    }
+}
+
 /// A page source that counts requests and can be switched offline.
 final class FakePageSource: MangaPageSource {
     let requests = Mutex<[Int]>([])
@@ -204,7 +230,7 @@ final class FakePageSource: MangaPageSource {
         if offline.withLock({ $0 }) { throw ConnectionError.unreachable("offline") }
         requests.withLock { $0.append(page) }
         try await Task.sleep(for: .milliseconds(20))
-        return Data("page\(page)".utf8)
+        return testPage(page)
     }
 
     func serverProgress(chapterId: Int) async throws -> KavitaServerProgress {
@@ -226,11 +252,11 @@ final class FakePageSource: MangaPageSource {
     @Test func concurrentRequestsShareOneDownloadAndCacheServesOffline() async throws {
         async let a = repository.pageData(chapterId: 1, page: 3)
         async let b = repository.pageData(chapterId: 1, page: 3)
-        #expect(try await [a, b] == [Data("page3".utf8), Data("page3".utf8)])
+        #expect(try await [a, b] == [testPage(3), testPage(3)])
         #expect(source.requests.withLock { $0 } == [3])
 
         source.offline.withLock { $0 = true }
-        #expect(try await repository.pageData(chapterId: 1, page: 3) == Data("page3".utf8))
+        #expect(try await repository.pageData(chapterId: 1, page: 3) == testPage(3))
         await #expect(throws: ConnectionError.self) { try await repository.pageData(chapterId: 1, page: 4) }
     }
 
@@ -238,6 +264,25 @@ final class FakePageSource: MangaPageSource {
         #expect(try await repository.dimensions(chapterId: 1).count == 1)
         source.offline.withLock { $0 = true }
         #expect(try await repository.dimensions(chapterId: 1).count == 1)
+    }
+
+    /// What came back isn't a page (an empty answer, a proxy's HTML page): the page fails and
+    /// nothing is kept, so a download doesn't count it as on the device and a retry fetches it.
+    @Test func anAnswerThatIsntAnImageIsntKept() async throws {
+        let cache = PageCacheStore(database: try AppDatabase.inMemory(),
+                                   directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let source = ScriptedPageSource([0: Data("<html><body>Sign in</body></html>".utf8), 1: Data()])
+        let repository = MangaPageRepository(cache: cache) { source }
+        for page in [0, 1] {
+            await #expect(throws: MangaPageError.undecodable) { try await repository.pageData(chapterId: 1, page: page) }
+            #expect(!cache.contains(PageCacheKey(chapterId: 1, page: page)))
+        }
+        // A broken page kept before this: fetched again rather than served.
+        try cache.store(Data("not an image".utf8), for: PageCacheKey(chapterId: 1, page: 2), pinned: true)
+        source.answers.withLock { $0[2] = testPage(2) }
+        #expect(try await repository.pageData(chapterId: 1, page: 2) == testPage(2))
+        #expect(cache.data(for: PageCacheKey(chapterId: 1, page: 2)) == testPage(2))
+        #expect(try cache.unpinnedBytes() == 0, "still downloaded")
     }
 
     @Test func unconfiguredSourceFails() async throws {
@@ -299,7 +344,7 @@ final class FakePageSource: MangaPageSource {
         func dimensions(chapterId: Int) async throws -> [KavitaPageDimension] {
             (0..<10).map { KavitaPageDimension(pageNumber: $0, width: 10, height: 20, isWide: false) }
         }
-        func pageData(chapterId: Int, page: Int) async throws -> Data { Data() }
+        func pageData(chapterId: Int, page: Int) async throws -> Data { testPage(page) }
         func serverProgress(chapterId: Int) async throws -> KavitaServerProgress {
             KavitaServerProgress(chapterId: chapterId, pageNum: 4, lastModifiedUtc: nil)
         }
@@ -422,7 +467,7 @@ final class FakePageSource: MangaPageSource {
             _ = await hold()
             return [KavitaPageDimension(pageNumber: 0, width: 10, height: 20, isWide: false)]
         }
-        func pageData(chapterId: Int, page: Int) async throws -> Data { Data([UInt8(await hold())]) }
+        func pageData(chapterId: Int, page: Int) async throws -> Data { testPage(await hold()) }
         func serverProgress(chapterId: Int) async throws -> KavitaServerProgress {
             KavitaServerProgress(chapterId: chapterId, pageNum: 0, lastModifiedUtc: nil)
         }
@@ -448,10 +493,10 @@ final class FakePageSource: MangaPageSource {
         await waitFor(3, source)
         #expect(source.requests == 3)
         source.release()
-        #expect(try await page.value == Data([1]), "the reader that asked still gets its page")
+        #expect(try await page.value == testPage(1), "the reader that asked still gets its page")
         _ = try await sizes.value
-        #expect(try await theirs.value == Data([3]))
-        #expect(cache.data(for: PageCacheKey(chapterId: 7, page: 0)) == Data([3]), "only the new server's own page is kept")
+        #expect(try await theirs.value == testPage(3))
+        #expect(cache.data(for: PageCacheKey(chapterId: 7, page: 0)) == testPage(3), "only the new server's own page is kept")
         #expect(!cache.contains(PageCacheKey.dimensions(chapterId: 7)), "the old server's page sizes aren't kept")
     }
 }
