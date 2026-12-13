@@ -447,7 +447,9 @@
     // Shown only once laid out and positioned (hidden from document start), so turning
     // into a new section doesn't flash the wrong page or an unstyled one.
     root.style.removeProperty('opacity');
-    post({kind: 'ready', vertical: state.vertical});
+    // Being replaced by another section meanwhile: this page's ready isn't the new one's.
+    if (held) return;
+    post({kind: 'ready', vertical: state.vertical, section: state.settings.section});
   }
 
   /// Hanging indents (contents pages, lists) can push text past the top margin (the

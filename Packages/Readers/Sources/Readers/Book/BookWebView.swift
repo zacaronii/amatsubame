@@ -117,6 +117,8 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
     var hoverLookup: () -> String = { "off" }
     /// The section loading: its settings and place, given to the reader once it has loaded.
     private var pendingOpen: (settings: [String: Any], position: String)?
+    /// The section the last `load` asked for: a ready from another one (the page it replaces) is dropped.
+    var expectedSection: Int?
     /// A load awaited without the reader's layout (read-along reads the text this way).
     private var loading: CheckedContinuation<Bool, Never>?
 
@@ -175,6 +177,7 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
     /// Loads a section and positions it once laid out. `at` is a JS value: 'start', 'end', {xpath}, {fragment}.
     func load(_ url: URL, settings: [String: Any], at position: String) {
         pendingOpen = (settings, position)
+        expectedSection = settings["section"] as? Int
         // The page being left doesn't turn (or report an edge) while the new one loads.
         run("window.bookReader?.hold()")
         webView.load(URLRequest(url: url))
@@ -317,6 +320,9 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
         case "input":
             onEvent(.input)
         case "ready":
+            // The page being left can still finish opening before the new one replaces it: its
+            // ready is for its own section, not the one now loading.
+            if let section = (body["section"] as? NSNumber)?.intValue, let expectedSection, section != expectedSection { return }
             onEvent(.ready)
         default:
             break
