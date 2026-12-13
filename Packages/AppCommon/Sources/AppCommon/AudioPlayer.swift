@@ -18,6 +18,9 @@ public final class AudioPlayer {
     public private(set) var isBuffering = false
     /// The item played to its end and nothing has moved it since.
     @ObservationIgnored private var playedToEnd = false
+    /// Playing was asked for and not since paused or ended: a system pause (a call) keeps it,
+    /// so the end of the call plays on only then.
+    @ObservationIgnored private var wantsToPlay = false
     public private(set) var failure: String?
     public var rate: Float = 1 {
         didSet {
@@ -77,6 +80,7 @@ public final class AudioPlayer {
     public func load(url: URL, headers: [String: String], start: Double, title: String, show: String, artwork: CGImage? = nil) {
         failure = nil
         playedToEnd = false
+        wantsToPlay = false
         let asset = headers.isEmpty ? AVURLAsset(url: url) : AVURLAsset(url: url, options: ["AVURLAssetHTTPHeaderFieldsKey": headers])
         let item = AVPlayerItem(asset: asset)
         item.audioTimePitchAlgorithm = .timeDomain
@@ -101,6 +105,7 @@ public final class AudioPlayer {
                 for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.didPlayToEndTimeNotification, object: item) {
                     self?.isPlaying = false
                     self?.playedToEnd = true
+                    self?.wantsToPlay = false
                     self?.onEnd?()
                 }
             },
@@ -153,6 +158,7 @@ public final class AudioPlayer {
         if playedToEnd { seek(to: 0) }
         player.playImmediately(atRate: rate)
         isPlaying = true
+        wantsToPlay = true
         onPlayStateChange?(true)
         updateNowPlaying()
     }
@@ -160,6 +166,7 @@ public final class AudioPlayer {
     public func pause() {
         player.pause()
         isPlaying = false
+        wantsToPlay = false
         onPlayStateChange?(false)
         updateNowPlaying()
     }
@@ -205,6 +212,7 @@ public final class AudioPlayer {
         player.pause()
         player.replaceCurrentItem(with: nil)
         isPlaying = false
+        wantsToPlay = false
         notificationTasks.forEach { $0.cancel() }
         for (command, target) in commandTargets { command.removeTarget(target) }
         commandTargets = []
@@ -245,12 +253,18 @@ public final class AudioPlayer {
     #if os(iOS)
     private func interrupted(_ notification: Notification) {
         guard let raw = notification.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt,
-              AVAudioSession.InterruptionType(rawValue: raw) == .ended,
-              let options = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt,
-              AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume) else { return }
-        play()
+              let ended = AVAudioSession.InterruptionType(rawValue: raw), ended == .ended else { return }
+        let options = notification.userInfo?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0
+        interruptionEnded(shouldResume: AVAudioSession.InterruptionOptions(rawValue: options).contains(.shouldResume))
     }
     #endif
+
+    /// A call (or another app's audio) is over: the system says whether playing on suits, and
+    /// it does only if this was playing when it came (not paused by hand before, or never started).
+    func interruptionEnded(shouldResume: Bool) {
+        guard shouldResume, wantsToPlay, !playedToEnd else { return }
+        play()
+    }
 
     private func updateNowPlaying() {
         guard !nowPlaying.isEmpty else { return }
