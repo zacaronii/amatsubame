@@ -1219,12 +1219,14 @@ public final class AppDatabase: Sendable {
                 t.add(column: "identityKey", .text)
             }
             try db.create(table: "knownAccount") { t in
-                t.primaryKey("kind", .text)
-                t.column("accountKey", .text).notNull()
+                t.column("kind", .text).notNull()
+                t.column("addressKey", .text).notNull()
+                t.column("identityKey", .text).notNull()
                 t.column("baseURL", .text).notNull()
                 t.column("username", .text)
                 t.column("installId", .text)
                 t.column("updatedAt", .datetime).notNull()
+                t.primaryKey(["kind", "addressKey"])
             }
             // Read as plain rows: a row that doesn't make an account is left out.
             for row in try Row.fetchAll(db, sql: "SELECT kind, baseURL, username, userId FROM serverAccount") {
@@ -1238,7 +1240,7 @@ public final class AppDatabase: Sendable {
                 (.kavita, ["readerMark", "kavitaFeature", "wantToRead", "kavitaCollection", "kavitaReadingList"]),
                 (.jellyfin, ["jellyfinWatchList"]),
             ]
-            for (kind, tables) in seeds where try KnownAccount.fetchOne(db, key: kind.rawValue) == nil {
+            for (kind, tables) in seeds where try KnownAccount.filter(Column("kind") == kind.rawValue).fetchCount(db) == 0 {
                 try AccountIdentity.seed(kind: kind, tables: tables, db)?.insert(db)
             }
         }

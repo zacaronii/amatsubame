@@ -65,7 +65,7 @@ open class ServerSettingsModel {
         // the username says so: nothing is written until it's answered.
         if kind != .anki, !account.isDemo {
             switch try environment.accounts.change(to: account, installId: installId) {
-            case .same(let known), .newAddress(let known):
+            case .known(let known), .newAddress(let known):
                 account.identityKey = AccountIdentity.identity(of: account, as: known)
             case .maybeNewAddress(let known):
                 switch await askSameServer(old: known.baseURL, new: account.baseURL) {

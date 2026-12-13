@@ -84,8 +84,14 @@ public struct AccountStore: Sendable {
         try database(for: account.kind).reader.read { try AccountIdentity.change(to: account, installId: installId, $0) }
     }
 
+    /// Signs out: the account goes, and what was answered for its address ("the same server
+    /// as…" or not) is forgotten, so signing in there again asks again (the way back from a wrong
+    /// answer). Other addresses stay known.
     public func delete(_ kind: ServerKind) throws {
-        _ = try database(for: kind).writer.write { try ServerAccount.deleteOne($0, key: kind.rawValue) }
+        try database(for: kind).writer.write { db in
+            if let account = try ServerAccount.fetchOne(db, key: kind.rawValue) { try AccountIdentity.forget(account, db) }
+            _ = try ServerAccount.deleteOne(db, key: kind.rawValue)
+        }
     }
 
     /// The app's own accounts (without the shared kinds when sharing); see `observeShared`.

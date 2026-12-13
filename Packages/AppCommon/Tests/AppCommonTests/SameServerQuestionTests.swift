@@ -54,9 +54,9 @@ import Testing
         _ = try common.outbox.enqueue(["page": 4], kind: .kavitaProgress, coalesceKey: "kavita.chapter.7")
         try await signIn(model, "https://other.example", answer: .other)
         #expect(try common.outbox.claimDueJobs(kinds: [.kavitaProgress]).isEmpty)
-        // Signing in at the old address again: the question again (same username), and no
-        // finds them there.
-        try await signIn(model, "https://lan.example", answer: .other)
+        // Signing in at the old address again: known, no question, and its changes go.
+        try await model.saveAccount(account("https://lan.example"))
+        #expect(model.sameServerQuestion == nil)
         #expect(try common.outbox.claimDueJobs(kinds: [.kavitaProgress]).count == 1)
     }
 

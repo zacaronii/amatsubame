@@ -1,14 +1,16 @@
 import Foundation
 import GRDB
 
-/// The last account this device signed in with on each kind of server, kept through signing
-/// out: what a new sign-in is compared with (the same account again, the same server at a new
-/// address, or another one).
+/// An address this device has signed in at, with the account key it goes by there (its own,
+/// or another address's when it's the same server), kept through signing out at other
+/// addresses: what a new sign-in is compared with.
 public struct KnownAccount: Codable, Equatable, Sendable, FetchableRecord, PersistableRecord {
     public static let databaseTableName = "knownAccount"
     public var kind: ServerKind
-    /// `ReaderMarkStore.accountKey`: what queued changes and per-account rows are stored under.
-    public var accountKey: String
+    /// `ReaderMarkStore.addressKey`: the address and user.
+    public var addressKey: String
+    /// `ReaderMarkStore.accountKey` there: what queued changes and per-account rows are stored under.
+    public var identityKey: String
     public var baseURL: URL
     public var username: String?
     /// Kavita's install id, when the account could read it (admins only).
@@ -16,55 +18,51 @@ public struct KnownAccount: Codable, Equatable, Sendable, FetchableRecord, Persi
     public var updatedAt: Date
 }
 
-/// How a new sign-in relates to the last account on that kind of server. The known account
-/// rides along: its key is the one a same-server sign-in keeps (`ServerAccount.identityKey`).
+/// How a new sign-in relates to the addresses known for its kind of server.
 public enum AccountChange: Equatable, Sendable {
     /// Nothing known before (a first sign-in).
     case first
-    /// The same account as before (at its address, or its known one again).
-    case same(KnownAccount)
-    /// The same server at a new address: the install ids say so.
+    /// An address signed in at before: it goes by the identity it had.
+    case known(KnownAccount)
+    /// A new address of a known server: the install ids say so.
     case newAddress(KnownAccount)
-    /// The same username at a new address, nothing to tell them apart: ask.
+    /// A new address with the username of a known one, nothing to tell them apart: ask about it.
     case maybeNewAddress(KnownAccount)
     /// Another server or user.
-    case other(KnownAccount)
+    case other
 }
 
 public enum AccountIdentity {
-    /// How `account` relates to the last account of its kind.
+    /// How `account` relates to the known addresses of its kind.
     public static func change(to account: ServerAccount, installId: String?, _ db: Database) throws -> AccountChange {
-        guard let known = try KnownAccount.fetchOne(db, key: account.kind.rawValue) else { return .first }
-        let sameUser = account.username != nil && account.username == known.username
-        if known.accountKey == ReaderMarkStore.addressKey(account) || sameUser && sameAddress(known.baseURL, account.baseURL) {
-            return .same(known)
-        }
-        guard sameUser else { return .other(known) }
-        if let before = known.installId, let now = installId {
-            return before == now ? .newAddress(known) : .other(known)
-        }
-        return .maybeNewAddress(known)
+        let known = try KnownAccount.filter(Column("kind") == account.kind.rawValue).order(Column("updatedAt").desc).fetchAll(db)
+        guard !known.isEmpty else { return .first }
+        if let here = known.first(where: { $0.addressKey == ReaderMarkStore.addressKey(account) }) { return .known(here) }
+        guard let username = account.username else { return .other }
+        // The same username elsewhere, unless the install ids say it's another server.
+        let candidates = known.filter { $0.username == username && !($0.installId != nil && installId != nil && $0.installId != installId) }
+        if let installId, let match = candidates.first(where: { $0.installId == installId }) { return .newAddress(match) }
+        if let latest = candidates.first { return .maybeNewAddress(latest) }
+        return .other
     }
 
-    /// The identity a sign-in as the known account takes: its key, unless that's the new
-    /// address's own.
+    /// The identity a sign-in takes as `known`: its key, unless that's the address's own.
     public static func identity(of account: ServerAccount, as known: KnownAccount) -> String? {
-        known.accountKey == ReaderMarkStore.addressKey(account) ? nil : known.accountKey
+        known.identityKey == ReaderMarkStore.addressKey(account) ? nil : known.identityKey
     }
 
-    /// Remembers `account` as the last of its kind (kept when signing out).
+    /// Remembers the account's address with the identity it goes by there (kept when signing
+    /// out elsewhere; "another server" is remembered too, so it isn't asked about again).
     public static func note(_ account: ServerAccount, installId: String?, now: Date = Date(), _ db: Database) throws {
-        let key = ReaderMarkStore.accountKey(account)
-        let known = try KnownAccount.fetchOne(db, key: account.kind.rawValue)
-        // The install id of the same account stays known when this sign-in couldn't read it.
-        let keepsId = known?.accountKey == key ? known?.installId : nil
-        try KnownAccount(kind: account.kind, accountKey: key, baseURL: account.baseURL,
-                         username: account.username, installId: installId ?? keepsId, updatedAt: now).save(db)
+        let address = ReaderMarkStore.addressKey(account)
+        let known = try KnownAccount.fetchOne(db, key: ["kind": account.kind.rawValue, "addressKey": address])
+        try KnownAccount(kind: account.kind, addressKey: address, identityKey: ReaderMarkStore.accountKey(account), baseURL: account.baseURL,
+                         username: account.username, installId: installId ?? known?.installId, updatedAt: now).save(db)
     }
 
-    static func sameAddress(_ a: URL, _ b: URL) -> Bool {
-        let normal = { (url: URL) in url.absoluteString.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: "/")) }
-        return normal(a) == normal(b)
+    /// Forgets the account's address (signing out there): signing in there again asks again.
+    static func forget(_ account: ServerAccount, _ db: Database) throws {
+        _ = try KnownAccount.deleteOne(db, key: ["kind": account.kind.rawValue, "addressKey": ReaderMarkStore.addressKey(account)])
     }
 
     /// Before the first sign-in after updating (signed out then): the account the stored rows
@@ -84,6 +82,7 @@ public enum AccountIdentity {
         let key = latest.max(by: { $0.value < $1.value })?.key ?? counts.max(by: { $0.value < $1.value })?.key
         guard let key, let hash = key.lastIndex(of: "#"), let url = URL(string: String(key[..<hash])), url.scheme != nil else { return nil }
         let user = String(key[key.index(after: hash)...])
-        return KnownAccount(kind: kind, accountKey: key, baseURL: url, username: user.isEmpty ? nil : user, installId: nil, updatedAt: Date())
+        return KnownAccount(kind: kind, addressKey: key, identityKey: key, baseURL: url, username: user.isEmpty ? nil : user,
+                            installId: nil, updatedAt: Date())
     }
 }
