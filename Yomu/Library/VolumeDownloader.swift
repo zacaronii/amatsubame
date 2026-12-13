@@ -92,11 +92,23 @@ final class VolumeDownloader {
         wake = continuation
         continuation.yield()
         for await _ in signals {
-            while let next = try? store.nextQueued(kind: .kavitaChapter) {
+            // Downloads that came back still queued without a connection problem (their state
+            // couldn't be saved): passed over until the next wake, not taken again at once.
+            var unmoved: Set<Int64> = []
+            while let next = nextQueued(passingOver: unmoved), let id = next.id {
                 await tagged { await process(next) }
-                if connectionTrouble { await waitToRetry() }
+                if connectionTrouble {
+                    await waitToRetry()
+                } else if (try? store.download(id: id))??.state == .queued {
+                    unmoved.insert(id)
+                }
             }
         }
+    }
+
+    private func nextQueued(passingOver ids: Set<Int64>) -> DownloadRecord? {
+        guard !ids.isEmpty else { return try? store.nextQueued(kind: .kavitaChapter) }
+        return (try? store.all(kind: .kavitaChapter))?.first { $0.state == .queued && $0.id.map(ids.contains) == false }
     }
 
     /// After a connection problem: try again when the device comes back online, when the
@@ -189,7 +201,11 @@ final class VolumeDownloader {
     }
 
     private func process(_ record: DownloadRecord) async {
-        guard let id = record.id, let chapterId = Int(record.itemKey), let extra = Self.extra(record) else { return }
+        guard let id = record.id else { return }
+        guard let chapterId = Int(record.itemKey), let extra = Self.extra(record) else {
+            try? store.setState(id, .failed, error: "This download\u{2019}s details are missing. Delete it and download it again.")
+            return
+        }
         stopped.remove(id)
         // Wait for a network the user allows (Wi-Fi unless cellular is on).
         while !reachability.isOnline || (reachability.isExpensive && !DownloadSettings.load(database).allowsCellular) {

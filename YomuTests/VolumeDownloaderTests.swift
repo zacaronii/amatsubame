@@ -112,4 +112,17 @@ actor HeldPageSource: MangaPageSource {
         #expect(await source.asked == [0, 1], "no page fetched after the delete")
     }
 
+    /// A download that can't be worked on (its details unreadable) mustn't be taken again and
+    /// again, holding up the queue behind it.
+    @Test func aDownloadThatCantBeWorkedOnDoesntHoldUpTheQueue() async throws {
+        let source = HeldPageSource()
+        let parts = try parts(source: source)
+        try enqueue(parts.store, chapterId: 5, pages: 1, extra: .some(nil))
+        try enqueue(parts.store, chapterId: 6, pages: 1)
+        let running = Task { await parts.downloader.start() }
+        defer { running.cancel() }
+        try await waitUntil { try parts.store.download(kind: .kavitaChapter, itemKey: "6")?.state == .done }
+        #expect(try parts.store.download(kind: .kavitaChapter, itemKey: "6")?.state == .done)
+        #expect(try parts.store.download(kind: .kavitaChapter, itemKey: "5")?.state == .failed)
+    }
 }
