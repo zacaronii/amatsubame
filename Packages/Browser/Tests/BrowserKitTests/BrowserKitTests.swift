@@ -237,12 +237,26 @@ import Testing
         _ = await first.handle(["action": "status"])
         // Killed while setting up B (twice): the marker is left behind.
         defaults.set(items[1].lastPathComponent, forKey: "bundledDictionaries.attempting")
-        defaults.set([items[1].lastPathComponent: 1], forKey: "bundledDictionaries.failures")
+        defaults.set([items[1].lastPathComponent: 1], forKey: "bundledDictionaries.stops")
         let next = try service(root: root, defaults: defaults, bundled: items)
         let status = await next.handle(["action": "status"])
         #expect(try next.library.dictionaries().map(\.title) == ["A"])
         #expect(status["skipped"] as? [String] == ["B"])
         #expect((await next.handle(["action": "lookup", "text": "映画", "offset": 0])["html"] as? String)?.contains("movie") == true)
+    }
+
+    /// Counts kept before the double set-up was fixed may include failures that weren't: they're
+    /// forgotten, so a dictionary skipped by it is set up again.
+    @Test func skipsCountedBeforeTheDoubleSetUpFixAreForgotten() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "browser-\(UUID().uuidString)")
+        let defaults = UserDefaults(suiteName: "browser-\(UUID().uuidString)")!
+        let items = try Self.bundle([Self.titled("A", "映画", "movie")])
+        defaults.set([items[0].lastPathComponent: 2], forKey: "bundledDictionaries.failures")
+        let service = try service(root: root, defaults: defaults, bundled: items)
+        let status = await service.handle(["action": "status"])
+        #expect(try service.library.dictionaries().map(\.title) == ["A"])
+        #expect(status["skipped"] as? [String] == [])
+        #expect(defaults.object(forKey: "bundledDictionaries.failures") == nil, "the old count is cleared")
     }
 
     @Test func zipsStillWork() async throws {
@@ -281,6 +295,50 @@ import Testing
         let undone = await service.handle(["action": "undo", "jobId": jobId])
         #expect(undone["undone"] as? Bool == true)
         #expect(try service.common.outbox.jobs(states: [.pending, .failed, .inFlight]).isEmpty)
+    }
+
+    /// Messages that come in together while the extension sets up the first time share that one
+    /// setup: the built-in dictionaries are set up once, not once per message.
+    @Test func messagesDuringTheFirstSetupShareIt() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "browser-\(UUID().uuidString)")
+        let defaults = UserDefaults(suiteName: "browser-\(UUID().uuidString)")!
+        let service = try service(root: root, defaults: defaults,
+                                  bundled: try Self.bundle([Self.titled("Z", "映画", "movie")], zip: true))
+        let first = Task { await service.handle(["action": "status"])["error"] == nil }
+        let second = Task { await service.handle(["action": "lookup", "text": "映画", "offset": 0])["error"] == nil }
+        let (a, b) = (await first.value, await second.value)
+        #expect(a && b)
+        #expect(try service.library.dictionaries().map(\.title) == ["Z"])
+        // The second message didn't take the first one's setup for one that stopped the process.
+        #expect(defaults.dictionary(forKey: "bundledDictionaries.stops") == nil)
+    }
+
+    /// Known and Ignore show in Safari's popup once AnkiConnect is set up, as in the apps.
+    @Test func knownAndIgnoreShowOnceAnkiIsSetUp() async throws {
+        let service = try makeService(dictionary: Self.eat)
+        try service.common.accounts.save(ServerAccount(kind: .anki, baseURL: URL(string: "http://anki.local:8765")!))
+        let lookup = await service.handle(["action": "lookup", "text": "食べた", "offset": 0])
+        #expect((lookup["html"] as? String)?.contains(#"data-action="known""#) == true)
+    }
+
+    /// A card queued while Anki was away goes once the extension starts again (and with any
+    /// later message), not only with the next card.
+    @Test func waitingCardsAreSentWithoutANewCard() async throws {
+        let service = try makeService(dictionary: Self.eat)
+        func waitUntilTried(_ id: Int64) async throws -> Bool {
+            for _ in 0..<60 {
+                if try service.common.outbox.job(id)?.job.state != .pending { return true }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return false
+        }
+        // An unreadable card fails for good on its first try, which shows it was tried.
+        let waiting = try service.common.outbox.enqueue(kind: .ankiNote, payload: Data("{}".utf8))
+        _ = await service.handle(["action": "status"])
+        #expect(try await waitUntilTried(waiting), "sent when the extension starts")
+        let later = try service.common.outbox.enqueue(kind: .ankiNote, payload: Data("{}".utf8))
+        _ = await service.handle(["action": "status"])
+        #expect(try await waitUntilTried(later), "and with later messages")
     }
 
     @Test func ankiIsCheckedBeforeItsSaved() async throws {

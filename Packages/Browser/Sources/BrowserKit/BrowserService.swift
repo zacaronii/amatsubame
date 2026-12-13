@@ -29,7 +29,10 @@ public final class BrowserService {
     nonisolated(unsafe) let defaults: UserDefaults
     static let installedKey = "bundledDictionaries.installed"
     static let attemptingKey = "bundledDictionaries.attempting"
-    static let failuresKey = "bundledDictionaries.failures"
+    /// A new name: counts under the old one ("bundledDictionaries.failures") may hold failures
+    /// that weren't (two messages during the first set-up counted one), so they're dropped.
+    static let failuresKey = "bundledDictionaries.stops"
+    static let oldFailuresKey = "bundledDictionaries.failures"
     /// Built-in dictionaries that couldn't be set up on this device (twice), for the menu.
     public private(set) var skipped: [String] = []
 
@@ -78,6 +81,9 @@ public final class BrowserService {
         let started = ContinuousClock.now
         do {
             let prepared = try await prepare()
+            // Cards queued while Anki was away go with any message, not only with the next card
+            // (the extension has no app start or reconnect to send them).
+            Task { await common.worker.drain() }
             switch request {
             case .status:
                 return status(prepareMs: prepared)
@@ -158,9 +164,15 @@ public final class BrowserService {
 
     // MARK: Lookup
 
+    /// The first setup, which messages arriving meanwhile wait for instead of starting their own.
+    private var settingUp: Task<Int?, any Error>?
+
     /// Imports the bundled dictionaries the first time, then loads them; afterwards reloads
     /// if another app changed them. Returns how long it took (nil when nothing to do).
     func prepare() async throws -> Int? {
+        // Known and Ignore show while words are marked, which needs AnkiConnect (as in the
+        // apps, whose environment keeps this current). It may have been set up in the app since.
+        common.mining.ankiConnected = (try? common.accounts.account(.anki)) != nil
         if isReady {
             let current = try library.dictionaries()
             guard current != loaded else { return nil }
@@ -169,6 +181,15 @@ public final class BrowserService {
             loaded = current
             return Self.milliseconds(ContinuousClock.now - start)
         }
+        if let settingUp { return try await settingUp.value }
+        let task = Task { try await setUp() }
+        settingUp = task
+        defer { settingUp = nil }
+        return try await task.value
+    }
+
+    /// The first setup (`prepare`), run once however many messages come in meanwhile.
+    private func setUp() async throws -> Int? {
         let start = ContinuousClock.now
         library.removeUnfinishedImports()
         if common.setupMode == .shared {
@@ -198,6 +219,7 @@ public final class BrowserService {
     /// carries. One that stops the process twice is skipped.
     func syncBundled() async throws {
         var installed = defaults.dictionary(forKey: Self.installedKey) as? [String: String] ?? [:]
+        defaults.removeObject(forKey: Self.oldFailuresKey)
         var failures = defaults.dictionary(forKey: Self.failuresKey) as? [String: Int] ?? [:]
         if let attempting = defaults.string(forKey: Self.attemptingKey) {
             failures[attempting, default: 0] += 1
