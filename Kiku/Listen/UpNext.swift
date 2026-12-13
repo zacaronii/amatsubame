@@ -121,6 +121,7 @@ extension KikuEnvironment {
             // Changed here while the server answered: that change wins, and goes out next.
             guard !waiting().contains(key), ((try? upNextStore.all()[id]) ?? []) == before else { continue }
             try? upNextStore.set(items, libraryId: id)
+            try? upNextStore.setAgreed(items, libraryId: id)
         }
         reloadUpNext()
     }

@@ -1253,6 +1253,14 @@ public final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v80_up_next_agreed") { db in
+            // Kiku's Up Next: the last list this device and Audiobookshelf agreed on (JSON), the
+            // base a change is merged from (AudiobookshelfUpNextHandler).
+            try db.alter(table: "upNextPlaylist") { t in
+                t.add(column: "agreed", .text)
+            }
+        }
+
         return migrator
     }
 }

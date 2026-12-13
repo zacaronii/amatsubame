@@ -19,6 +19,8 @@ import Testing
         let next = Mutex(1)
         /// Paths that answer 404 this many times (a playlist deleted under the job).
         let vanish = Mutex<[String: Int]>([:])
+        /// Changes (not looks) that fail with a 500 this many times.
+        let refuse = Mutex(0)
 
         func json(_ object: Any) -> Data { try! JSONSerialization.data(withJSONObject: object) }
 
@@ -33,6 +35,7 @@ import Testing
             let body = (request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
             let items = (body["items"] as? [[String: String]]) ?? []
             if vanish.withLock({ v in (v[path] ?? 0) > 0 ? { v[path]! -= 1; return true }() : false }) { return (404, Data("Playlist not found".utf8)) }
+            if method != "GET", refuse.withLock({ n in n > 0 ? { n -= 1; return true }() : false }) { return (500, Data()) }
             let parts = path.split(separator: "/").map(String.init)
             if method == "GET", parts.count == 4, parts[1] == "libraries", parts[3] == "playlists" {
                 let found = playlists.withLock { $0.filter { $0.value.library == parts[2] }.map { playlistJSON($0.key, $0.value) } }
@@ -146,6 +149,30 @@ import Testing
         #expect(AudiobookshelfUpNextPayload.base(libraryId: "lib", jobs: [], current: [item("a")]) == [item("a")])
     }
 
+    /// A refused change stays failed and keeps its old base, but the base is the last list both
+    /// sides agreed on: an episode added after the failure can still be removed.
+    @Test func aFailedChangeDoesntFreezeTheBase() async throws {
+        let (server, handler, store) = try setUp()
+        try await send(handler, ["z"])
+        let id = try #require(try store.playlistId(libraryId: "lib"))
+        // "Add a" was refused (failed, base [z]); "add b" and "remove b" both take its base.
+        try await send(handler, ["z", "a", "b"], base: ["z"])
+        #expect(server.items(id) == ["z", "a", "b"])
+        try await send(handler, ["z", "a"], base: ["z"])
+        #expect(server.items(id) == ["z", "a"])
+    }
+
+    /// Add x (in flight, lost), add y, whose send fails and is sent again: both arrive.
+    @Test func aChangeSentAgainAfterAFailureKeepsBoth() async throws {
+        let (server, handler, store) = try setUp()
+        try await send(handler, ["z"])
+        let id = try #require(try store.playlistId(libraryId: "lib"))
+        server.refuse.withLock { $0 = 1 }
+        await #expect(throws: (any Error).self) { try await send(handler, ["z", "x", "y"], base: ["z"]) }
+        try await send(handler, ["z", "x", "y"], base: ["z"])
+        #expect(server.items(id) == ["z", "x", "y"])
+    }
+
     @Test func aQueueChangedOnlyHereIsTheList() async throws {
         let (server, handler, store) = try setUp()
         try await send(handler, ["a", "b"])
@@ -193,9 +220,11 @@ import Testing
         server.playlists.withLock { $0[id] = nil }
         try await send(handler, ["a", "b"])
         let again = try #require(try store.playlistId(libraryId: "lib"))
-        #expect(again != id && server.items(again) == ["a", "b"])
+        // Audiobookshelf deletes a playlist when its last item goes: "a" was removed elsewhere
+        // (it was in the list both sides last agreed on), so only "b", added here, is made again.
+        #expect(again != id && server.items(again) == ["b"])
         // Vanishing under every attempt (the add answers 404 twice).
         server.vanish.withLock { $0["/api/playlists/\(again)/batch/add"] = 2 }
-        await #expect(throws: OutboxPermanentFailure.self) { try await send(handler, ["a", "b", "c"]) }
+        await #expect(throws: OutboxPermanentFailure.self) { try await send(handler, ["b", "c"]) }
     }
 }
