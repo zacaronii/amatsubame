@@ -188,6 +188,14 @@ public struct OutboxStore: Sendable {
     /// The shortest wait `markWaiting` schedules.
     public static let minimumWait: TimeInterval = 1
 
+    /// In an outbox several processes use (`AppDatabase.isShared`: Hiku and its extension), how
+    /// long a job can be in flight before it's taken for one a process left behind (it ended
+    /// mid-send): until then, the other process may still be sending it. An outbox only one
+    /// process uses takes back everything in flight at launch.
+    public static let staleInFlight: TimeInterval = 5 * 60
+    /// A claim this far in the future means the clock was set back: taken as stale, not waited for.
+    static let clockSlack: TimeInterval = 60
+
     /// Delay before the next attempt after `attempts` failures: 30s, 60s, 120s… capped at 6h.
     public static func backoff(afterAttempts attempts: Int) -> TimeInterval {
         let exponent = Double(max(attempts - 1, 0))
@@ -267,8 +275,13 @@ public struct OutboxStore: Sendable {
     /// Atomically marks due pending jobs of the given kinds as in flight and returns them, oldest first.
     public func claimDueJobs(kinds: Set<OutboxJobKind>, limit: Int = 20) throws -> [ClaimedJob] {
         guard !kinds.isEmpty else { return [] }
-        let now = now()
+        // To the millisecond, as the database keeps it: the claim's mark (`ClaimedJob.job.updatedAt`).
+        let now = Date(timeIntervalSince1970: (now().timeIntervalSince1970 * 1000).rounded(.down) / 1000)
+        let shared = database.isShared
         return try database.writer.write { db in
+            // In a shared outbox, a job left in flight by a process that ended goes again (or goes
+            // away, when a later one with its key exists).
+            if shared { try Self.takeBackStale(db, now: now) }
             // A job of another account is held and passed over: it doesn't stop this account's.
             let jobs = try OutboxJob
                 .filter(Column("state") == OutboxJobState.pending)
@@ -294,13 +307,23 @@ public struct OutboxStore: Sendable {
         guard !kinds.isEmpty else { return nil }
         return try database.reader.read { db in
             let accounts = try Self.signedIn(db)
-            return try OutboxJob
+            let due = try OutboxJob
                 .filter(Column("state") == OutboxJobState.pending)
                 .filter(kinds.map(\.rawValue).contains(Column("kind")))
                 .fetchAll(db)
                 .filter { Self.isSendable($0, accounts) }
                 .map(\.nextAttemptAt)
                 .min()
+            guard database.isShared else { return due }
+            // A send cut off in another process: due again once it's stale.
+            let now = now()
+            let stale = try OutboxJob
+                .filter(Column("state") == OutboxJobState.inFlight)
+                .filter(kinds.map(\.rawValue).contains(Column("kind")))
+                .fetchAll(db)
+                .map { $0.updatedAt > now.addingTimeInterval(Self.clockSlack) ? now : $0.updatedAt.addingTimeInterval(Self.staleInFlight) }
+                .min()
+            return [due, stale].compactMap { $0 }.min()
         }
     }
 
@@ -346,10 +369,12 @@ public struct OutboxStore: Sendable {
     }
 
     /// Records a transient failure and schedules the next attempt with backoff.
-    public func markRetry(_ id: Int64, error: String) throws {
+    public func markRetry(_ id: Int64, error: String, claimedAt claim: Date? = nil) throws {
         let now = now()
         try database.writer.write { db in
             guard var job = try OutboxJob.fetchOne(db, key: id) else { throw OutboxError.jobNotFound }
+            // Taken back since (by another process, maybe sent): not this send's to change.
+            guard Self.isStillClaimed(job, by: claim) else { return }
             job.attempts += 1
             job.lastError = error
             job.waitingFor = nil
@@ -362,11 +387,13 @@ public struct OutboxStore: Sendable {
     /// The job waits for another one to go first (`OutboxWait`): looked at again after `delay`
     /// (at least `minimumWait`, so a lane never claims it again at once and spins), with no
     /// attempt counted, so a long wait never grows its back-off and never reads as a failure.
-    public func markWaiting(_ id: Int64, for reason: String, after delay: TimeInterval) throws {
+    public func markWaiting(_ id: Int64, for reason: String, after delay: TimeInterval, claimedAt claim: Date? = nil) throws {
         let delay = max(delay, Self.minimumWait)
         let now = now()
         try database.writer.write { db in
             guard var job = try OutboxJob.fetchOne(db, key: id) else { throw OutboxError.jobNotFound }
+            // Taken back since (by another process, maybe sent): not this send's to change.
+            guard Self.isStillClaimed(job, by: claim) else { return }
             job.waitingFor = reason
             job.updatedAt = now
             job.nextAttemptAt = now.addingTimeInterval(delay)
@@ -375,10 +402,12 @@ public struct OutboxStore: Sendable {
     }
 
     /// Records a failure that needs the user (bad field mapping, rejected note…).
-    public func markFailed(_ id: Int64, error: String) throws {
+    public func markFailed(_ id: Int64, error: String, claimedAt claim: Date? = nil) throws {
         let now = now()
         try database.writer.write { db in
             guard var job = try OutboxJob.fetchOne(db, key: id) else { throw OutboxError.jobNotFound }
+            // Taken back since (by another process, maybe sent): not this send's to change.
+            guard Self.isStillClaimed(job, by: claim) else { return }
             job.attempts += 1
             job.lastError = error
             job.waitingFor = nil
@@ -460,17 +489,58 @@ public struct OutboxStore: Sendable {
         }
     }
 
-    /// Crash recovery: anything left in flight from a previous run goes back to pending.
+    /// Crash recovery: what a previous run left in flight goes back to pending, or away when a
+    /// later job with its key exists (sent ones included: the old one mustn't overtake it). In a
+    /// shared outbox only jobs in flight longer than `staleInFlight` (another process may be
+    /// sending the rest).
     @discardableResult
     public func resetInFlight() throws -> Int {
-        try database.writer.write { db in
+        let now = now(), shared = database.isShared
+        return try database.writer.write { db in
+            if shared { return try Self.takeBackStale(db, now: now) }
             var count = 0
             for var job in try OutboxJob.filter(Column("state") == OutboxJobState.inFlight).fetchAll(db) {
-                try returnToPending(&job, db)
+                try Self.takeBack(&job, db, now: now)
                 count += 1
             }
             return count
         }
+    }
+
+    /// Takes back the jobs in flight longer than `staleInFlight` (or claimed "in the future": the
+    /// clock was set back). Returns how many.
+    @discardableResult
+    static func takeBackStale(_ db: Database, now: Date) throws -> Int {
+        var count = 0
+        for var job in try OutboxJob.filter(Column("state") == OutboxJobState.inFlight).fetchAll(db)
+        where job.updatedAt < now.addingTimeInterval(-staleInFlight) || job.updatedAt > now.addingTimeInterval(clockSlack) {
+            try takeBack(&job, db, now: now)
+            count += 1
+        }
+        return count
+    }
+
+    /// A job back from flight: gone when a later one with its key (and account) exists, in any
+    /// state but failed, else pending again.
+    private static func takeBack(_ job: inout OutboxJob, _ db: Database, now: Date) throws {
+        if let key = job.coalesceKey,
+           try OutboxJob
+               .filter(Column("coalesceKey") == key && Column("account") == job.account && Column("id") > job.id!)
+               .filter([OutboxJobState.pending, .inFlight, .sent].map(\.rawValue).contains(Column("state")))
+               .fetchCount(db) > 0 {
+            try job.delete(db)
+            return
+        }
+        job.state = .pending
+        // It was due when claimed: due now, even with the clock set back since.
+        job.nextAttemptAt = min(job.nextAttemptAt, now)
+        try job.update(db)
+    }
+
+    /// Whether `job` is still the claim made at `claim` (nil: no check, as before claims had marks).
+    static func isStillClaimed(_ job: OutboxJob, by claim: Date?) -> Bool {
+        guard let claim else { return true }
+        return job.state == .inFlight && abs(job.updatedAt.timeIntervalSince(claim)) < 0.001
     }
 
     /// The coalesce keys of reading progress changes not sent yet: waiting, backing off, held or
