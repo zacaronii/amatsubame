@@ -44,6 +44,19 @@ struct HangingHandler: OutboxHandler {
         #expect(try store.summary() == .empty)
     }
 
+    /// A handler that sent the job with something left out: it's sent, and the note stays on it.
+    @Test func aSentJobKeepsItsNotice() async throws {
+        let filename = try media.store(Data("img".utf8), fileExtension: "webp")
+        let id = try store.enqueue(Card(expression: "a"), kind: .ankiNote, media: [OutboxMediaInput(field: "picture", filename: filename)])
+        let worker = OutboxWorker(store: store, mediaStorage: media, handlers: [
+            RecordingHandler(kind: .ankiNote) { _ in throw OutboxSentWithNotice("Sent without word audio.") },
+        ])
+        #expect(await worker.drain() == OutboxDrainReport(sent: 1, retried: 0, failed: 0))
+        let job = try #require(try store.jobs(states: [.sent]).first { $0.id == id })
+        #expect(job.lastError == "Sent without word audio.")
+        #expect(!FileManager.default.fileExists(atPath: media.url(for: filename).path()))
+    }
+
     /// A demo server's kinds are held: their jobs stay queued and unsent (so the device's place
     /// keeps winning) while other servers' jobs go as usual. Letting go discards them: they
     /// name the demo server's items and are never sent, to it or to another server.

@@ -152,6 +152,8 @@ private struct CardRow: View {
                     Text(waiting).font(.caption).foregroundStyle(.secondary)
                 } else if job.state == .pending, job.attempts > 0, let error = job.lastError {
                     Text("Attempt \(job.attempts): \(error)").font(.caption).foregroundStyle(.secondary)
+                } else if job.state == .sent, let notice = job.lastError {
+                    Text(notice).font(.caption).foregroundStyle(.orange)
                 }
             }
         }

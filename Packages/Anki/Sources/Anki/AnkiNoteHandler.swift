@@ -12,18 +12,44 @@ public struct AudioClip: Sendable, Equatable {
     }
 }
 
+/// What looking up a card's word audio found.
+public enum WordAudio: Sendable, Equatable {
+    case clip(AudioClip)
+    /// No source has audio for the word.
+    case none
+    /// A source couldn't answer (timed out, unreachable, a server error) and none had it.
+    case unavailable(String)
+}
+
 /// Delivers mined cards to AnkiConnect.
 public struct AnkiNoteHandler: OutboxHandler {
     public let kind = OutboxJobKind.ankiNote
     /// Built per send so changes in Settings take effect; nil when AnkiConnect isn't set up.
     let makeClient: @Sendable () throws -> AnkiConnectClient?
     let settings: @Sendable () throws -> AnkiSettings
-    let fetchAudio: @Sendable (_ term: String, _ reading: String) async -> AudioClip?
+    let fetchAudio: @Sendable (_ term: String, _ reading: String) async -> WordAudio
     let minedWords: MinedWordStore
     let syncScheduler: AnkiSyncScheduler?
     /// Field names per note type, read once per launch.
     private let fieldNames = FieldNameCache()
+    /// Tries with the audio sources failing before the card goes without word audio.
+    static let audioAttempts = 3
 
+    public init(
+        makeClient: @escaping @Sendable () throws -> AnkiConnectClient?,
+        settings: @escaping @Sendable () throws -> AnkiSettings,
+        wordAudio: @escaping @Sendable (_ term: String, _ reading: String) async -> WordAudio,
+        minedWords: MinedWordStore,
+        syncScheduler: AnkiSyncScheduler? = nil
+    ) {
+        self.makeClient = makeClient
+        self.settings = settings
+        self.fetchAudio = wordAudio
+        self.minedWords = minedWords
+        self.syncScheduler = syncScheduler
+    }
+
+    /// With audio that's either found or not (nil): never "couldn't be fetched".
     public init(
         makeClient: @escaping @Sendable () throws -> AnkiConnectClient?,
         settings: @escaping @Sendable () throws -> AnkiSettings,
@@ -31,11 +57,9 @@ public struct AnkiNoteHandler: OutboxHandler {
         minedWords: MinedWordStore,
         syncScheduler: AnkiSyncScheduler? = nil
     ) {
-        self.makeClient = makeClient
-        self.settings = settings
-        self.fetchAudio = fetchAudio
-        self.minedWords = minedWords
-        self.syncScheduler = syncScheduler
+        self.init(makeClient: makeClient, settings: settings,
+                  wordAudio: { await fetchAudio($0, $1).map(WordAudio.clip) ?? .none },
+                  minedWords: minedWords, syncScheduler: syncScheduler)
     }
 
     public func send(_ job: OutboxJob, media: [(field: String, url: URL)]) async throws {
@@ -59,6 +83,21 @@ public struct AnkiNoteHandler: OutboxHandler {
             }
         }
         let mapping = try settings().fields.filter { fields.contains($0.key) }
+        // Word audio first: when its sources fail, the card waits for another try before
+        // anything is uploaded. After `audioAttempts` it goes without, and the queue says so.
+        var clip: AudioClip?
+        var notice: String?
+        if card.wantsAudio, mapping.values.contains(.slot(.audio)) {
+            switch await fetchAudio(card.expression, card.reading) {
+            case .clip(let found): clip = found
+            case .none: break
+            case .unavailable(let reason):
+                guard job.attempts + 1 >= Self.audioAttempts else {
+                    throw ConnectionError.message("Word audio couldn't be fetched: \(reason)")
+                }
+                notice = "Sent without word audio: \(reason)"
+            }
+        }
         // Upload media only when a field shows it; the note then references the stored names.
         var pictureFile: String?
         if mapping.values.contains(.slot(.picture)), let item = media.first(where: { $0.field == MinedCard.pictureMedia }) {
@@ -70,7 +109,7 @@ public struct AnkiNoteHandler: OutboxHandler {
             sentenceAudioFile = try await client.storeMediaFile(try Data(contentsOf: item.url), filename: Self.mediaFilename(item.url))
         }
         var audioFile: String?
-        if card.wantsAudio, mapping.values.contains(.slot(.audio)), let clip = await fetchAudio(card.expression, card.reading) {
+        if let clip {
             audioFile = try await client.storeMediaFile(
                 clip.data, filename: Self.audioFilename(expression: card.expression, reading: card.reading, fileExtension: clip.fileExtension)
             )
@@ -99,6 +138,7 @@ public struct AnkiNoteHandler: OutboxHandler {
         }
         try? minedWords.markInAnki(expression: card.expression, reading: card.reading)
         await syncScheduler?.cardAdded()
+        if let notice { throw OutboxSentWithNotice(notice) }
     }
 
     /// Stable per word, so mining the same word twice reuses one media file.
