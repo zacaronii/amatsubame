@@ -66,7 +66,8 @@ struct RecordingHandler: OutboxHandler {
     @Test func todayCountsOnlyToday() throws {
         let common = try environment(sendsCards: false)
         let subject = ActivitySubject(kind: .reading, seriesKey: "1", seriesTitle: "そら", itemKey: "9")
-        let now = Date()
+        // Midday: "a minute ago" is still today (CI ran it at 00:00:23 and it wasn't).
+        let now = try #require(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()))
         try common.activity.record(subject, at: now.addingTimeInterval(-86_400 * 2), characters: 500)
         try common.activity.record(subject, at: now.addingTimeInterval(-60), characters: 300)
         try common.activity.record(subject, at: now, characters: 100)
