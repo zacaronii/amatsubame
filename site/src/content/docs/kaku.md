@@ -25,7 +25,10 @@ Kaku only reads from Audiobookshelf and Jellyfin; it never changes anything on t
   last week, then the rest of the backlog, newest first.
 - For each one it downloads the audio, transcribes it, saves the transcript and deletes the audio.
 - If an episode's audio file changes, it's transcribed again. A failed job is retried twice, then
-  waits until something asks for it again.
+  waits until something asks for it again. While Audiobookshelf or Jellyfin isn't answering, their
+  jobs simply wait, and go on when it's back.
+- A new transcript never replaces a good one with an empty or cut-off one: the old one stays, and the
+  job is listed under **Problems** with the reason.
 - Whisper loads on the first job and is unloaded after 10 minutes with nothing to do, giving the GPU
   memory back to anything else that uses it.
 
@@ -93,8 +96,8 @@ of the repository.
    ```
 
    This is the only address that works without the token. It shows the version, whether the model is
-   loaded (and `modelError` if it can't be: run `./convert-model.sh`), GPU memory, the job counts and
-   whether Jellyfin is set up.
+   loaded (and `modelError` if it can't be: run `./convert-model.sh`), GPU memory, the job counts,
+   whether Jellyfin is set up, and whether Kaku's two background tasks are running (`ok`).
 
 :::note
 Kaku stops at startup if `AUDIOBOOKSHELF_URL`, `AUDIOBOOKSHELF_API_KEY` or `KAKU_API_TOKEN` is
