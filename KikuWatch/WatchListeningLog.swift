@@ -47,7 +47,7 @@ final class WatchListeningLog {
     /// The phone has these versions: drop them (a stretch that grew since stays).
     func acknowledge(_ applied: [String: Date]) {
         let before = pending.count
-        pending.removeAll { stretch in applied[stretch.id].map { $0 >= stretch.endedAt } ?? false }
+        pending.removeAll { stretch in applied[stretch.id].map(stretch.isAcknowledged) ?? false }
         guard pending.count != before else { return }
         lastSynced = .now
         UserDefaults.standard.set(lastSynced, forKey: Self.syncedKey)

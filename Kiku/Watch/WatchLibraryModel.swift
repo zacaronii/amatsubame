@@ -302,7 +302,7 @@ final class WatchLibraryModel {
         var applied: [String: Date] = [:]
         for stretch in stretches.sorted(by: { $0.endedAt < $1.endedAt }) {
             let before = (try? listening.applied(stretch.id)) ?? nil
-            if let before, before.endedAt >= stretch.endedAt {
+            if let before, stretch.isAcknowledged(by: before.endedAt) {
                 applied[stretch.id] = before.endedAt
                 continue
             }
