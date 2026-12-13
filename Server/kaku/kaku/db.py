@@ -241,12 +241,14 @@ class Database:
         return any(row['forced'] for row in self.execute('SELECT forced FROM job WHERE item_id = ? AND episode_id = ?',
                                                          (job['item_id'], job['episode_id'])))
 
-    def claim(self, now=None, audiobookshelf=True, jellyfin=True):
+    def claim(self, now=None, audiobookshelf=True, jellyfin=True, podcasts=True):
         """The next job to run, marked running; None when nothing is due. A paused show's jobs
-        wait, unless one was asked for; so do a server's while it isn't answering (False). A wait
+        wait, unless one was asked for; so do a server's while it isn't answering, and podcasts while their
+        model isn't there (False). A wait
         longer than there is comes from a clock that was wrong, and is over."""
         now = now or time.time()
         servers = ('' if audiobookshelf else " AND item_id LIKE 'jf:%'") + ('' if jellyfin else " AND item_id NOT LIKE 'jf:%'")
+        servers += '' if podcasts else " AND episode_id = ''"
         with self.lock:
             row = self.connection.execute(
                 f"SELECT * FROM job WHERE state = 'queued' AND (not_before <= ? OR not_before > ?) AND (priority = {NOW} OR item_id NOT IN "

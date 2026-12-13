@@ -13,6 +13,7 @@ import uvicorn
 
 from .api import create_app
 from .audiobookshelf import Audiobookshelf
+from .cohere import CohereTranscriber
 from .config import Config
 from .db import Database
 from .jellyfin import Jellyfin
@@ -39,7 +40,7 @@ def secrets(config):
     return (config.api_token, config.audiobookshelf_key, config.jellyfin_key, config.ui_secret)
 
 
-def build(config, transcriber=None, audiobookshelf=None, jellyfin=None):
+def build(config, transcriber=None, audiobookshelf=None, jellyfin=None, podcast_transcriber=None):
     os.makedirs(config.data_dir, exist_ok=True)
     db = Database(os.path.join(config.data_dir, 'kaku.db'))
     # Audio a job left when Kaku stopped in the middle of it.
@@ -49,7 +50,8 @@ def build(config, transcriber=None, audiobookshelf=None, jellyfin=None):
                                                     config.speech_gate)
     if jellyfin is None and config.jellyfin_url and config.jellyfin_key:
         jellyfin = Jellyfin(config.jellyfin_url, config.jellyfin_key)
-    worker = Worker(db, audiobookshelf, transcriber, config.data_dir, config.idle_unload_seconds, jellyfin)
+    worker = Worker(db, audiobookshelf, transcriber, config.data_dir, config.idle_unload_seconds, jellyfin,
+                    podcast_transcriber or CohereTranscriber(config.models_dir), config.podcast_model)
     worker.redact = Redactor(secrets(config))
     poller = Poller(db, audiobookshelf, config.model, config.poll_seconds, config.new_days, on_queued=worker.wake.set)
     service = Service(config, db, audiobookshelf, transcriber, worker, poller, jellyfin)

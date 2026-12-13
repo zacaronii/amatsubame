@@ -130,7 +130,7 @@ class WhisperTranscriber:
         # Read once: a change on the Settings page is for the next job.
         gate, options, heard = self.speech_gate, dict(SETTINGS), ()
         if not gate:
-            wav, options['clip_timestamps'], heard = self.ungated(wav)
+            wav, options['clip_timestamps'], heard = ungated(wav, self.chunk_length)
             options['vad_filter'] = False
             if not options['clip_timestamps']:
                 return []
@@ -148,16 +148,17 @@ class WhisperTranscriber:
             progress(result.end)
         return segments
 
-    def ungated(self, wav):
-        """(the samples, the pieces to transcribe, where there's speech): all of the audio, cut where
-        it's quietest."""
-        from faster_whisper import decode_audio
-        audio = decode_audio(wav, sampling_rate=cuts.RATE)
-        if not len(audio):
-            return audio, [], []
-        speech, loudness = cuts.listen(audio)
-        seconds = len(audio) / cuts.RATE
-        return audio, cuts.pieces(speech, loudness, seconds, self.chunk_length), cuts.heard(speech, seconds)
+
+def ungated(wav, longest):
+    """(the samples, the pieces to transcribe, where there's speech): all of the audio, cut where
+    it's quietest."""
+    from faster_whisper import decode_audio
+    audio = decode_audio(wav, sampling_rate=cuts.RATE)
+    if not len(audio):
+        return audio, [], []
+    speech, loudness = cuts.listen(audio)
+    seconds = len(audio) / cuts.RATE
+    return audio, cuts.pieces(speech, loudness, seconds, longest), cuts.heard(speech, seconds)
 
 
 def gpu_memory():

@@ -4,7 +4,11 @@
 services:
   kaku:
     image: kaku:1
-    build: .
+    build:
+      context: .
+      args:
+        # on: PyTorch too, for KAKU_PODCAST_MODEL (the image grows from 5.4 to 12.5 GB).
+        - KAKU_PODCASTS=${KAKU_PODCASTS:-off}
     container_name: kaku
     restart: unless-stopped
     runtime: nvidia
@@ -22,6 +26,8 @@ services:
       - KAKU_MODEL=${KAKU_MODEL:-anime-whisper}
       - KAKU_CHUNK_LENGTH=${KAKU_CHUNK_LENGTH:-15}
       - KAKU_SPEECH_GATE=${KAKU_SPEECH_GATE:-on}
+      # Podcasts' own model: cohere-transcribe-2 (an image with KAKU_PODCASTS=on, then ./get-podcast-model.sh). Empty: the same as the rest.
+      - KAKU_PODCAST_MODEL=${KAKU_PODCAST_MODEL:-}
       # Empty: the model's own default (none for anime-whisper); "none": no prompt; else that text.
       - KAKU_PROMPT=${KAKU_PROMPT:-}
       # Optional: Jellyfin episodes transcribed on request, for Miru's subtitles.

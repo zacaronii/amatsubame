@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from .cohere import COHERE
+
 
 @dataclass(frozen=True)
 class Config:
@@ -24,6 +26,8 @@ class Config:
     # as its authors advise; large-v3: the punctuated prompts in pipeline.py). '' turns it off
     # (KAKU_PROMPT=none; an empty KAKU_PROMPT is the default).
     prompt: str | None = None
+    # Podcasts' own model (docs/kaku.md ▸ The podcast model): 'cohere-transcribe-2'; '': the same as the rest.
+    podcast_model: str = ''
     poll_seconds: int = 300
     # The model is unloaded after this long without work, giving the GPU memory back.
     idle_unload_seconds: int = 600
@@ -40,6 +44,13 @@ class Config:
     def prompt_setting(value):
         value = value.strip()
         return None if not value else '' if value.lower() == 'none' else value
+
+    @staticmethod
+    def podcast_setting(value):
+        value = value.strip().lower()
+        if value not in ('', 'same', COHERE):
+            raise SystemExit(f'KAKU_PODCAST_MODEL is {COHERE} or empty, not “{value}”.')
+        return '' if value == 'same' else value
 
     @staticmethod
     def switch(value):
@@ -60,6 +71,7 @@ class Config:
             chunk_length=int(env.get('KAKU_CHUNK_LENGTH') or '15'),
             speech_gate=Config.switch(env.get('KAKU_SPEECH_GATE', '')),
             prompt=Config.prompt_setting(env.get('KAKU_PROMPT', '')),
+            podcast_model=Config.podcast_setting(env.get('KAKU_PODCAST_MODEL', '')),
             poll_seconds=int(env.get('KAKU_POLL_SECONDS', '300')),
             idle_unload_seconds=int(env.get('KAKU_IDLE_UNLOAD_SECONDS', '600')),
             jellyfin_url=env.get('JELLYFIN_URL', '').rstrip('/'),

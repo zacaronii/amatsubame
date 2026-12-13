@@ -20,7 +20,8 @@ Amatsubame stands on the work of many people. Thank you to:
 - [mpv](https://mpv.io), [FFmpeg](https://ffmpeg.org) and [MPVKit](https://github.com/mpvkit/MPVKit):
   video playback in Miru.
 - [faster-whisper](https://github.com/SYSTRAN/faster-whisper), OpenAI's
-  [Whisper](https://github.com/openai/whisper) and [anime-whisper](https://huggingface.co/litagin/anime-whisper):
+  [Whisper](https://github.com/openai/whisper), [anime-whisper](https://huggingface.co/litagin/anime-whisper)
+  and [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0):
   Kaku's transcripts.
 - [GRDB.swift](https://github.com/groue/GRDB.swift), [ZIPFoundation](https://github.com/weichsel/ZIPFoundation)
   and [libfvad](https://github.com/dpirch/libfvad), along with the libraries listed in
