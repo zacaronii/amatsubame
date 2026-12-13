@@ -138,6 +138,41 @@ import WebKit
         #expect(lookups == 0)
     }
 
+    /// Clicks the page with the mouse, as the user would (trusted events), at a point in the page.
+    func click(_ view: WKWebView, x: Double, y: Double) throws {
+        let window = try #require(view.window)
+        let point = NSPoint(x: x, y: view.frame.height - y)
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            let event = try #require(NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            window.sendEvent(event)
+        }
+    }
+
+    /// With a popup open, a tap on a link only closes it, even when the site clicks the link
+    /// itself as the tap ends (its made-up click comes before the real one).
+    @Test func aTapThatClosesThePopupNeverFollowsTheLink() async throws {
+        let view = try await page("""
+            <p style="margin: 20px">猫が食べる</p><p style="margin: 20px"><a id="l" href="#followed">リンク</a></p>
+            <script>document.getElementById('l').addEventListener('pointerup', (e) => e.currentTarget.click());</script>
+            """, scripts: ["TextTapBridge.js", "content.js"], answers: "{pointer: {hover: 'off'}, lookup: {id: 'A', found: true, matchLength: 1}}")
+        try await Task.sleep(for: .milliseconds(200))
+        _ = try await extensionValue(view, """
+            window.lookupBridgePost({kind: 'tap', text: '猫', offset: 0, rect: {x: 400, y: 300, width: 20, height: 20}}); return true
+            """)
+        try await Task.sleep(for: .milliseconds(200))
+        let box = try #require(try await pageValue(view, """
+            const b = document.getElementById('l').getBoundingClientRect(); return [b.left + b.width / 2, b.top + b.height / 2]
+            """) as? [Double])
+        try click(view, x: box[0], y: box[1])
+        try await Task.sleep(for: .milliseconds(400))
+        let closed = try await pageValue(view, """
+            return [...document.documentElement.children].some((e) => e.style.position === 'absolute' && e.style.display === 'none')
+            """) as? Bool
+        #expect(closed == true, "the tap closed the popup")
+        #expect(try await pageValue(view, "return location.hash") as? String == "", "and didn't follow the link")
+    }
+
     // MARK: Popup documents
 
     /// Safari unloads the background page between messages: a popup document it kept is still

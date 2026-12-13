@@ -100,8 +100,9 @@
     swallowsClick = false;
   }, true);
   document.addEventListener('click', (event) => {
-    if (!swallowsClick || !event.isTrusted) return;
-    swallowsClick = false;
+    if (!swallowsClick) return;
+    // Every click until the tap's own (a site may click the link itself as the tap ends).
+    if (event.isTrusted) swallowsClick = false;
     event.preventDefault();
     event.stopImmediatePropagation();
   }, true);
