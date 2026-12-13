@@ -65,8 +65,14 @@ final class WatchLibraryModel {
     /// Servers (by identity) that refused a key with 403: a user that isn't an admin, which the
     /// phone's token serves instead. Until signing out (or the app starts again).
     @ObservationIgnored private var refusesKeys: Set<String> = []
-    /// The phone's token as last handed to `WatchBridge` (a key goes again until confirmed).
+    /// The phone's token (or your own API key) as last handed to `WatchBridge` (a key of the
+    /// watch's goes again until confirmed).
     @ObservationIgnored private var deliveredToken: String?
+    /// The stored keys couldn't be read (the Keychain before the first unlock, started in the
+    /// background): nothing is made or saved over them until they can be.
+    @ObservationIgnored private var keysUnreadable = false
+    /// A `prepareAccess` under way: the next caller waits for it instead of making a second key.
+    @ObservationIgnored private var preparing: Task<WatchAccess?, Never>?
 
     init(environment: KikuEnvironment) {
         self.environment = environment
@@ -74,10 +80,10 @@ final class WatchLibraryModel {
         listening = KikuWatchListeningStore(database: environment.common.database)
         declined = KikuWatchDeclinedStore(database: environment.common.database)
         revocations = KikuWatchKeyRevocations(database: environment.common.database)
-        keys = (try? environment.common.secrets.secret(for: Self.apiKeySecret)).map(WatchKeys.decoded) ?? WatchKeys()
         rules = KikuWatchRules.load(environment.common.database)
         items = ((try? store.all()) ?? []).compactMap { try? JSONDecoder().decode(WatchItem.self, from: $0.item) }
         lastSynced = try? listening.lastAppliedAt()
+        loadKeys()
     }
 
     /// What the watch should have, with the token while there's anything to download.
@@ -383,24 +389,54 @@ final class WatchLibraryModel {
     /// when the watch reports an older one (`behind`); the phone's token once each time it changes.
     func accessToDeliver(watchHas: Int?) -> WatchAccess? {
         guard let access else { return nil }
-        if access.isAPIKey {
+        if access.isAPIKey, access.version != nil {
             return keys.next != nil || watchHas != access.reportedVersion ? access : nil
         }
+        // The phone's token, or your own API key (no number: a changed one is only told by its token).
         return access.token != deliveredToken || watchHas != 0 ? access : nil
     }
 
     func delivered(_ access: WatchAccess) {
-        if !access.isAPIKey { deliveredToken = access.token }
+        if access.version == nil { deliveredToken = access.token }
+    }
+
+    /// The stored keys, telling a Keychain that can't be read (yet) from one with none.
+    @discardableResult
+    private func loadKeys() -> Bool {
+        do {
+            keys = try environment.common.secrets.secret(for: Self.apiKeySecret).map(WatchKeys.decoded) ?? WatchKeys()
+            keysUnreadable = false
+        } catch {
+            keysUnreadable = true
+        }
+        return !keysUnreadable
     }
 
     /// A token for the watch: its API key when there is (or can be) one, else the phone's own,
     /// renewed if it's running out.
+    /// One at a time: a call while another runs waits for it (each inventory, the watch's
+    /// request and the account change can ask at once).
     @discardableResult
     func prepareAccess(now: Date = .now) async -> WatchAccess? {
+        if let preparing { return await preparing.value }
+        let task = Task { await self.prepareAccessNow(now: now) }
+        preparing = task
+        let access = await task.value
+        if preparing == task { preparing = nil }
+        return access
+    }
+
+    private func prepareAccessNow(now: Date) async -> WatchAccess? {
         guard let account = try? environment.common.accounts.account(.audiobookshelf),
               let client = environment.audiobookshelfClient() else {
             await signedOut()
             return nil
+        }
+        // Keys there but unreadable for now: none made over them, the token serves meanwhile.
+        guard keysUnreadable ? loadKeys() : true else {
+            guard let token = try? await client.bearerToken() else { return access }
+            access = WatchAccess(server: account.baseURL, token: token, isAPIKey: false)
+            return access
         }
         let identity = ReaderMarkStore.accountKey(account)
         // Another account's or server's keys: revoked (or kept to revoke there).
@@ -432,8 +468,19 @@ final class WatchLibraryModel {
         do {
             let created = try await client.createAPIKey(name: Self.apiKeyName, userId: userId, expiresIn: Int(WatchKeyPolicy.lifetime))
             guard let token = created.apiKey else { return }
+            let madeAt = created.createdAt ?? now
+            // Numbered by when the server made it, so a newer key always has a higher number,
+            // even when this phone's store was emptied (another user, signed out and in, a new
+            // phone): the watch would refuse a lower one.
             let key = WatchKeys.Key(id: created.id, token: token, server: baseURL, userId: userId, serverIdentity: identity,
-                                    version: keys.nextVersion, createdAt: created.createdAt ?? now, expiresAt: created.expiresAt)
+                                    version: max(Int(madeAt.timeIntervalSince1970), keys.nextVersion), createdAt: madeAt,
+                                    expiresAt: created.expiresAt)
+            // Signed out or into another account while it was made: it's no one's, so it goes.
+            guard let still = try? environment.common.accounts.account(.audiobookshelf),
+                  ReaderMarkStore.accountKey(still) == identity, still.userId == userId else {
+                await revoke(key)
+                return
+            }
             keys.next = key
             // Not kept, it'd be made again: revoked straight away instead.
             guard saveKeys() else {
@@ -464,6 +511,7 @@ final class WatchLibraryModel {
 
     /// The watch saved key `version` in its Keychain: it's the key now, and the one before is revoked.
     func accessSaved(_ version: Int) async {
+        guard keysUnreadable ? loadKeys() : true else { return }
         let (confirmed, replaced) = keys.confirmed(version)
         guard confirmed else { return }
         saveKeys()
@@ -475,10 +523,14 @@ final class WatchLibraryModel {
     /// Signed out of Audiobookshelf: the keys are revoked first (with themselves, so it works
     /// without the sign-in), then the watch forgets its token.
     func signedOut() async {
-        let gone = [keys.current, keys.next].compactMap { $0 }
-        keys = WatchKeys()
-        saveKeys()
-        for key in gone { await revoke(key) }
+        // Unreadable now: left as they are (and revoked once they can be read at the next sign-in
+        // to that server, as another account's keys) rather than written over.
+        if !keysUnreadable || loadKeys() {
+            let gone = [keys.current, keys.next].compactMap { $0 }
+            keys = WatchKeys()
+            saveKeys()
+            for key in gone { await revoke(key) }
+        }
         refusesKeys.removeAll()
         deliveredToken = nil
         guard access != nil else { return }
@@ -526,7 +578,8 @@ final class WatchLibraryModel {
 
     @discardableResult
     private func saveKeys() -> Bool {
-        (try? environment.common.secrets.setSecret(keys.json, for: Self.apiKeySecret)) != nil
+        guard !keysUnreadable else { return false }
+        return (try? environment.common.secrets.setSecret(keys.json, for: Self.apiKeySecret)) != nil
     }
 }
 #endif

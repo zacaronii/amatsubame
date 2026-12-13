@@ -22,6 +22,8 @@ import Testing
             var made = 0
             var log: [String] = []
             var expiresIn: [Int?] = []
+            /// How long making a key takes (to overlap two callers, or sign out meanwhile).
+            var createDelay: Duration?
         }
         private let lock = NSLock()
         private var _state = State()
@@ -31,6 +33,7 @@ import Testing
             let path = request.url?.path() ?? ""
             let method = request.httpMethod ?? "GET"
             let auth = request.value(forHTTPHeaderField: "Authorization") ?? ""
+            if method == "POST", let delay = with({ $0.createDelay }) { try await Task.sleep(for: delay) }
             let (status, body): (Int, String) = with { state in
                 state.log.append("\(method) \(path)")
                 switch (method, path) {
@@ -78,12 +81,20 @@ import Testing
         return environment
     }
 
-    func signIn(_ environment: KikuEnvironment, at url: URL, token: String = "t") throws {
-        try environment.common.accounts.save(ServerAccount(kind: .audiobookshelf, baseURL: url, username: "listener", userId: "u1"))
+    func signIn(_ environment: KikuEnvironment, at url: URL, token: String = "t", user: String = "u1") throws {
+        try environment.common.accounts.save(ServerAccount(kind: .audiobookshelf, baseURL: url, username: "listener-\(user)", userId: user))
         try environment.common.secrets.setSecret(token, for: .audiobookshelfToken)
     }
 
     var now: Date { server.with { $0.now } }
+    /// A key's number: when the server made it, in seconds.
+    func version(at date: Date) -> Int { Int(date.timeIntervalSince1970) }
+
+    /// The watch saves whatever key is on its way.
+    func confirm(_ library: WatchLibraryModel) async {
+        guard let version = library.accessToDeliver(watchHas: nil)?.version else { return }
+        await library.accessSaved(version)
+    }
     var creates: Int { server.with { $0.log.filter { $0 == "POST /api/api-keys" }.count } }
     var deletes: [String] { server.with { $0.log.filter { $0.hasPrefix("DELETE") } } }
     func pending(_ environment: KikuEnvironment) throws -> [String] {
@@ -95,9 +106,9 @@ import Testing
         let library = environment.watchLibrary
         let access = try #require(await library.prepareAccess(now: now))
         #expect(server.with { $0.expiresIn } == [90 * 86_400])
-        #expect(access.isAPIKey && access.version == 1 && access.token == "key-1")
+        #expect(access.isAPIKey && access.version == version(at: now) && access.token == "key-1")
         #expect(access.keyExpiresAt == now.addingTimeInterval(90 * day))
-        #expect(library.accessVersion == 1)
+        #expect(library.accessVersion == version(at: now))
     }
 
     /// Until the watch confirms it, the same new key goes again: never one per try.
@@ -109,9 +120,10 @@ import Testing
         _ = await library.freshAccess()
         #expect(creates == 1)
         #expect(library.accessToDeliver(watchHas: nil)?.token == "key-1")
-        #expect(library.accessToDeliver(watchHas: 1)?.token == "key-1", "sent again until confirmed")
-        await library.accessSaved(1)
-        #expect(library.accessToDeliver(watchHas: 1) == nil, "confirmed and the watch has it")
+        let v = version(at: now)
+        #expect(library.accessToDeliver(watchHas: v)?.token == "key-1", "sent again until confirmed")
+        await library.accessSaved(v)
+        #expect(library.accessToDeliver(watchHas: v) == nil, "confirmed and the watch has it")
         #expect(library.accessToDeliver(watchHas: 0)?.token == "key-1", "a watch that lost it gets it again")
         #expect(deletes.isEmpty, "nothing before it to revoke")
     }
@@ -127,15 +139,15 @@ import Testing
         #expect(library.accessVersion == 0, "the watch's old key, before numbers")
 
         let access = try #require(await library.prepareAccess(now: now))
-        #expect(access.token == "key-1" && access.version == 1)
+        #expect(access.token == "key-1" && access.version == version(at: now))
         #expect(deletes.isEmpty && server.with { $0.keys["old"] } != nil, "the watch hasn't saved the new one yet")
         await library.accessSaved(7)
         #expect(deletes.isEmpty, "not the key on its way")
-        await library.accessSaved(1)
+        await library.accessSaved(version(at: now))
         #expect(deletes == ["DELETE /api/api-keys/old"] && server.with { $0.keys["old"] } == nil)
         #expect(try pending(environment).isEmpty)
         // A late second confirmation changes nothing.
-        await library.accessSaved(1)
+        await library.accessSaved(version(at: now))
         #expect(deletes.count == 1 && creates == 1)
     }
 
@@ -144,13 +156,14 @@ import Testing
         let environment = try environment()
         let library = environment.watchLibrary
         await library.prepareAccess(now: now)
-        await library.accessSaved(1)
+        await confirm(library)
         await library.prepareAccess(now: now.addingTimeInterval(29 * day))
         #expect(creates == 1)
-        let renewed = try #require(await library.prepareAccess(now: now.addingTimeInterval(31 * day)))
-        #expect(creates == 2 && renewed.version == 2)
+        server.with { $0.now = $0.now.addingTimeInterval(31 * day) }
+        let renewed = try #require(await library.prepareAccess(now: now))
+        #expect(creates == 2 && renewed.version == version(at: now))
         #expect(server.with { $0.keys["k1"] } != nil)
-        await library.accessSaved(2)
+        await library.accessSaved(renewed.version!)
         #expect(server.with { $0.keys["k1"] } == nil && server.with { $0.keys["k2"] } != nil)
     }
 
@@ -161,7 +174,7 @@ import Testing
         let library = environment.watchLibrary
         let first = try #require(await library.prepareAccess(now: now))
         #expect(first.keyExpiresAt == nil && first.lasts(at: now.addingTimeInterval(365 * day)))
-        await library.accessSaved(1)
+        await confirm(library)
         await library.prepareAccess(now: now.addingTimeInterval(29 * day))
         #expect(creates == 1)
         await library.prepareAccess(now: now.addingTimeInterval(31 * day))
@@ -175,7 +188,7 @@ import Testing
         let environment = try environment()
         let library = environment.watchLibrary
         await library.prepareAccess(now: now)
-        await library.accessSaved(1)
+        await confirm(library)
         server.with { $0.deleteStatus = 502 }
         try environment.common.accounts.delete(.audiobookshelf)
         await library.signedOut()
@@ -204,7 +217,7 @@ import Testing
             let environment = try environment()
             let library = environment.watchLibrary
             await library.prepareAccess(now: now)
-            await library.accessSaved(1)
+            await confirm(library)
             server.with { $0.deleteStatus = status }
             await library.signedOut()
             #expect(try pending(environment).isEmpty, "\(status) ends it")
@@ -238,7 +251,7 @@ import Testing
         let environment = try environment()
         let library = environment.watchLibrary
         await library.prepareAccess(now: now)
-        await library.accessSaved(1)
+        await confirm(library)
         let item = WatchItem(itemId: "show", episodeId: "ep", ino: "1", fileExtension: "mp3", title: "Episode",
                              subtitle: "Show", duration: 1800, addedAt: now)
         var stretch = WatchListening(id: "s1", item: item, position: 100, rate: 1, at: now.addingTimeInterval(91 * day))
@@ -246,9 +259,94 @@ import Testing
         // The key ran out days ago; the phone renews it as the watch comes back.
         await library.prepareAccess(now: now.addingTimeInterval(92 * day))
         #expect(library.apply([stretch], now: now.addingTimeInterval(92 * day))["s1"] == stretch.endedAt)
-        await library.accessSaved(2)
+        await confirm(library)
         #expect(try environment.common.activity.sessions(kind: .listening).map(\.seconds) == [60])
         #expect(environment.library.progress["show/ep"]?.currentTime == 160)
+    }
+
+    /// User A's key on the watch, then user B on the same address (or signed out and in again,
+    /// or a new phone): the store starts empty, yet the new key's number is higher, so the
+    /// watch takes it.
+    @Test func aNewUsersKeyOutnumbersTheLastOne() async throws {
+        let environment = try environment()
+        let library = environment.watchLibrary
+        let a = try #require(await library.prepareAccess(now: now))
+        await confirm(library)
+        server.with { $0.now = $0.now.addingTimeInterval(600) }
+        try signIn(environment, at: address, user: "u2")
+        let b = try #require(await library.prepareAccess(now: now))
+        #expect(b.token != a.token)
+        #expect(WatchAccess.takes(b, over: a), "the watch takes B's key over A's")
+        #expect(server.with { $0.keys["k1"] } == nil, "A's key revoked")
+        // Signed out and in again, the store emptied: still a higher number.
+        try environment.common.accounts.delete(.audiobookshelf)
+        await library.signedOut()
+        server.with { $0.now = $0.now.addingTimeInterval(600) }
+        try signIn(environment, at: address, user: "u2")
+        let again = try #require(await library.prepareAccess(now: now))
+        #expect(WatchAccess.takes(again, over: b))
+    }
+
+    /// Two callers at once (an inventory, the watch's request): one key, not two.
+    @Test func twoCallersMakeOneKey() async throws {
+        server.with { $0.createDelay = .milliseconds(100) }
+        let environment = try environment()
+        let library = environment.watchLibrary
+        async let first = library.prepareAccess(now: now)
+        async let second = library.prepareAccess(now: now)
+        let (one, two) = await (first, second)
+        #expect(creates == 1 && one?.token == two?.token)
+    }
+
+    /// Signed out while a key was being made: it isn't kept or handed over, it's revoked.
+    @Test func aKeyMadeWhileSigningOutIsRevoked() async throws {
+        server.with { $0.createDelay = .milliseconds(150) }
+        let environment = try environment()
+        let library = environment.watchLibrary
+        let making = Task { await library.prepareAccess(now: now) }
+        for _ in 0..<100 where server.with({ $0.log.contains("POST /api/api-keys") }) == false { try await Task.sleep(for: .milliseconds(5)) }
+        try environment.common.accounts.delete(.audiobookshelf)
+        _ = await making.value
+        await library.signedOut()
+        #expect(server.with { $0.keys.isEmpty }, "revoked")
+        #expect(library.accessVersion == nil && library.accessToDeliver(watchHas: nil) == nil)
+        #expect(try environment.common.secrets.secret(for: WatchLibraryModel.apiKeySecret) == nil)
+    }
+
+    /// Signed in with your own API key (no number): a changed one goes to the watch.
+    @Test func yourOwnChangedAPIKeyIsDelivered() async throws {
+        server.with { $0.userType = "user" }
+        let environment = try environment(token: "my-key")
+        let library = environment.watchLibrary
+        let first = try #require(await library.prepareAccess(now: now))
+        #expect(first.isAPIKey && first.version == nil)
+        library.delivered(first)
+        #expect(library.accessToDeliver(watchHas: 0) == nil)
+        try environment.common.secrets.setSecret("my-new-key", for: .audiobookshelfToken)
+        await library.prepareAccess(now: now)
+        #expect(library.accessToDeliver(watchHas: 0)?.token == "my-new-key")
+    }
+
+    /// The Keychain can't be read yet (started in the background before the first unlock): the
+    /// stored key isn't taken for none, so no new key is made over it.
+    @Test func anUnreadableKeychainIsntTakenForNoKeys() async throws {
+        let secrets = LockedSecrets()
+        let stored = #"{"current":{"id":"k9","token":"stored-key","server":"https://abs.example","userId":"u1","serverIdentity":"https://abs.example#listener-u1","version":5,"createdAt":821692800}}"#
+        try secrets.inner.setSecret(stored, for: WatchLibraryModel.apiKeySecret)
+        secrets.locked = true
+        let temp = URL.temporaryDirectory.appending(path: "KikuTests-\(UUID().uuidString)")
+        let environment = KikuEnvironment(database: try AppDatabase.inMemory(), secrets: secrets,
+                                          mediaDirectory: temp.appending(path: "Media"), dictionaryDirectory: temp.appending(path: "Dictionaries"),
+                                          downloadsDirectory: temp.appending(path: "Downloads"), backgroundDownloads: false,
+                                          sendsProgress: false, sendsCards: false, http: HTTPClient(transport: server))
+        try signIn(environment, at: address)
+        let library = environment.watchLibrary
+        await library.prepareAccess(now: now)
+        #expect(creates == 0, "nothing made over it")
+        #expect(try secrets.inner.secret(for: WatchLibraryModel.apiKeySecret) == stored, "nor written over")
+        secrets.locked = false
+        let access = try #require(await library.prepareAccess(now: now))
+        #expect(access.token == "stored-key" && creates == 0, "the stored key, once it can be read")
     }
 
     /// An admin the server still refuses (403): remembered too, and the token serves.
@@ -259,6 +357,20 @@ import Testing
         await library.prepareAccess(now: now)
         await library.prepareAccess(now: now)
         #expect(creates == 1)
+    }
+}
+/// A Keychain that can't be read for now (before the first unlock), for its watch key only.
+final class LockedSecrets: SecretStore, @unchecked Sendable {
+    let inner = InMemorySecretStore()
+    var locked = false
+    struct Locked: Error {}
+    func secret(for key: SecretKey) throws -> String? {
+        if locked, key.rawValue == "kiku.watch.apiKey" { throw Locked() }
+        return try inner.secret(for: key)
+    }
+    func setSecret(_ value: String?, for key: SecretKey) throws {
+        if locked, key.rawValue == "kiku.watch.apiKey" { throw Locked() }
+        try inner.setSecret(value, for: key)
     }
 }
 #endif
