@@ -307,6 +307,26 @@ import Testing
         #expect((lookup["html"] as? String)?.contains(#"data-action="known""#) == true)
     }
 
+    /// A card queued while Anki was away goes once the extension starts again (and with any
+    /// later message), not only with the next card.
+    @Test func waitingCardsAreSentWithoutANewCard() async throws {
+        let service = try makeService(dictionary: Self.eat)
+        func waitUntilTried(_ id: Int64) async throws -> Bool {
+            for _ in 0..<60 {
+                if try service.common.outbox.job(id)?.job.state != .pending { return true }
+                try await Task.sleep(for: .milliseconds(50))
+            }
+            return false
+        }
+        // An unreadable card fails for good on its first try, which shows it was tried.
+        let waiting = try service.common.outbox.enqueue(kind: .ankiNote, payload: Data("{}".utf8))
+        _ = await service.handle(["action": "status"])
+        #expect(try await waitUntilTried(waiting), "sent when the extension starts")
+        let later = try service.common.outbox.enqueue(kind: .ankiNote, payload: Data("{}".utf8))
+        _ = await service.handle(["action": "status"])
+        #expect(try await waitUntilTried(later), "and with later messages")
+    }
+
     @Test func ankiIsCheckedBeforeItsSaved() async throws {
         let down = try makeService(dictionary: Self.eat)
         #expect(await down.handle(["action": "saveAnki", "url": "anki.local:8765"])["error"] != nil)

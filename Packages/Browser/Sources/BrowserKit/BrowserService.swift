@@ -78,6 +78,9 @@ public final class BrowserService {
         let started = ContinuousClock.now
         do {
             let prepared = try await prepare()
+            // Cards queued while Anki was away go with any message, not only with the next card
+            // (the extension has no app start or reconnect to send them).
+            Task { await common.worker.drain() }
             switch request {
             case .status:
                 return status(prepareMs: prepared)

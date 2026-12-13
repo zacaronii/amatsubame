@@ -88,8 +88,12 @@ struct SetupView: View {
             .navigationDestination(for: ServerKind.self) { _ in AnkiSettingsPage(environment: environment) }
             .task { await extensionState.refresh() }
             .onChange(of: scenePhase) { _, phase in
-                // Back from Safari's settings.
-                if phase == .active { Task { await extensionState.refresh() } }
+                // Back from Safari's settings. Cards the extension queued while Anki was
+                // away go now too, as in the other apps.
+                if phase == .active {
+                    Task { await extensionState.refresh() }
+                    environment.syncNow(retryWaiting: true)
+                }
             }
         }
     }
