@@ -39,6 +39,22 @@ import Testing
         #expect(try await importError(url).contains("larger than"))
     }
 
+    @Test func anImportNeedsRoomForTheDictionary() async throws {
+        let zip = try TestDictionaryBuilder(title: "Small").write()
+        let library = DictionaryLibrary(
+            database: try AppDatabase.inMemory(),
+            directory: FileManager.default.temporaryDirectory.appending(path: "dict-tests-\(UUID().uuidString)"),
+            freeSpace: { _ in 10_000_000 }
+        )
+        do {
+            try await library.importDictionary(at: zip)
+            Issue.record("imported without room for it")
+        } catch DictionaryError.notEnoughSpace(let needed) {
+            #expect(needed > 10_000_000)
+        }
+        #expect(try library.dictionaries().isEmpty)
+    }
+
     /// A dictionary whose compiled blobs.bin is a couple of MB: glossaries zstd can't shrink.
     func bulkyDictionary() throws -> URL {
         var builder = TestDictionaryBuilder(title: "Bulky")

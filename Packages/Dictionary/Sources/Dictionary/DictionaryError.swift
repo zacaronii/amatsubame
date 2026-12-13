@@ -8,6 +8,8 @@ public enum DictionaryError: Error, Equatable, LocalizedError {
     case notFound
     /// Made by a newer hoshidicts than the app's (`DictionaryFormat.newer`).
     case newerFormat
+    /// The device hasn't room for the import (`DictionaryLibrary.spaceNeeded`).
+    case notEnoughSpace(neededBytes: Int64)
 
     public var errorDescription: String? {
         switch self {
@@ -17,6 +19,8 @@ public enum DictionaryError: Error, Equatable, LocalizedError {
             "\(title) \(revision.map { "(\($0)) " } ?? "")is already installed."
         case .notFound: "That dictionary isn't installed."
         case .newerFormat: "This dictionary was made by a newer version of hoshidicts. Update the app to use it."
+        case .notEnoughSpace(let needed):
+            "There isn't enough free space to install the dictionary (it needs about \(ByteCountFormatter.string(fromByteCount: needed, countStyle: .file))). Free some space and try again."
         }
     }
 }

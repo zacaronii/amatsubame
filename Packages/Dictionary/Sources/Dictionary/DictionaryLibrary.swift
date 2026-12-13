@@ -49,14 +49,28 @@ public final class DictionaryLibrary: Sendable {
     /// False over a stand-in database (the real one couldn't be opened): nothing in the folder
     /// is removed as unused then.
     let cleansUp: Bool
+    /// Bytes free on the volume holding a folder (tests pass their own).
+    let freeSpace: @Sendable (URL) -> Int64?
 
     public init(database: AppDatabase, directory: URL, engine: DictionaryEngine = DictionaryEngine(), lowMemoryImport: Bool = false,
-                cleansUp: Bool = true) {
+                cleansUp: Bool = true, freeSpace: @escaping @Sendable (URL) -> Int64? = DictionaryLibrary.volumeFreeSpace) {
         self.database = database
         self.directory = directory
         self.engine = engine
         self.lowMemoryImport = lowMemoryImport
         self.cleansUp = cleansUp
+        self.freeSpace = freeSpace
+    }
+
+    public static func volumeFreeSpace(_ folder: URL) -> Int64? {
+        try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+    }
+
+    /// The least an import of a zip needs: compiled dictionaries measured 2.6 (Jitendex) to 13
+    /// (a pitch dictionary) times their zip, so this only turns away imports that can't fit;
+    /// one that runs out of room later still fails cleanly.
+    public static func spaceNeeded(forZipOfSize size: Int64) -> Int64 {
+        size * 2 + 50_000_000
     }
 
     public func folder(for record: DictionaryRecord) -> URL {
@@ -112,6 +126,10 @@ public final class DictionaryLibrary: Sendable {
         let started = Date()
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let zipSize = Int64((try? zip.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        if let free = freeSpace(directory), free < Self.spaceNeeded(forZipOfSize: zipSize) {
+            throw DictionaryError.notEnoughSpace(neededBytes: Self.spaceNeeded(forZipOfSize: zipSize))
+        }
         let staging = directory.appending(path: ".import-\(UUID().uuidString)", directoryHint: .isDirectory)
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: staging) }
