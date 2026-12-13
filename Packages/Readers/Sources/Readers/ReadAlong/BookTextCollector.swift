@@ -17,16 +17,34 @@ public enum BookTextCollector {
         let controller = BookWebController(folder: book.folder)
         controller.webView.frame = CGRect(x: 0, y: 0, width: 800, height: 1200)
         var runs: [BookTextRun] = []
+        var complete = true
         for (section, item) in book.package.spine.enumerated() {
             progress(Double(section) / Double(max(book.package.spine.count, 1)))
-            guard let url = BookSchemeHandler.url(chapterId: chapterId, path: item.path), await controller.loadAndWait(url) else { continue }
-            let texts = await controller.evaluate("window.bookReader ? window.bookReader.wordRuns() : []") as? [String] ?? []
+            guard let url = BookSchemeHandler.url(chapterId: chapterId, path: item.path) else {
+                complete = false
+                continue
+            }
+            // Tried twice: the page process can end under memory pressure.
+            var texts = await read(url, with: controller)
+            if texts == nil { texts = await read(url, with: controller) }
+            guard let texts else {
+                complete = false
+                continue
+            }
             for (run, text) in texts.enumerated() where !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 runs.append(BookTextRun(section: section, run: run, text: text))
             }
         }
         progress(1)
-        if let data = try? JSONEncoder().encode(runs) { try? data.write(to: cache, options: .atomic) }
+        // A section that didn't load leaves the text incomplete: used for this match, but not
+        // kept, so the next one reads the book again.
+        if complete, let data = try? JSONEncoder().encode(runs) { try? data.write(to: cache, options: .atomic) }
         return runs
+    }
+
+    /// One section's runs, or nil when it didn't load or its scripts didn't answer.
+    private static func read(_ url: URL, with controller: BookWebController) async -> [String]? {
+        guard await controller.loadAndWait(url) else { return nil }
+        return await controller.evaluate("window.bookReader ? window.bookReader.wordRuns() : []") as? [String]
     }
 }
