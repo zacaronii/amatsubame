@@ -95,6 +95,8 @@ enum BookWebEvent: Equatable {
     case link(path: String, fragment: String?)
     case ready
     case failed(String)
+    /// WebKit's page process ended (memory pressure, a crash): the page is blank until loaded again.
+    case processEnded
 }
 
 /// Owns the web view so the model can load sections and call the page's scripts.
@@ -226,6 +228,14 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         if finishWaiting(false) { return }
         onEvent(.failed(error.localizedDescription))
+    }
+
+    /// The page's process ended: a load being waited for has failed; a page shown is loaded again
+    /// by the reader (it would stay blank, and nothing would answer).
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if finishWaiting(false) { return }
+        pendingOpen = nil
+        onEvent(.processEnded)
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {

@@ -413,6 +413,10 @@ public final class BookReaderModel {
             } else {
                 companion?.run("window.bookReader?.follow(\(wanted))")
             }
+        case .processEnded:
+            // The facing page went blank: load it again.
+            companionSection = nil
+            syncCompanion()
         case .edge, .userScrolled, .input, .failed:
             break
         }
@@ -512,6 +516,9 @@ public final class BookReaderModel {
             }
         case .failed(let message):
             showMessage(message)
+        case .processEnded:
+            // WebKit's page process ended (memory pressure): the same section again, where it was.
+            open(section: spineIndex, at: currentXPath.map { .xpath($0) } ?? .start)
         }
     }
 
