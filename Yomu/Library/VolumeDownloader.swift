@@ -162,12 +162,15 @@ final class VolumeDownloader {
 
     /// Removes the volume from the device (pages or book) and forgets the download.
     func delete(_ record: DownloadRecord) async {
-        guard let id = record.id, let chapterId = Int(record.itemKey) else { return }
+        guard let id = record.id else { return }
         stopped.insert(id)
-        if Self.extra(record)?.isEpub == true {
-            await books.remove(chapterId: chapterId)
-        } else {
-            try? pageCache.remove(chapterId: chapterId)
+        // Without its details (or chapter number) a download can't say whether it's a book or a
+        // manga: both are cleared. Without a chapter number there's nothing on the device to clear,
+        // but the row still goes, as its error message says to delete it.
+        if let chapterId = Int(record.itemKey) {
+            let extra = Self.extra(record)
+            if extra?.isEpub != false { await books.remove(chapterId: chapterId) }
+            if extra?.isEpub != true { try? pageCache.remove(chapterId: chapterId) }
         }
         try? store.remove(id)
     }

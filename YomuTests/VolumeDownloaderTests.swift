@@ -125,4 +125,19 @@ actor HeldPageSource: MangaPageSource {
         #expect(try parts.store.download(kind: .kavitaChapter, itemKey: "6")?.state == .done)
         #expect(try parts.store.download(kind: .kavitaChapter, itemKey: "5")?.state == .failed)
     }
+
+    /// A download whose details are missing says to delete it: it can be, and as it can't say
+    /// whether it was a book or a manga, its pages go too.
+    @Test func aDownloadWithoutItsDetailsCanBeDeleted() async throws {
+        let parts = try parts(source: HeldPageSource())
+        let noDetails = try enqueue(parts.store, chapterId: 5, pages: 1, extra: .some(nil))
+        let key = PageCacheKey(chapterId: 5, page: 0)
+        try parts.pageCache.store(Data([1, 2, 3]), for: key, started: parts.pageCache.generation())
+        let noNumber = try parts.store.enqueue(DownloadRecord(kind: .kavitaChapter, itemKey: "not-a-number", seriesKey: "1",
+                                                              seriesTitle: "Series", title: "Volume ?", extra: nil, createdAt: Date()))
+        await parts.downloader.delete(noDetails)
+        await parts.downloader.delete(noNumber)
+        #expect(try parts.store.all(kind: .kavitaChapter).isEmpty, "both rows gone")
+        #expect(!parts.pageCache.contains(key), "its pages cleared")
+    }
 }
