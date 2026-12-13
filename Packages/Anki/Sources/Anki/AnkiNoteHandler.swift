@@ -83,8 +83,19 @@ public struct AnkiNoteHandler: OutboxHandler {
         } catch let error as AnkiNoteBuilder.BuildError {
             throw OutboxPermanentFailure(error.localizedDescription)
         }
-        do {
-            _ = try await client.addNote(built.note)
+        do throws(AnkiAddNoteError) {
+            do throws(AnkiAddNoteError) {
+                _ = try await client.addNote(built.note)
+            } catch .duplicate where !built.note.options.allowDuplicate {
+                // Anki compares the first field only: the same spelling with another reading
+                // (辛い からい / つらい) is a word of its own, added beside the other.
+                guard try await !deckHasReading(card, note: built.note, mapping: mapping, fieldNames: fields, client: client) else {
+                    throw AnkiAddNoteError.duplicate
+                }
+                var again = built.note
+                again.options.allowDuplicate = true
+                _ = try await client.addNote(again)
+            }
         } catch .duplicate {
             // Mark it so the popup shows it's already there.
             try? minedWords.markInAnki(expression: card.expression, reading: card.reading)
@@ -99,6 +110,49 @@ public struct AnkiNoteHandler: OutboxHandler {
         }
         try? minedWords.markInAnki(expression: card.expression, reading: card.reading)
         await syncScheduler?.cardAdded()
+    }
+
+    /// Whether a note in the card's deck with the same first field has the card's reading too.
+    /// True when it can't be told (no reading field mapped, a note without it or with it empty,
+    /// a card without a reading, a refused search), so
+    /// "already in Anki" stays the answer then.
+    private func deckHasReading(_ card: MinedCard, note: AnkiNote, mapping: [String: AnkiFieldSource], fieldNames: [String],
+                                client: AnkiConnectClient) async throws(AnkiAddNoteError) -> Bool {
+        guard let first = fieldNames.first, let word = note.fields[first], !word.isEmpty,
+              let readingField = mapping.first(where: { $0.value == .slot(.reading) })?.key else { return true }
+        do {
+            let ids = try await client.findNotes(Self.searchTerm("deck:\(note.deckName)") + " " + Self.searchTerm("\(first):\(word)"))
+            guard !ids.isEmpty else { return true }
+            let reading = Self.plain(card.reading)
+            guard !reading.isEmpty else { return true } // a kana word with no reading of its own
+            return try await client.notesInfo(ids).contains { info in
+                guard let value = info.fields[readingField]?.value else { return true }
+                let theirs = Self.plain(value)
+                return theirs.isEmpty || theirs == reading
+            }
+        } catch .message, .unexpectedResponse {
+            return true // AnkiConnect (or a proxy) refused the search: it can't be told.
+        } catch {
+            throw .connection(error)
+        }
+    }
+
+    /// One term of an Anki search, quoted, with its wildcards taken literally.
+    static func searchTerm(_ text: String) -> String {
+        var escaped = ""
+        for character in text {
+            if "\\\"*_".contains(character) { escaped.append("\\") }
+            escaped.append(character)
+        }
+        return "\"\(escaped)\""
+    }
+
+    /// A reading as compared: without HTML tags and spaces, katakana as hiragana (ツライ is つらい).
+    static func plain(_ value: String) -> String {
+        let text = value.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "&nbsp;", with: "")
+            .filter { !$0.isWhitespace }
+        return text.applyingTransform(.hiraganaToKatakana, reverse: true) ?? text
     }
 
     /// Stable per word, so mining the same word twice reuses one media file.

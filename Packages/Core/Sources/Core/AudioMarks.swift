@@ -14,6 +14,14 @@ public struct AudioMark: Codable, Equatable, Hashable, Sendable, Identifiable, F
         /// `watchLine` is a line chosen in the watch's Live Text: the mark is at its start and
         /// about that line (like the player's button, not a moment late).
         case player, shortcut, nowPlaying, headphones, carPlay, watch, watchLine
+
+        /// A source only a newer version knows (a mark synced from it) reads as `player`, so
+        /// one mark can't keep the whole list from loading. Nothing writes it back: marks are
+        /// inserted once and changed column by column, so the database keeps the real source.
+        public init(from decoder: any Decoder) throws {
+            let raw = try decoder.singleValueContainer().decode(String.self)
+            self = Source(rawValue: raw) ?? .player
+        }
     }
 
     public var id: Int64?

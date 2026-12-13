@@ -25,6 +25,21 @@ import Testing
         #expect(try store.marks().map(\.time) == [807])
     }
 
+    /// A mark from a newer version (through Sync with iCloud) with a source this one doesn't
+    /// know still loads, with the rest of the list, and keeps its source in the database.
+    @Test func aSourceFromANewerVersionDoesntHideTheList() throws {
+        let clock = Clock()
+        let database = try AppDatabase.inMemory()
+        let store = AudioMarkStore(database: database, now: { clock.date })
+        let saved = try store.add(mark(801, at: clock.date))
+        try store.add(mark(807, at: clock.date.addingTimeInterval(5)))
+        try database.writer.write { try $0.execute(sql: "UPDATE audioMark SET source = 'somethingNew' WHERE id = ?", arguments: [saved.id!]) }
+        #expect(try store.marks().map(\.time) == [807, 801])
+        try store.setNote(saved.id!, "メモ")
+        let source = try database.reader.read { try String.fetchOne($0, sql: "SELECT source FROM audioMark WHERE id = ?", arguments: [saved.id!]) }
+        #expect(source == "somethingNew")
+    }
+
     /// A note is kept trimmed and capped; an empty one clears it; a new mark has none.
     @Test func notesAreSavedTrimmedAndCapped() throws {
         let clock = Clock()
