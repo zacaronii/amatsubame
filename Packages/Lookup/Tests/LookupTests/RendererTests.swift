@@ -156,6 +156,14 @@ import Testing
         #expect(EntryRenderer.entries([]).contains("No results"))
     }
 
+    @Test func aStylesheetCantEndItsStyleElement() {
+        let html = LookupPage.document(body: "<p>x</p>", dictionaryStyles: [
+            "Evil</style><script>alert(1)</script>": "span { color: red; } </STYLE><script>alert(2)</script>",
+        ])
+        // Only the page's own four style elements end; the rest stays text inside the stylesheet.
+        #expect(html.lowercased().components(separatedBy: "</style").count - 1 == 4)
+    }
+
     @Test func documentScopesDictionaryCSSAndIncludesBridge() {
         let html = LookupPage.document(body: "<p>x</p>", dictionaryStyles: ["Jitendex \"x\"": "span { color: red; }"])
         #expect(html.contains(#"[data-dictionary="Jitendex \"x\""] {"#))
