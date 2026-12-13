@@ -137,8 +137,10 @@ struct StorageView: View {
             Button("Clear Cache", role: .destructive) {
                 try? environment.ocr.cache.clear()
                 try? environment.pageCache.clear()
+                // The book open in the reader stays (the Mac's Settings window sits beside it).
+                let open = environment.autoDownloads.openChapterId
                 Task {
-                    await environment.books.clear()
+                    await environment.books.clear(keeping: open)
                     await measure()
                 }
             }

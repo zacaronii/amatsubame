@@ -136,6 +136,32 @@ func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module
         #expect(transport.requests[1].value(forHTTPHeaderField: "x-refresh-token") == "r1")
     }
 
+    /// The server has switched to the new pair, so the new refresh token is saved first: a save
+    /// that fails after it leaves the old access token (renewed again next time), not the old
+    /// refresh token, which dies ten minutes later and would sign out.
+    @Test func theNewRefreshTokenIsSavedFirst() async throws {
+        let secrets = FailingAccessSave()
+        try secrets.inner.setSecret("old", for: .audiobookshelfToken)
+        try secrets.inner.setSecret("r1", for: .audiobookshelfRefreshToken)
+        let transport = StubTransport { request in
+            request.url?.path() == "/auth/refresh" ? (200, try fixture("login.json")) : (401, Data())
+        }
+        let client = AudiobookshelfClient(baseURL: base, tokens: AudiobookshelfTokens(secrets: secrets), http: HTTPClient(transport: transport))
+        _ = try? await client.libraries()
+        #expect(try secrets.inner.secret(for: .audiobookshelfRefreshToken) == "REDACTED-refresh")
+    }
+
+    /// A refresh answered 403 or 5xx (a proxy in front, the server down) is a server problem,
+    /// said as such, not a lost sign-in; the tokens stay.
+    @Test func aServerProblemOnRefreshIsSaidAsSuch() async throws {
+        for status in [403, 502] {
+            let transport = StubTransport { request in (request.url?.path() == "/auth/refresh" ? status : 401, Data()) }
+            let (client, secrets) = try client(transport, token: "old", refresh: "r1")
+            await #expect(throws: ConnectionError.server(status: status)) { try await client.libraries() }
+            #expect(try secrets.secret(for: .audiobookshelfRefreshToken) == "r1")
+        }
+    }
+
     @Test func anAPIKeyWithoutRefreshStaysUnauthorized() async throws {
         let transport = StubTransport { _ in (401, Data()) }
         await #expect(throws: ConnectionError.unauthorized) { try await client(transport).0.libraries() }
@@ -563,5 +589,16 @@ func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module
         #expect(transport.requests.map { $0.url?.path() } == ["/api/items/\(item)", "/api/session/local-all"])
         let sent = try #require((try transport.requests[1].jsonBody()["sessions"] as? [[String: Any]])?.first)
         #expect(sent["displayTitle"] as? String == "第2回 サンプルエピソード")
+    }
+}
+
+/// A Keychain whose access-token save fails (the refresh token's works).
+final class FailingAccessSave: SecretStore, @unchecked Sendable {
+    let inner = InMemorySecretStore()
+    struct Failed: Error {}
+    func secret(for key: SecretKey) throws -> String? { try inner.secret(for: key) }
+    func setSecret(_ value: String?, for key: SecretKey) throws {
+        if key == .audiobookshelfToken, value != nil { throw Failed() }
+        try inner.setSecret(value, for: key)
     }
 }

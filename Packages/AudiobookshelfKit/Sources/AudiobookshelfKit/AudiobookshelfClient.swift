@@ -137,8 +137,10 @@ public actor AudiobookshelfTokens {
                 guard let current = try secrets.secret(for: .audiobookshelfToken) else { throw ConnectionError.sessionExpired }
                 return current
             }
-            try secrets.setSecret(access, for: .audiobookshelfToken)
+            // The refresh token first: the server has switched to it, and the old one dies in ten
+            // minutes. If the access token's save then fails, the old one is renewed next time.
             if let next = user.refreshToken { try secrets.setSecret(next, for: .audiobookshelfRefreshToken) }
+            try secrets.setSecret(access, for: .audiobookshelfToken)
         } catch let error as ConnectionError {
             throw error
         } catch {
@@ -437,12 +439,12 @@ public struct AudiobookshelfClient: Sendable {
         let renewed: String?
         do {
             renewed = try await tokens?.refresh(baseURL: baseURL, http: http)
-        } catch ConnectionError.sessionExpired {
-            throw .sessionExpired
-        } catch let error as ConnectionError where error.isTransient {
+        } catch let error as ConnectionError {
+            // As it is: a refused sign-in (`.sessionExpired`), the network, or the server's own
+            // answer (a 403 or 5xx from a proxy in front isn't a sign-in problem).
             throw error
         } catch {
-            throw .unauthorized
+            throw .message(error.localizedDescription)
         }
         guard let renewed else { throw .unauthorized }
         var retry = request

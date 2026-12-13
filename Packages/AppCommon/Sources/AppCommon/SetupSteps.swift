@@ -634,6 +634,11 @@ public struct SameServerQuestionAlert: ViewModifier {
                 set: { shown in if !shown, model.sameServerQuestion != nil { model.answerSameServer(.cancel) } })
     }
 
+    private var title: String {
+        if case .booksFrom = model.sameServerQuestion?.kind { return "Are these books from this server?" }
+        return "Is this the same server?"
+    }
+
     public func body(content: Content) -> some View {
         content
             .onAppear { model.questionPresenters += 1 }
@@ -641,12 +646,24 @@ public struct SameServerQuestionAlert: ViewModifier {
                 model.questionPresenters -= 1
                 if model.questionPresenters == 0 { model.answerSameServer(.cancel) }
             }
-            .alert("Is this the same server?", isPresented: isShown, presenting: model.sameServerQuestion) { _ in
-                Button("Same Server") { model.answerSameServer(.same) }
-                Button("Another Server") { model.answerSameServer(.other) }
+            .alert(title, isPresented: isShown, presenting: model.sameServerQuestion) { question in
+                switch question.kind {
+                case .sameServer:
+                    Button("Same Server") { model.answerSameServer(.same) }
+                    Button("Another Server") { model.answerSameServer(.other) }
+                case .booksFrom:
+                    Button("Yes, From This Server") { model.answerSameServer(.same) }
+                    Button("No, Another Server") { model.answerSameServer(.other) }
+                }
                 Button("Cancel", role: .cancel) { model.answerSameServer(.cancel) }
             } message: { question in
-                Text("You used \(question.old.host() ?? question.old.absoluteString) with this username before. If \(question.new.host() ?? question.new.absoluteString) is the same server at another address, your waiting changes, lists and places stay with it.")
+                let new = question.new.host() ?? question.new.absoluteString
+                switch question.kind {
+                case .sameServer(let old):
+                    Text("You used \(old.host() ?? old.absoluteString) with this username before. If \(new) is the same server at another address, your waiting changes, lists and places stay with it.")
+                case .booksFrom:
+                    Text("This device has downloads and reading places from before. If they're from \(new), they stay; if not, they're kept aside (Settings ▸ Storage) and \(new) starts afresh.")
+                }
             }
     }
 }

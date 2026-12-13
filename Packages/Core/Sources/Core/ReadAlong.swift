@@ -60,9 +60,15 @@ public struct ReadAlongStore: Sendable {
         try database.writer.write { try pair.save($0) }
     }
 
+    public func generation() -> Int? { ReaderNamespace.generation(database) }
+
+    /// `started`: the generation the alignment began under. Minutes of work that end after a
+    /// switch would otherwise land on the other server's chapter of that number.
     public func saveAlignment(chapterId: Int, cues: Data, version: Int, fingerprint: String?, matched: Int, total: Int, at date: Date,
-                              model: String? = nil, kaku: String? = nil, transcribedAt: Date? = nil) throws {
+                              model: String? = nil, kaku: String? = nil, transcribedAt: Date? = nil,
+                              started: Int? = ReaderNamespace.workGeneration) throws {
         try database.writer.write { db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
             try db.execute(sql: """
                 UPDATE readAlongPair SET cues = ?, alignmentVersion = ?, transcriptFingerprint = ?, matchedSentences = ?,
                 totalSentences = ?, alignedAt = ?, transcriptModel = ?, transcriptKaku = ?, transcribedAt = ? WHERE chapterId = ?
