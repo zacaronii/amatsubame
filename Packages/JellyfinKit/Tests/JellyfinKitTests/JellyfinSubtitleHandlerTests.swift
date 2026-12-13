@@ -26,6 +26,8 @@ final class FakeJellyfin: @unchecked Sendable {
     /// How many requests a refresh takes to land after an upload.
     var refreshDelay = 0
     var refusesUpload = false
+    /// The next upload fails on the way (503), storing nothing.
+    var refusesUploadOnce = false
     /// The next upload is stored, but its answer is lost on the way back.
     var losesUploadAnswer = false
     private(set) var uploads = 0
@@ -51,6 +53,7 @@ final class FakeJellyfin: @unchecked Sendable {
                 return (200, Data(#"{"Id":"E","Name":"Ep","Type":"Episode","MediaSources":[{"Id":"M","MediaStreams":[\#(streams.joined(separator: ","))]}]}"#.utf8))
             case "POST":
                 if refusesUpload { return (400, Data()) }
+                if refusesUploadOnce { refusesUploadOnce = false; return (503, Data()) }
                 uploads += 1
                 let name = (["/m/ep.ja.srt"] + (0..<20).map { "/m/ep.ja.\($0).srt" }).first { !disk.contains($0) }!
                 disk.append(name)
@@ -88,15 +91,15 @@ final class FakeJellyfin: @unchecked Sendable {
         return url
     }
 
-    func handler(_ transport: StubTransport, uploaded: Uploads? = nil) -> JellyfinSubtitleHandler {
+    func handler(_ transport: StubTransport, uploaded: Uploads? = nil, memory: SubtitleUploadMemory = .inMemory()) -> JellyfinSubtitleHandler {
         let client = JellyfinClient(baseURL: base, identity: JellyfinClientIdentity(device: "d", deviceId: "i", version: "1"),
                                     accessToken: "tok", userId: "U", http: HTTPClient(transport: transport))
         return JellyfinSubtitleHandler(makeClient: { client }, didUpload: { upload in uploaded?.all.withLock { $0.append(upload) } },
-                                       pause: { _ in })
+                                       pause: { _ in }, memory: memory)
     }
 
-    func handler(_ server: FakeJellyfin, uploaded: Uploads? = nil) -> JellyfinSubtitleHandler {
-        handler(StubTransport { server.handle($0) }, uploaded: uploaded)
+    func handler(_ server: FakeJellyfin, uploaded: Uploads? = nil, memory: SubtitleUploadMemory = .inMemory()) -> JellyfinSubtitleHandler {
+        handler(StubTransport { server.handle($0) }, uploaded: uploaded, memory: memory)
     }
 
     func replacing(_ path: String) throws -> Data {
@@ -107,7 +110,7 @@ final class FakeJellyfin: @unchecked Sendable {
         let transport = StubTransport { _ in (204, Data()) }
         let uploaded = Uploads()
         try await handler(transport, uploaded: uploaded).send(try job(), media: [(JellyfinSubtitleHandler.mediaField, try file())])
-        let request = try #require(transport.requests.first)
+        let request = try #require(transport.requests.first { $0.httpMethod == "POST" })
         #expect(request.httpMethod == "POST")
         #expect(request.url!.path() == "/Videos/E/Subtitles")
         let body = try request.jsonBody()
@@ -159,6 +162,37 @@ final class FakeJellyfin: @unchecked Sendable {
         try await handler(server, uploaded: uploaded).send(try job(replacing("/m/ep.ja.srt")), media: media())
         #expect(server.files == ["/m/ep.ja.0.srt", "/m/ep.ja.srt"])
         #expect(uploaded.last == JellyfinSubtitleUpload(itemId: "E", replacedPath: "/m/ep.ja.srt", newPath: nil))
+    }
+
+    /// The upload went through but its answer was lost, so the outbox sends it again: the file
+    /// that appeared since the first send read the item is taken as this one, not sent twice,
+    /// and the replacement finishes.
+    @Test func aResendAfterALostAnswerLeavesOneCopy() async throws {
+        let server = FakeJellyfin(["/m/ep.ja.srt", "/m/ep.ja.hi.srt"])
+        server.losesUploadAnswer = true
+        let memory = SubtitleUploadMemory.inMemory()
+        await #expect(throws: (any Error).self) {
+            try await handler(server, memory: memory).send(try job(replacing("/m/ep.ja.srt")), media: media())
+        }
+        let uploaded = Uploads()
+        try await handler(server, uploaded: uploaded, memory: memory).send(try job(replacing("/m/ep.ja.srt"), attempts: 1), media: media())
+        #expect(server.uploads == 1)
+        #expect(server.files == ["/m/ep.ja.0.srt", "/m/ep.ja.hi.srt"])
+        #expect(uploaded.last?.newPath == "/m/ep.ja.0.srt")
+    }
+
+    /// A first send that failed before anything reached Jellyfin: the resend uploads (a file
+    /// another save added earlier was in the first send's list, so it isn't taken for this one).
+    @Test func aResendAfterAFailedSendUploads() async throws {
+        let server = FakeJellyfin(["/m/ep.ja.srt", "/m/ep.ja.0.srt"])
+        server.refusesUploadOnce = true
+        let memory = SubtitleUploadMemory.inMemory()
+        await #expect(throws: (any Error).self) {
+            try await handler(server, memory: memory).send(try job(replacing("/m/ep.ja.srt")), media: media())
+        }
+        try await handler(server, memory: memory).send(try job(replacing("/m/ep.ja.srt"), attempts: 1), media: media())
+        #expect(server.uploads == 1)
+        #expect(server.files == ["/m/ep.ja.0.srt", "/m/ep.ja.1.srt"])
     }
 
     /// Replacing, and Jellyfin refuses the new file for good: the old one is still there.

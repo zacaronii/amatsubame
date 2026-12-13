@@ -1,5 +1,6 @@
 import Core
 import Foundation
+import Synchronization
 
 /// A subtitle file to add to a Jellyfin item; the file itself is the job's `subtitle` media.
 public struct JellyfinSubtitlePayload: Codable, Equatable, Sendable {
@@ -37,6 +38,31 @@ public struct JellyfinSubtitleUpload: Equatable, Sendable {
     }
 }
 
+/// The item's separate subtitle files as a job's first send found them, before uploading, kept
+/// until the job is done: on a resend it tells an upload that already went through (its answer
+/// lost) from a file that was there before.
+public struct SubtitleUploadMemory: Sendable {
+    let load: @Sendable (String) -> [String]?
+    let store: @Sendable (String, [String]?) -> Void
+
+    public init(load: @escaping @Sendable (String) -> [String]?, store: @escaping @Sendable (String, [String]?) -> Void) {
+        self.load = load
+        self.store = store
+    }
+
+    /// Kept across launches (a resend can come after the app was closed).
+    public static let userDefaults: Self = {
+        let prefix = "jellyfin.subtitleUpload.before."
+        return Self(load: { UserDefaults.standard.stringArray(forKey: prefix + $0) },
+                    store: { UserDefaults.standard.set($1, forKey: prefix + $0) })
+    }()
+
+    public static func inMemory() -> Self {
+        let kept = Mutex<[String: [String]]>([:])
+        return Self(load: { key in kept.withLock { $0[key] } }, store: { key, paths in kept.withLock { $0[key] = paths } })
+    }
+}
+
 /// Uploads queued subtitle files to Jellyfin.
 ///
 /// Replacing a file is careful, since Jellyfin can only delete by stream number and renumbers
@@ -53,13 +79,16 @@ public struct JellyfinSubtitleHandler: OutboxHandler {
     /// Called once Jellyfin has the file.
     let didUpload: @Sendable (JellyfinSubtitleUpload) -> Void
     let pause: @Sendable (Duration) async -> Void
+    let memory: SubtitleUploadMemory
 
     public init(makeClient: @escaping @Sendable () throws -> JellyfinClient?,
                 didUpload: @escaping @Sendable (JellyfinSubtitleUpload) -> Void = { _ in },
-                pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) }) {
+                pause: @escaping @Sendable (Duration) async -> Void = { try? await Task.sleep(for: $0) },
+                memory: SubtitleUploadMemory = .userDefaults) {
         self.makeClient = makeClient
         self.didUpload = didUpload
         self.pause = pause
+        self.memory = memory
     }
 
     public func send(_ job: OutboxJob, media: [(field: String, url: URL)]) async throws {
@@ -77,28 +106,39 @@ public struct JellyfinSubtitleHandler: OutboxHandler {
         }
         // The separate files before this upload: what the new one must differ from, and where the
         // old one must already be (else its path may be the name the new file gets).
-        let before = payload.replacesPath != nil ? await externalFiles(payload.itemId, client: client) : nil
-        do {
-            try await client.uploadSubtitle(itemId: payload.itemId, data: data, format: payload.format, language: payload.language)
-        } catch let error {
-            if case .unauthorized = error {
-                throw OutboxPermanentFailure("Jellyfin didn't allow adding subtitles (it needs an admin, or \"Allow subtitle management\" for this user).")
+        let before = await externalFiles(payload.itemId, client: client)
+        // The first send's list (kept before it uploaded). A fitting file that has appeared since is
+        // that send's, its answer lost: it isn't sent twice.
+        let key = "\(job.id ?? 0)-\(Int(job.createdAt.timeIntervalSince1970 * 1000))"
+        let first = memory.load(key)
+        if first == nil, let before { memory.store(key, before.compactMap(\.path)) }
+        let landed = first.flatMap { known in before.flatMap { Self.earlierUpload(in: $0, known: known, payload: payload) } }
+        if landed == nil {
+            do {
+                try await client.uploadSubtitle(itemId: payload.itemId, data: data, format: payload.format, language: payload.language)
+            } catch let error {
+                if case .unauthorized = error {
+                    memory.store(key, nil)
+                    throw OutboxPermanentFailure("Jellyfin didn't allow adding subtitles (it needs an admin, or \"Allow subtitle management\" for this user).")
+                }
+                if case .server(let status) = error, (400..<500).contains(status), status != 408, status != 429 {
+                    memory.store(key, nil)
+                    throw OutboxPermanentFailure("Jellyfin rejected the subtitles (HTTP \(status)).")
+                }
+                throw error
             }
-            if case .server(let status) = error, (400..<500).contains(status), status != 408, status != 429 {
-                throw OutboxPermanentFailure("Jellyfin rejected the subtitles (HTTP \(status)).")
-            }
-            throw error
         }
         var upload = JellyfinSubtitleUpload(itemId: payload.itemId, replacedPath: payload.replacesPath)
         if let old = payload.replacesPath, let before {
-            upload.newPath = await replace(old, before: before, payload: payload, client: client)
+            upload.newPath = await replace(old, before: before, landed: landed, payload: payload, client: client)
         }
+        memory.store(key, nil)
         didUpload(upload)
     }
 
     /// Deletes `old` if it's safe (see the type's note) and returns the new file's path when it
     /// was seen. Best effort: the new file is up, and a retry would upload it again.
-    private func replace(_ old: String, before: [JellyfinMediaStream], payload: JellyfinSubtitlePayload,
+    private func replace(_ old: String, before: [JellyfinMediaStream], landed: String?, payload: JellyfinSubtitlePayload,
                          client: JellyfinClient) async -> String? {
         let beforePaths = Set(before.compactMap(\.path))
         // Not there before the upload: the path may now be the new file's own name. Leave it.
@@ -107,7 +147,7 @@ public struct JellyfinSubtitleHandler: OutboxHandler {
             if read > 0 { await pause(Self.readPause) }
             guard let now = await externalFiles(payload.itemId, client: client) else { continue }
             let added = now.compactMap(\.path).filter { path in
-                path != old && Self.fits(path, payload) && !beforePaths.contains(path)
+                path != old && Self.fits(path, payload) && (landed.map { path == $0 } ?? !beforePaths.contains(path))
             }
             // Not in yet (the refresh hasn't landed): ask again. Two new ones: can't tell which is ours.
             guard added.count == 1, let newPath = added.first else {
@@ -126,6 +166,13 @@ public struct JellyfinSubtitleHandler: OutboxHandler {
     private func externalFiles(_ itemId: String, client: JellyfinClient) async -> [JellyfinMediaStream]? {
         guard let item = try? await client.item(id: itemId) else { return nil }
         return (item.mediaSources?.first?.mediaStreams ?? []).filter { $0.isSubtitle && $0.isExternal == true && $0.path != nil }
+    }
+
+    /// On a resend, the one file of this upload's kind that wasn't there before the first send:
+    /// that send's.
+    static func earlierUpload(in files: [JellyfinMediaStream], known: [String], payload: JellyfinSubtitlePayload) -> String? {
+        let new = files.compactMap(\.path).filter { !known.contains($0) && $0 != payload.replacesPath && fits($0, payload) }
+        return new.count == 1 ? new.first : nil
     }
 
     /// A name Jellyfin gives this upload: `<video>.<language>[.<n>].<format>`.
