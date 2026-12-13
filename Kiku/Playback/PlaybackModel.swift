@@ -269,10 +269,23 @@ final class PlaybackModel: Identifiable, LineLookupHost {
         guard lastRecovery.map({ Date.now.timeIntervalSince($0) > 60 }) ?? true else { return }
         lastRecovery = .now
         Task {
-            guard let source = await episodeAudio.renewStream(environment: environment) else { return }
+            // Closed meanwhile: loading it again would take the Lock Screen back for nothing.
+            guard let source = await renewedStream(), !closed else { return }
             audio.reload(url: source.url, headers: source.headers)
         }
     }
+
+    private func renewedStream() async -> (url: URL, headers: [String: String])? {
+        #if DEBUG
+        if let renewsStreamForTests { return await renewsStreamForTests() }
+        #endif
+        return await episodeAudio.renewStream(environment: environment)
+    }
+
+    #if DEBUG
+    /// Unit tests: the renewed stream, in place of asking Audiobookshelf.
+    @ObservationIgnored var renewsStreamForTests: (() async -> (url: URL, headers: [String: String])?)?
+    #endif
 
     /// Whether Kaku's transcript is another one than the saved copy (made at another time).
     static func isNewer(_ document: KakuTranscript, than saved: AudioTranscriptInfo?) -> Bool {
@@ -634,8 +647,9 @@ final class PlaybackModel: Identifiable, LineLookupHost {
         if index != currentIndex { currentIndex = index }
         if audio.isPlaying, let lastTick {
             let step = time - lastTick
-            // Only real playback counts (not seeks), at any speed.
-            if step > 0, step < 1.5 { unlogged += 0.25 }
+            // Only real playback counts (not seeks), at any speed, as the time it took: the
+            // ticks come every quarter second of the audio, so twice as often at 2×.
+            if step > 0, step < 1.5 { unlogged += step / Double(max(audio.rate, 0.1)) }
         }
         lastTick = time
         if unlogged >= 10 { flushListening() }

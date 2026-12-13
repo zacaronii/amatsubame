@@ -138,6 +138,9 @@ public struct SubtitleTrack: Equatable, Sendable {
             guard let value = Double(field) else { return nil }
             total = total * 60 + value
         }
+        // Double reads "nan", "inf" and "1e300" too: such a time would stop the app where it's
+        // turned into an Int (syncing, writing the file out). Nothing real runs 100,000 hours.
+        guard total.isFinite, abs(total) < 360_000_000 else { return nil }
         return total
     }
 

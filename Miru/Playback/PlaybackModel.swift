@@ -1204,8 +1204,9 @@ final class PlaybackModel {
         subtitleState = .loading
         do {
             let text = try await client.subtitleText(itemId: item.id, mediaSourceId: sourceId, index: stream.index)
-            // The next episode was started meanwhile: these lines aren't its.
-            guard self.item?.id == item.id else { return }
+            // The next episode was started meanwhile, or a file was picked on Jimaku (or come
+            // from Kaku): these lines aren't wanted any more.
+            guard self.item?.id == item.id, !usesLocalSubtitle else { return }
             let track = SubtitleTrack(srt: text)
             subtitles = track
             unshiftedSubtitles = track
@@ -1219,7 +1220,7 @@ final class PlaybackModel {
                     lines: TranscriptLines.mergingBuildUps(track.cues.map { ($0.start, $0.end, $0.text) }))
             }
         } catch {
-            guard self.item?.id == item.id else { return }
+            guard self.item?.id == item.id, !usesLocalSubtitle else { return }
             // Offline: fall back to a saved copy.
             loadSavedSubtitles(itemId: item.id, failure: error.localizedDescription)
         }
@@ -1369,6 +1370,8 @@ final class PlaybackModel {
             format = .srt
             text = try? await client.subtitleText(itemId: item.id, mediaSourceId: mediaSourceId, index: index)
         }
+        // The next episode was started meanwhile: this copy is the last one's.
+        guard self.item?.id == item.id else { return false }
         guard let text, !usesLocalSubtitle else { return usesLocalSubtitle }
         let offset = subtitleOffset
         try? environment.localSubtitles.save(LocalSubtitle(
@@ -2106,6 +2109,14 @@ final class PlaybackModel {
         await resolveUpNext(client: nil, item: item)
     }
 
+    /// Unit tests: a server to fetch subtitles from, with the item's streams and the Japanese
+    /// track on screen.
+    func useServerForTests(_ client: JellyfinClient, streams: [JellyfinMediaStream], subtitleIndex: Int?) {
+        self.client = client
+        mediaStreams = streams
+        subtitleStreamIndex = subtitleIndex
+    }
+
     /// UI tests: `UITEST_PLAYER_SEGMENTS="Intro:0:20,Outro:50:60"` for the local test video.
     private static func testSegments() -> [JellyfinMediaSegment] {
         (ProcessInfo.processInfo.environment["UITEST_PLAYER_SEGMENTS"] ?? "").split(separator: ",").compactMap { part in
@@ -2297,6 +2308,9 @@ final class PlaybackModel {
 
     private func report(_ event: JellyfinProgressPayload.Event, position: Double) {
         guard let item, let mediaSourceId, !session.isExtra else { return }
+        // The session was stopped (a quality change, or the app went away paused) and no new one
+        // has started: progress would open the ended one again on Jellyfin, at the old stream's time.
+        if event == .progress, !sessionStarted { return }
         let now = Date()
         let report = JellyfinProgressPayload(
             itemId: item.id, mediaSourceId: mediaSourceId, playSessionId: playSessionId,
