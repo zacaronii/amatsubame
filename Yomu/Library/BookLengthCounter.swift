@@ -152,10 +152,13 @@ final class BookLengthCounter {
                 if self.generation == generation { (job, isCounting, task) = (nil, false, nil) }
             }
             guard let client = environment.kavitaClient() else { return }
+            // The server these counts are for, taken with the client (before the listing: a
+            // switch meanwhile mustn't give the old server's volumes the new one's generation).
+            let server = environment.bookLengths.generation()
             do {
                 let list = needsCounting(try await volumes(client))
                 guard !Task.isCancelled else { return }
-                await run(list, using: client, generation: generation)
+                await run(list, using: client, generation: generation, server: server)
             } catch {
                 if !error.isCancellation, !Task.isCancelled { problem = error.localizedDescription }
             }
@@ -196,9 +199,9 @@ final class BookLengthCounter {
 
     // MARK: Counting
 
-    private func run(_ volumes: [Volume], using client: KavitaClient, generation: Int) async {
-        // The server these counts are for: one that ends after a switch isn't saved.
-        let server = environment.bookLengths.generation()
+    /// `server`: the namespace generation the client was taken under (counts that end after a
+    /// switch aren't saved).
+    private func run(_ volumes: [Volume], using client: KavitaClient, generation: Int, server: Int?) async {
         toDo = volumes.count
         for volume in volumes {
             if Task.isCancelled || self.generation != generation { return }
