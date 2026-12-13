@@ -328,14 +328,14 @@ public struct OutboxStore: Sendable {
     }
 
     /// Marks a job sent and removes its media rows. Returns the media filenames
-    /// so the caller can delete the files.
+    /// so the caller can delete the files. `notice` stays on it (in `lastError`) for the queue.
     @discardableResult
-    public func markSent(_ id: Int64) throws -> [String] {
+    public func markSent(_ id: Int64, notice: String? = nil) throws -> [String] {
         let now = now()
         return try database.writer.write { db in
             guard var job = try OutboxJob.fetchOne(db, key: id) else { throw OutboxError.jobNotFound }
             job.state = .sent
-            job.lastError = nil
+            job.lastError = notice
             job.waitingFor = nil
             job.updatedAt = now
             try job.update(db)

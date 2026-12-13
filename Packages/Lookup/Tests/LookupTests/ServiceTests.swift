@@ -1,3 +1,4 @@
+import Anki
 import Core
 import CoreTestSupport
 import CryptoKit
@@ -59,6 +60,41 @@ import Testing
         let source = AudioSourceRecord(kind: .json, name: "Local", template: "http://audio.local/list?term={term}")
         let urls = await audio.candidates(source, term: "食べる", reading: "たべる")
         #expect(urls.map(\.absoluteString) == ["http://audio.local/a.mp3"])
+    }
+
+    /// A card's word audio tells a source without the word (404) from one that couldn't
+    /// answer (timeout, unreachable, 5xx), so the card can wait rather than go without.
+    @Test @MainActor func wordAudioTellsNotFoundFromFailed() async throws {
+        /// Answers as an audio server would (StubTransport always says JSON).
+        struct AudioTransport: HTTPTransport {
+            let handler: StubTransport.Handler
+            func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+                let (status, data) = try handler(request)
+                return (data, HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: "HTTP/1.1",
+                                              headerFields: ["Content-Type": "audio/mpeg"])!)
+            }
+        }
+        func service(_ handler: @escaping StubTransport.Handler) throws -> AudioService {
+            let audio = AudioService(database: try AppDatabase.inMemory(), http: HTTPClient(transport: AudioTransport(handler: handler)))
+            try audio.save(AudioSourceRecord(kind: .url, name: "First", template: "http://first.local/{term}.mp3", sortOrder: 0))
+            try audio.save(AudioSourceRecord(kind: .url, name: "Second", template: "http://second.local/{term}.mp3", sortOrder: 1))
+            return audio
+        }
+        let missing = try service { _ in (404, Data()) }
+        #expect(await missing.wordAudio(term: "猫", reading: "ねこ") == .none)
+        let down = try service { request in
+            if request.url?.host() == "first.local" { throw URLError(.timedOut) }
+            return (503, Data())
+        }
+        guard case .unavailable(let reason) = await down.wordAudio(term: "猫", reading: "ねこ") else {
+            Issue.record("a source that timed out isn't \"no audio\""); return
+        }
+        #expect(reason.hasPrefix("First"))
+        let second = try service { request in
+            if request.url?.host() == "first.local" { throw URLError(.timedOut) }
+            return (200, Data("mp3".utf8))
+        }
+        #expect(await second.wordAudio(term: "猫", reading: "ねこ") == .clip(AudioClip(data: Data("mp3".utf8), fileExtension: "mp3")))
     }
 
     @Test func keysAreMaskedAndSplitOut() {

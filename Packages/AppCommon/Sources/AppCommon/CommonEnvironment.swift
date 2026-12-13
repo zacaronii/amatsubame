@@ -182,9 +182,7 @@ public final class CommonEnvironment {
             handlers.append(AnkiNoteHandler(
                 makeClient: makeAnki,
                 settings: { try ankiSettings.settings() },
-                fetchAudio: { term, reading in
-                    await audio.firstClip(term: term, reading: reading).map { AudioClip(data: $0.data, fileExtension: $0.fileExtension) }
-                },
+                wordAudio: { term, reading in await audio.wordAudio(term: term, reading: reading) },
                 minedWords: minedWords,
                 syncScheduler: ankiSync
             ))
