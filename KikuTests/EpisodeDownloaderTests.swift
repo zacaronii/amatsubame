@@ -85,4 +85,14 @@ import Testing
         for _ in 0..<500 where try error() == "Sign in to Audiobookshelf to download." { try await Task.sleep(for: .milliseconds(10)) }
         #expect(try error() != "Sign in to Audiobookshelf to download.", "started again (and failed on the unreachable test address)")
     }
+
+    /// An automatic download that failed, downloaded again by hand: it's yours now, so Remove
+    /// Played Downloads (keeping downloads made by hand) leaves it.
+    @Test func downloadingByHandAfterAnAutomaticFailureMakesItYours() async throws {
+        let parts = try parts()
+        try saved(parts.store, reason: .ahead, state: .failed, error: "Couldn\u{2019}t save the file")
+        await parts.downloader.download(try entry())
+        let record = try #require(try parts.store.download(kind: .audiobookshelfEpisode, itemKey: try entry().id))
+        #expect(EpisodeDownloader.metadata(record)?.reason == nil)
+    }
 }

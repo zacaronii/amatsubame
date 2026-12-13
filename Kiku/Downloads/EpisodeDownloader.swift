@@ -141,12 +141,20 @@ final class EpisodeDownloader {
                                    ino: audio.ino, file: "\(entry.itemId)-\(entry.episode.id).\(ext)", reason: reason)
         // The audio first, so the button shows it at once; the transcript and cover (small, but
         // Kaku out of reach can take a minute to say so) come alongside.
-        let record: DownloadRecord
+        var record: DownloadRecord
         do {
             record = try store.enqueue(DownloadRecord(
                 kind: .audiobookshelfEpisode, itemKey: entry.id, seriesKey: entry.itemId, seriesTitle: entry.collectionTitle,
                 title: entry.episode.title, detail: entry.episode.publishedDate.map { EpisodeEntry.dayText($0) },
                 bytesTotal: entry.episode.size.map(Int64.init), extra: try JSONEncoder().encode(meta), createdAt: Date()))
+            // An automatic download that failed, downloaded again by hand: it's yours now (Remove
+            // Played Downloads keeps it when it keeps those made by hand).
+            if reason == nil, let id = record.id, var saved = Self.metadata(record), saved.reason != nil {
+                saved.reason = nil
+                let extra = try JSONEncoder().encode(saved)
+                try store.setExtra(id, extra)
+                record.extra = extra
+            }
             await startTransfer(record)
             lastError = nil
         } catch {
