@@ -20,6 +20,10 @@ public struct SharedSetup: Sendable {
     public static let tables = ["dictionary", "dictionarySource", "dictionarySettings", "audioSource", "ankiSettings", "minedWord",
                                 "lookupCount", "popupSettings", "hachidoriSettings", "wordStatus",
                                 "characterCast", "characterNameMatch", "characterNameOpenSeries", "characterNameSettings"]
+    /// Tables merged rather than replaced (key column, the column saying which copy is newer):
+    /// words marked by hand are the user's own work and can't be fetched again, so a switch
+    /// adds the other side's marks and keeps the newer of two, deleting none.
+    static let mergedTables: [String: (key: String, newer: String)] = ["wordStatus": ("headword", "updatedAt")]
     public static let sharedServerKinds: Set<ServerKind> = [.anki]
     /// Changes other running apps must reload for (the rest is read fresh on each use).
     public static let reloadTables = ["dictionary", "dictionarySettings", "hachidoriSettings", "wordStatus"]
@@ -115,8 +119,8 @@ public struct SharedSetup: Sendable {
         }
     }
 
-    /// Replaces the destination's setup with the source's: the rows of `tables`, the
-    /// AnkiConnect account, and the dictionary folders (`folder`, or the id).
+    /// Replaces the destination's setup with the source's: the rows of `tables` (merged for
+    /// `mergedTables`), the AnkiConnect account, and the dictionary folders (`folder`, or the id).
     public static func copy(from source: (database: AppDatabase, dictionaries: URL),
                             to destination: (database: AppDatabase, dictionaries: URL)) throws {
         var rows: [String: [Row]] = [:]
@@ -137,14 +141,21 @@ public struct SharedSetup: Sendable {
         }
         try destination.database.writer.write { db in
             for table in tables + ["serverAccount"] {
+                let merges = mergedTables[table]
                 if table == "serverAccount" {
                     try db.execute(sql: "DELETE FROM serverAccount WHERE kind = ?", arguments: [ServerKind.anki.rawValue])
-                } else {
+                } else if merges == nil {
                     try db.execute(sql: "DELETE FROM \(table)")
                 }
                 for row in rows[table] ?? [] {
                     let columns = Array(row.columnNames)
-                    let sql = "INSERT INTO \(table) (\(columns.map { "\"\($0)\"" }.joined(separator: ", "))) VALUES (\(columns.map { _ in "?" }.joined(separator: ", ")))"
+                    var sql = "INSERT INTO \(table) (\(columns.map { "\"\($0)\"" }.joined(separator: ", "))) VALUES (\(columns.map { _ in "?" }.joined(separator: ", ")))"
+                    if let merges {
+                        // Kept row by row: the newer of the two copies of a key wins.
+                        let updates = columns.filter { $0 != merges.key }.map { "\"\($0)\" = excluded.\"\($0)\"" }
+                        sql += " ON CONFLICT(\"\(merges.key)\") DO UPDATE SET \(updates.joined(separator: ", "))"
+                            + " WHERE excluded.\"\(merges.newer)\" > \(table).\"\(merges.newer)\""
+                    }
                     try db.execute(sql: sql, arguments: StatementArguments(columns.map { row[$0] as DatabaseValue }))
                 }
             }

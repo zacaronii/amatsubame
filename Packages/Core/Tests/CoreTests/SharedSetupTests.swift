@@ -45,7 +45,7 @@ import Testing
         #expect(try AccountStore(database: destination).account(.kavita)?.baseURL.host() == "mine.local")
     }
 
-    @Test func copyingTakesHandMarkedWordsAndCharacterNames() throws {
+    @Test func copyingMergesHandMarkedWordsAndTakesCharacterNames() throws {
         let sourceFolder = temporary("source"), destinationFolder = temporary("destination")
         let source = try AppDatabase.onDisk(directory: sourceFolder.appending(path: "db"))
         let destination = try AppDatabase.onDisk(directory: destinationFolder.appending(path: "db"))
@@ -59,15 +59,24 @@ import Testing
             try db.execute(sql: "INSERT INTO characterNameOpenSeries (app, seriesKey, openedAt) VALUES ('yomu', 's', ?)", arguments: [now])
             try db.execute(sql: "INSERT INTO characterNameSettings (id, enabled) VALUES (1, 0)")
         }
+        try source.writer.write { db in
+            // Both sides marked these: the newer mark wins either way.
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('鳥', 'known', ?)", arguments: [now])
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('魚', 'known', ?)", arguments: [now.addingTimeInterval(-60)])
+        }
         try destination.writer.write { db in
             try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('犬', 'ignored', ?)", arguments: [now])
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('鳥', 'ignored', ?)", arguments: [now.addingTimeInterval(-60)])
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('魚', 'ignored', ?)", arguments: [now])
         }
 
         try SharedSetup.copy(from: (source, sourceFolder.appending(path: "dicts")),
                              to: (destination, destinationFolder.appending(path: "dicts")))
 
         func strings(_ sql: String) throws -> [String] { try destination.reader.read { try String.fetchAll($0, sql: sql) } }
-        #expect(try strings("SELECT headword FROM wordStatus") == ["猫"])
+        // Hand marks are merged, never deleted: the destination's own 犬 stays.
+        #expect(try strings("SELECT headword || ':' || status FROM wordStatus ORDER BY headword")
+            == ["犬:ignored", "猫:known", "魚:ignored", "鳥:known"].sorted())
         #expect(try strings("SELECT mediaKey FROM characterCast") == ["m"])
         #expect(try strings("SELECT seriesKey FROM characterNameMatch") == ["s"])
         #expect(try strings("SELECT app FROM characterNameOpenSeries") == ["yomu"])
