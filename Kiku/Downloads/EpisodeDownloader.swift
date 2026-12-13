@@ -53,6 +53,10 @@ final class EpisodeDownloader {
     @ObservationIgnored private var backgroundEventsDone: (() -> Void)?
     /// Restarts after the system's transfer service lost a download, this launch (see `handle`).
     @ObservationIgnored private var restarts: [Int64: Int] = [:]
+    /// Transfers started again after Audiobookshelf refused their sign-in, this launch (see `handle`).
+    @ObservationIgnored private var reauthorized: Set<Int64> = []
+    /// Why a download couldn't start: no sign-in, or one Audiobookshelf refused.
+    static let signInMessage = "Sign in to Audiobookshelf to download."
 
     init(directory: URL, store: DownloadStore, database: AppDatabase, background: Bool = true,
          makeClient: @escaping @MainActor () -> AudiobookshelfClient?, saveTranscript: @escaping @MainActor (EpisodeEntry) async -> Void) {
@@ -91,9 +95,10 @@ final class EpisodeDownloader {
     private func reconcile() async {
         let tasks = await session.allTasks
         let live = Set(tasks.compactMap { Self.recordId(of: $0) })
-        for record in (try? store.all(kind: .audiobookshelfEpisode)) ?? [] where record.isActive || Self.wasDisconnected(record) {
+        for record in (try? store.all(kind: .audiobookshelfEpisode)) ?? [] where record.isActive || Self.wasDisconnected(record) || Self.wantedSignIn(record) {
             guard let id = record.id, !live.contains(id) else { continue }
-            if Self.wasDisconnected(record) {
+            // Failed for want of a sign-in: tried again, since it may be back (one try a launch).
+            if Self.wasDisconnected(record) || Self.wantedSignIn(record) {
                 try? store.setState(id, .queued)
                 await startTransfer(record)
             } else if FileManager.default.fileExists(atPath: resumeFile(id).path(percentEncoded: false)) {
@@ -116,10 +121,12 @@ final class EpisodeDownloader {
     /// is nil for one you asked for.
     func download(_ entry: EpisodeEntry, reason: DownloadReason? = nil) async {
         guard let client = makeClient() else {
-            lastError = "Sign in to Audiobookshelf to download."
+            lastError = Self.signInMessage
             return
         }
-        if let existing = records[entry.id], existing.state == .done || existing.isActive { return }
+        // From the store too: `records` is empty until the saved downloads have loaded.
+        let existing = records[entry.id] ?? (try? store.download(kind: .audiobookshelfEpisode, itemKey: entry.id)) ?? nil
+        if let existing, existing.state == .done || existing.isActive { return }
         // A second tap before the first has a record: one download, not two.
         guard starting.insert(entry.id).inserted else { return }
         defer { starting.remove(entry.id) }
@@ -134,12 +141,20 @@ final class EpisodeDownloader {
                                    ino: audio.ino, file: "\(entry.itemId)-\(entry.episode.id).\(ext)", reason: reason)
         // The audio first, so the button shows it at once; the transcript and cover (small, but
         // Kaku out of reach can take a minute to say so) come alongside.
-        let record: DownloadRecord
+        var record: DownloadRecord
         do {
             record = try store.enqueue(DownloadRecord(
                 kind: .audiobookshelfEpisode, itemKey: entry.id, seriesKey: entry.itemId, seriesTitle: entry.collectionTitle,
                 title: entry.episode.title, detail: entry.episode.publishedDate.map { EpisodeEntry.dayText($0) },
                 bytesTotal: entry.episode.size.map(Int64.init), extra: try JSONEncoder().encode(meta), createdAt: Date()))
+            // An automatic download that failed, downloaded again by hand: it's yours now (Remove
+            // Played Downloads keeps it when it keeps those made by hand).
+            if reason == nil, let id = record.id, var saved = Self.metadata(record), saved.reason != nil {
+                saved.reason = nil
+                let extra = try JSONEncoder().encode(saved)
+                try store.setExtra(id, extra)
+                record.extra = extra
+            }
             await startTransfer(record)
             lastError = nil
         } catch {
@@ -233,7 +248,7 @@ final class EpisodeDownloader {
             task = session.downloadTask(withResumeData: data)
         } else {
             guard let client = makeClient(), var request = try? await client.audioRequest(itemId: meta.itemId, ino: meta.ino) else {
-                try? store.setState(id, .failed, error: "Sign in to Audiobookshelf to download.")
+                try? store.setState(id, .failed, error: Self.signInMessage)
                 return
             }
             // Cellular only when allowed; otherwise the system waits for Wi-Fi.
@@ -246,7 +261,7 @@ final class EpisodeDownloader {
         task.resume()
     }
 
-    private func handle(_ event: AudioDownloadDelegate.Event) {
+    func handle(_ event: AudioDownloadDelegate.Event) {
         switch event {
         case .progress(let id, let done, let total):
             let now = Date()
@@ -268,6 +283,15 @@ final class EpisodeDownloader {
                 Task { await startTransfer(record) }
                 return
             }
+            // Refused for its sign-in (401): most often a token that ran out while the transfer
+            // waited for a network. Started once more with a renewed one before failing.
+            if message == AudioDownloadDelegate.signInExpiredMessage, resumeData == nil, !reauthorized.contains(id),
+               let record = try? store.download(id: id) {
+                reauthorized.insert(id)
+                try? store.setState(id, .queued)
+                Task { await startTransfer(record) }
+                return
+            }
             if let resumeData {
                 try? resumeData.write(to: resumeFile(id))
                 try? store.setState(id, .paused, error: nil)
@@ -278,6 +302,11 @@ final class EpisodeDownloader {
             backgroundEventsDone?()
             backgroundEventsDone = nil
         }
+    }
+
+    /// A download that failed for want of a sign-in: started again on launch.
+    private static func wantedSignIn(_ record: DownloadRecord) -> Bool {
+        record.state == .failed && (record.error == signInMessage || record.error == AudioDownloadDelegate.signInExpiredMessage)
     }
 
     /// A download that failed when the transfer service went away: started again on launch.
@@ -314,6 +343,8 @@ nonisolated final class AudioDownloadDelegate: NSObject, URLSessionDownloadDeleg
     /// The system's own text for NSURLErrorBackgroundSessionWasDisconnected (a plain NSError of
     /// that code reads "The operation couldn't be completed"), which `wasDisconnected` matches.
     static let disconnectedMessage = "Lost connection to background transfer service"
+    /// A transfer Audiobookshelf refused for its sign-in (401), which `EpisodeDownloader.handle` matches.
+    static let signInExpiredMessage = "Audiobookshelf sign-in expired."
 
     init(directory: URL, send: @escaping @Sendable (Event) -> Void) {
         self.directory = directory
@@ -336,7 +367,7 @@ nonisolated final class AudioDownloadDelegate: NSObject, URLSessionDownloadDeleg
         guard let (id, file) = parts(downloadTask) else { return }
         let status = (downloadTask.response as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(status) else {
-            send(.failed(id, message: status == 401 ? "Audiobookshelf sign-in expired." : "Audiobookshelf refused the download (HTTP \(status)).",
+            send(.failed(id, message: status == 401 ? Self.signInExpiredMessage : "Audiobookshelf refused the download (HTTP \(status)).",
                          resumeData: nil))
             return
         }
