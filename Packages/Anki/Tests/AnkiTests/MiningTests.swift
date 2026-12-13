@@ -352,6 +352,28 @@ import Testing
         #expect(try words.contains(expression: "辛い", reading: "つらい"))
     }
 
+    @Test func aReadingInKatakanaIsTheSameReading() async throws {
+        let words = MinedWordStore(database: try AppDatabase.inMemory())
+        var stub: StubTransport?
+        let handler = try duplicateHandler(existingReading: "ツライ", words: words, stub: &stub)
+        await #expect(throws: OutboxPermanentFailure.self) { try await handler.send(try job(tsurai), media: []) }
+        #expect(try stub?.requests.filter { try $0.jsonBody()["action"] as? String == "addNote" }.count == 1)
+    }
+
+    /// An empty reading on either side can't be told apart: still a duplicate.
+    @Test func anEmptyReadingIsStillADuplicate() async throws {
+        var stub: StubTransport?
+        let oldNote = try duplicateHandler(existingReading: "", words: MinedWordStore(database: try AppDatabase.inMemory()), stub: &stub)
+        await #expect(throws: OutboxPermanentFailure.self) { try await oldNote.send(try job(tsurai), media: []) }
+        #expect(try stub?.requests.filter { try $0.jsonBody()["action"] as? String == "addNote" }.count == 1)
+
+        var kana = tsurai
+        kana.reading = ""
+        let kanaWord = try duplicateHandler(existingReading: "からい", words: MinedWordStore(database: try AppDatabase.inMemory()), stub: &stub)
+        await #expect(throws: OutboxPermanentFailure.self) { try await kanaWord.send(try job(kana), media: []) }
+        #expect(try stub?.requests.filter { try $0.jsonBody()["action"] as? String == "addNote" }.count == 1)
+    }
+
     @Test func rejectedNoteIsPermanent() async throws {
         var stub: StubTransport?
         let handler = try handler(try fixture("error-model-not-found.json"),

@@ -113,7 +113,8 @@ public struct AnkiNoteHandler: OutboxHandler {
     }
 
     /// Whether a note in the card's deck with the same first field has the card's reading too.
-    /// True when it can't be told (no reading field mapped, a note without it, a refused search), so
+    /// True when it can't be told (no reading field mapped, a note without it or with it empty,
+    /// a card without a reading, a refused search), so
     /// "already in Anki" stays the answer then.
     private func deckHasReading(_ card: MinedCard, note: AnkiNote, mapping: [String: AnkiFieldSource], fieldNames: [String],
                                 client: AnkiConnectClient) async throws(AnkiAddNoteError) -> Bool {
@@ -122,9 +123,12 @@ public struct AnkiNoteHandler: OutboxHandler {
         do {
             let ids = try await client.findNotes(Self.searchTerm("deck:\(note.deckName)") + " " + Self.searchTerm("\(first):\(word)"))
             guard !ids.isEmpty else { return true }
+            let reading = Self.plain(card.reading)
+            guard !reading.isEmpty else { return true } // a kana word with no reading of its own
             return try await client.notesInfo(ids).contains { info in
                 guard let value = info.fields[readingField]?.value else { return true }
-                return Self.plain(value) == Self.plain(card.reading)
+                let theirs = Self.plain(value)
+                return theirs.isEmpty || theirs == reading
             }
         } catch .message, .unexpectedResponse {
             return true // AnkiConnect (or a proxy) refused the search: it can't be told.
@@ -143,11 +147,12 @@ public struct AnkiNoteHandler: OutboxHandler {
         return "\"\(escaped)\""
     }
 
-    /// A field's text without HTML tags and spaces, for comparing readings.
+    /// A reading as compared: without HTML tags and spaces, katakana as hiragana (ツライ is つらい).
     static func plain(_ value: String) -> String {
-        value.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
+        let text = value.replacingOccurrences(of: "<[^>]*>", with: "", options: .regularExpression)
             .replacingOccurrences(of: "&nbsp;", with: "")
             .filter { !$0.isWhitespace }
+        return text.applyingTransform(.hiraganaToKatakana, reverse: true) ?? text
     }
 
     /// Stable per word, so mining the same word twice reuses one media file.
