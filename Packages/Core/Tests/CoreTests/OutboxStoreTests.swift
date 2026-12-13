@@ -210,6 +210,18 @@ struct Card: Codable, Equatable {
         #expect(try store.claimDueJobs(kinds: [.ankiNote]).map(\.job.id) == [id])
     }
 
+    /// A job enqueued in the same millisecond as the claim is due: where the database's date text
+    /// rounds to the nearest millisecond (x.0009 kept as the next one), judged by the claim time
+    /// rounded down it looked a millisecond early and waited for the worker's next wake.
+    @Test(arguments: [0.0009, 0.0004, 0.0])
+    func aJobEnqueuedInTheClaimsMillisecondIsDue(fraction: Double) throws {
+        let clock = TestClock()
+        clock.advance(fraction)
+        let store = OutboxStore(database: try AppDatabase.inMemory(), now: { clock.now })
+        let id = try store.enqueue(Progress(chapterId: 1, page: 1), kind: .kavitaProgress, coalesceKey: "c1")
+        #expect(try store.claimDueJobs(kinds: [.kavitaProgress]).map(\.job.id) == [id])
+    }
+
     @Test func claimOnlyReturnsRequestedKinds() throws {
         try store.enqueue(Card(expression: "a"), kind: .ankiNote)
         try store.enqueue(Progress(chapterId: 1, page: 1), kind: .kavitaProgress, coalesceKey: "k")
