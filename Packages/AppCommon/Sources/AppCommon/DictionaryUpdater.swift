@@ -289,6 +289,10 @@ public final class DictionaryUpdater {
             try await library.saveSource(source)
             AppLog.info(.dictionaries, "\(record.title): the download was still \(record.revision ?? "?"), not \(revision)")
             return nil
+        } catch DictionaryError.notFound {
+            // Deleted while the check ran: it stays deleted.
+            AppLog.info(.dictionaries, "\(record.title) was deleted during its update; not installed again")
+            return nil
         } catch DictionaryError.empty {
             // A broken release with no entries: the working dictionary stays, and this revision
             // isn't fetched again.

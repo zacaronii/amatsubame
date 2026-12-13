@@ -73,6 +73,16 @@ import Testing
         #expect(source.updates)
     }
 
+    @Test func anUpdateOfADictionaryDeletedMeanwhileDoesntBringItBack() async throws {
+        let library = try makeLibrary()
+        let old = try await library.importDictionary(at: try termDictionary("Terms", revision: "1").write()).dictionary
+        try await library.delete(old.id)
+        await #expect(throws: DictionaryError.notFound) {
+            try await library.importDictionary(at: try termDictionary("Terms", revision: "2").write(), replacing: old.id)
+        }
+        #expect(try library.dictionaries().isEmpty)
+    }
+
     @Test func deletingARecommendedDictionaryIsRemembered() async throws {
         let library = try makeLibrary()
         let recommended = try await library.importDictionary(at: try termDictionary("Rec").write(), catalogId: "rec").dictionary

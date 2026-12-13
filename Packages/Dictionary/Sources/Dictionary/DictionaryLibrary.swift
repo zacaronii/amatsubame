@@ -216,11 +216,13 @@ public final class DictionaryLibrary: Sendable {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         let index = Self.readIndex(in: imported) ?? DictionaryIndex()
-        let (existing, sameTitle) = try await database.reader.read { db in
-            (try replacing.flatMap { try DictionaryRecord.fetchOne(db, key: $0) }
-                ?? DictionaryRecord.filter(Column("title") == summary.title).fetchOne(db),
+        let (replaced, titled) = try await database.reader.read { db in
+            (try replacing.flatMap { try DictionaryRecord.fetchOne(db, key: $0) },
              try DictionaryRecord.filter(Column("title") == summary.title).fetchOne(db))
         }
+        // The dictionary an update was for was deleted meanwhile: it isn't installed again.
+        if replacing != nil, replaced == nil { throw DictionaryError.notFound }
+        let existing = replaced ?? titled, sameTitle = titled
         if let existing, existing.revision == index.revision {
             throw DictionaryError.alreadyInstalled(title: summary.title, revision: existing.revision)
         }
@@ -264,25 +266,32 @@ public final class DictionaryLibrary: Sendable {
             enabled: existing?.enabled ?? true, sortOrder: existing?.sortOrder ?? nextOrder, importedAt: Date(),
             folder: existing == nil ? nil : folderName
         )
-        try await database.writer.write { db in
-            let previousSource = try DictionarySource.fetchOne(db, key: id)
-            if let existing {
-                try record.update(db)
-                // Settings that name the dictionary by title follow it to its new one.
-                if existing.title != record.title {
-                    try db.execute(sql: "UPDATE dictionarySettings SET frequencySortTitle = ? WHERE frequencySortTitle = ?",
-                                   arguments: [record.title, existing.title])
+        do {
+            try await database.writer.write { db in
+                let previousSource = try DictionarySource.fetchOne(db, key: id)
+                if let existing {
+                    // Throws when the dictionary was deleted since it was read above.
+                    try record.update(db)
+                    // Settings that name the dictionary by title follow it to its new one.
+                    if existing.title != record.title {
+                        try db.execute(sql: "UPDATE dictionarySettings SET frequencySortTitle = ? WHERE frequencySortTitle = ?",
+                                       arguments: [record.title, existing.title])
+                    }
+                } else {
+                    try record.insert(db)
                 }
-            } else {
-                try record.insert(db)
+                // The revision is the installed zip's; the update address is its own index's. A copy
+                // (`updatesItself` false) keeps the addresses but no catalog entry, so it isn't updated.
+                try DictionarySource(
+                    dictionaryId: id, catalogId: updatesItself ? catalogId ?? previousSource?.catalogId : nil,
+                    indexUrl: index.indexUrl ?? previousSource?.indexUrl, downloadUrl: index.downloadUrl ?? previousSource?.downloadUrl,
+                    isUpdatable: updatesItself && index.isUpdatable == true, checkedAt: previousSource?.checkedAt
+                ).save(db)
             }
-            // The revision is the installed zip's; the update address is its own index's. A copy
-            // (`updatesItself` false) keeps the addresses but no catalog entry, so it isn't updated.
-            try DictionarySource(
-                dictionaryId: id, catalogId: updatesItself ? catalogId ?? previousSource?.catalogId : nil,
-                indexUrl: index.indexUrl ?? previousSource?.indexUrl, downloadUrl: index.downloadUrl ?? previousSource?.downloadUrl,
-                isUpdatable: updatesItself && index.isUpdatable == true, checkedAt: previousSource?.checkedAt
-            ).save(db)
+        } catch {
+            try? fileManager.removeItem(at: destination)
+            if case RecordError.recordNotFound = error { throw DictionaryError.notFound }
+            throw error
         }
         try await reloadEngine()
         if let existing { try? fileManager.removeItem(at: folder(for: existing)) }
