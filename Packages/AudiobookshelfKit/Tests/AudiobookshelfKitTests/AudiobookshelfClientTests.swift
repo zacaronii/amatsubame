@@ -23,6 +23,16 @@ func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module
         await #expect(throws: ConnectionError.notThisService("Expected an Audiobookshelf server.")) { try await client(other).0.status() }
     }
 
+    /// One progress record the app can't read (a null, a field from another version) doesn't
+    /// fail the sign-in: it's left out, and the rest are kept.
+    @Test func anOddProgressRecordDoesntFailTheSignIn() async throws {
+        let answer = #"{"user":{"id":"u1","username":"ann","mediaProgress":[{"id":null,"progress":null},{"libraryItemId":"show","episodeId":"ep","duration":60,"progress":0.5,"currentTime":30,"isFinished":false,"lastUpdate":1}],"accessToken":"a","refreshToken":"r"}}"#
+        let transport = StubTransport(routes: ["/login": (200, Data(answer.utf8))])
+        let user = try await AudiobookshelfClient(baseURL: base, http: HTTPClient(transport: transport)).login(username: "ann", password: "pw")
+        #expect(user.accessToken == "a")
+        #expect(user.mediaProgress.map(\.key) == ["show/ep"])
+    }
+
     @Test func loginAsksForTokens() async throws {
         let transport = StubTransport(routes: ["/login": (200, try fixture("login.json"))])
         let user = try await AudiobookshelfClient(baseURL: base, http: HTTPClient(transport: transport)).login(username: "listener", password: "pw")
