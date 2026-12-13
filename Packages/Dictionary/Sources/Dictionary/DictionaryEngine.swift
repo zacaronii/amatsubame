@@ -53,6 +53,8 @@ public actor DictionaryEngine {
     private var frequencySortTitle: String?
     private var frequencyOrder = FrequencyOrder.ascending
     public private(set) var dictionaries: [EngineDictionary] = []
+    /// The newest `DictionaryLibrary.reloadEngine` applied (0: none).
+    private var appliedGeneration = 0
 
     private var query: OpaquePointer { handles.query }
     private var lookupHandle: OpaquePointer { handles.lookup }
@@ -68,22 +70,25 @@ public actor DictionaryEngine {
     @discardableResult
     public func configure(_ dictionaries: [EngineDictionary], frequencySortTitle: String?,
                           frequencyOrder: FrequencyOrder = .ascending) -> [String] {
+        configure(dictionaries, frequencySortTitle: frequencySortTitle, frequencyOrder: frequencyOrder, generation: nil) ?? []
+    }
+
+    /// As above, unless a reload newer than `generation` was applied already (two reloads can
+    /// reach the actor out of order): then nothing changes and it returns nil.
+    func configure(_ dictionaries: [EngineDictionary], frequencySortTitle: String?, frequencyOrder: FrequencyOrder,
+                   generation: Int?) -> [String]? {
+        if let generation {
+            guard generation > appliedGeneration else { return nil }
+            appliedGeneration = generation
+        }
         let newQuery = hd_query_new()!
         var loaded: [EngineDictionary] = []
         var rejected: [String] = []
         for dictionary in dictionaries {
-            let path = dictionary.folder.path(percentEncoded: false)
-            var failed = false
-            if dictionary.hasTerms { failed = failed || hd_query_add_term_dict(newQuery, path) != 0 }
-            if dictionary.hasFrequencies { failed = failed || hd_query_add_freq_dict(newQuery, path) != 0 }
-            if dictionary.hasPitches { failed = failed || hd_query_add_pitch_dict(newQuery, path) != 0 }
-            if dictionary.hasKanji { failed = failed || hd_query_add_kanji_dict(newQuery, path) != 0 }
-            if failed {
-                // Drop the kinds that did load, so the dictionary is out entirely.
-                hd_query_remove_dict(newQuery, path)
-                rejected.append(dictionary.title)
-            } else {
+            if Self.add(dictionary, to: newQuery) {
                 loaded.append(dictionary)
+            } else {
+                rejected.append(dictionary.title)
             }
         }
         handles = QueryHandles(query: newQuery, deinflector: deinflector)
@@ -91,6 +96,27 @@ public actor DictionaryEngine {
         self.frequencySortTitle = frequencySortTitle.flatMap { title in loaded.contains { $0.title == title } ? title : nil }
         self.frequencyOrder = frequencyOrder
         return rejected
+    }
+
+    /// Whether the engine opens a dictionary folder: checked before a new one is recorded, so
+    /// one it refuses never replaces a working version.
+    public nonisolated static func canLoad(_ dictionary: EngineDictionary) -> Bool {
+        let query = hd_query_new()!
+        defer { hd_query_free(query) }
+        return add(dictionary, to: query)
+    }
+
+    /// Adds each kind the dictionary has; when one fails, removes the kinds that did load, so
+    /// the dictionary is out entirely.
+    private nonisolated static func add(_ dictionary: EngineDictionary, to query: OpaquePointer) -> Bool {
+        let path = dictionary.folder.path(percentEncoded: false)
+        var failed = false
+        if dictionary.hasTerms { failed = failed || hd_query_add_term_dict(query, path) != 0 }
+        if dictionary.hasFrequencies { failed = failed || hd_query_add_freq_dict(query, path) != 0 }
+        if dictionary.hasPitches { failed = failed || hd_query_add_pitch_dict(query, path) != 0 }
+        if dictionary.hasKanji { failed = failed || hd_query_add_kanji_dict(query, path) != 0 }
+        if failed { hd_query_remove_dict(query, path) }
+        return !failed
     }
 
     /// Finds the longest dictionary matches at the start of `text`, deinflecting

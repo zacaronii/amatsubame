@@ -207,6 +207,7 @@ public struct DictionariesView: View {
             try await environment.lookup.reload()
             let verb = outcome.replacedPrevious ? "Updated" : "Imported"
             message = "\(verb) \(outcome.dictionary.title) in \(String(format: "%.1f", outcome.seconds))s."
+                + (outcome.warning.map { " \($0)" } ?? "")
             if sendsImportsToHachidori, let link = environment.hachidori?.link {
                 await send(url, title: outcome.dictionary.title, to: link)
             }

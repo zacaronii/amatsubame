@@ -57,8 +57,8 @@ struct Summary {
   std::optional<bool> importSuccess;
 };
 
-// What a successful import left out. Only an MDX source reports any; a
-// Yomitan archive's counts stay zero. Not part of Summary, which is the
+// What a successful import left out. Only an MDX source reports the first
+// four; a Yomitan archive's stay zero. Not part of Summary, which is the
 // package's index.json: these describe this import run.
 struct ImportWarnings {
   // Definition records whose record block could not be read.
@@ -69,6 +69,11 @@ struct ImportWarnings {
   size_t missingResources = 0;
   // Distinct MDD resources that exist but could not be read.
   size_t unreadableResources = 0;
+  // Local patch (VENDORED.md), for any source: rows left out because a field
+  // is longer than the native format's length prefix holds (tags over 255
+  // bytes, an expression over 64 KiB), and banks that could not be read.
+  size_t skippedEntries = 0;
+  size_t unreadableBanks = 0;
 };
 
 struct ImportResult {

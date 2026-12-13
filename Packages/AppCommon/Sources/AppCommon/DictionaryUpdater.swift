@@ -230,17 +230,28 @@ public final class DictionaryUpdater {
             guard autoUpdate, reachability.isOnline, !reachability.isExpensive else { return }
             if let last = lastCheck, Date().timeIntervalSince(last) < Self.checkInterval { return }
         }
-        guard takeLock() else { return }
+        guard takeLock() else {
+            if !automatic { lastResult = "Another app is updating the dictionaries. Try again in a few minutes." }
+            return
+        }
         defer { releaseLock() }
         isChecking = true
         defer { isChecking = false }
+        // Saved first as well (in its own task, so a cancelled check still saves it): a check that
+        // never finishes (the app stopped during a large import) would otherwise run again at
+        // every launch.
+        await Task { [library] in try? await library.updateSettings { $0.lastUpdateCheck = Date() } }.value
 
         let sources = (try? library.sources()) ?? [:]
-        var updated: [String] = [], failed: [String] = []
+        var updated: [String] = [], failed: [String] = [], kept: [String] = []
         for record in (try? library.dictionaries()) ?? [] {
             guard let source = sources[record.id], source.updates, let indexURL = source.indexUrl.flatMap(URL.init(string:)) else { continue }
             do {
-                if let title = try await update(record, source: source, indexURL: indexURL) { updated.append(title) }
+                switch try await update(record, source: source, indexURL: indexURL) {
+                case .updated(let title): updated.append(title)
+                case .kept: kept.append(record.title)
+                case .unchanged: break
+                }
             } catch {
                 guard !error.isCancellation else { return }
                 failed.append(record.title)
@@ -249,18 +260,25 @@ public final class DictionaryUpdater {
         }
         try? await library.updateSettings { $0.lastUpdateCheck = Date() }
         if !updated.isEmpty { try? await lookup.reload() }
-        lastResult = if !failed.isEmpty {
-            "Couldn't check \(failed.joined(separator: ", "))."
-        } else if updated.isEmpty {
-            "Everything is up to date."
-        } else {
-            "Updated \(updated.joined(separator: ", "))."
+        var parts: [String] = []
+        if !failed.isEmpty { parts.append("Couldn't check \(failed.joined(separator: ", ")).") }
+        if !updated.isEmpty { parts.append("Updated \(updated.joined(separator: ", ")).") }
+        if !kept.isEmpty {
+            parts.append("Kept \(kept.joined(separator: ", ")): \(kept.count == 1 ? "its new version has" : "their new versions have") files that couldn't be read.")
         }
+        lastResult = parts.isEmpty ? "Everything is up to date." : parts.joined(separator: " ")
         AppLog.info(.dictionaries, "Update check: \(lastResult ?? "")")
     }
 
-    /// Updates one dictionary when its index names a different revision; returns its new title.
-    private func update(_ record: DictionaryRecord, source: DictionarySource, indexURL: URL) async throws -> String? {
+    enum UpdateOutcome {
+        case updated(title: String)
+        case unchanged
+        /// The new version had files that couldn't be read: the installed one stays.
+        case kept
+    }
+
+    /// Updates one dictionary when its index names a different revision.
+    private func update(_ record: DictionaryRecord, source: DictionarySource, indexURL: URL) async throws -> UpdateOutcome {
         var source = source
         let (data, response) = try await session.data(from: indexURL)
         guard (response as? HTTPURLResponse)?.statusCode == 200 else {
@@ -274,28 +292,38 @@ public final class DictionaryUpdater {
                 ?? source.catalogId.flatMap(RecommendedDictionaries.entry)?.downloadURL
         else {
             try await library.saveSource(source)
-            return nil
+            return .unchanged
         }
         let zip = try await FileDownload.download(download, into: downloads, session: session)
         defer { try? FileManager.default.removeItem(at: zip) }
         do {
-            let outcome = try await library.importDictionary(at: zip, replacing: record.id)
+            let outcome = try await library.importDictionary(at: zip, replacing: record.id, keepsCompleteVersion: true)
             AppLog.info(.dictionaries, "Updated \(record.title) (\(record.revision ?? "?")) to \(outcome.dictionary.revision ?? "?")")
-            return outcome.dictionary.title
+            return .updated(title: outcome.dictionary.title)
         } catch DictionaryError.alreadyInstalled {
             // The download still had the old revision: don't fetch it again until the index
             // names a newer one.
             source.undeliveredRevision = revision
             try await library.saveSource(source)
             AppLog.info(.dictionaries, "\(record.title): the download was still \(record.revision ?? "?"), not \(revision)")
-            return nil
+            return .unchanged
+        } catch DictionaryError.notFound {
+            // Deleted while the check ran: it stays deleted.
+            AppLog.info(.dictionaries, "\(record.title) was deleted during its update; not installed again")
+            return .unchanged
         } catch DictionaryError.empty {
             // A broken release with no entries: the working dictionary stays, and this revision
             // isn't fetched again.
             source.undeliveredRevision = revision
             try await library.saveSource(source)
             AppLog.error(.dictionaries, "\(record.title): revision \(revision) has no entries; keeping \(record.revision ?? "the installed one")")
-            return nil
+            return .unchanged
+        } catch DictionaryError.unreadableFiles(let count) {
+            // Like an empty release: the complete version stays and this revision isn't fetched again.
+            source.undeliveredRevision = revision
+            try await library.saveSource(source)
+            AppLog.error(.dictionaries, "\(record.title): revision \(revision) has \(count) unreadable files; keeping \(record.revision ?? "the installed one")")
+            return .kept
         }
     }
 
@@ -305,10 +333,20 @@ public final class DictionaryUpdater {
         (try? FileManager.default.attributesOfItem(atPath: lockFile.path(percentEncoded: false)))?[.modificationDate] as? Date
     }
 
+    /// The lock names its app and process ("Yomu 1234"). One this app left in an earlier run (it
+    /// stopped mid-update) doesn't count: the same app can't be updating in another process.
     private func takeLock() -> Bool {
-        if let date = lockDate(), Date().timeIntervalSince(date) < Self.lockLifetime { return false }
+        let process = ProcessInfo.processInfo
+        if let date = lockDate(), Date().timeIntervalSince(date) < Self.lockLifetime {
+            let holder = (try? String(contentsOf: lockFile, encoding: .utf8)) ?? ""
+            let ours = "\(process.processName) \(process.processIdentifier)"
+            // Older builds wrote the name alone.
+            let leftByThisApp = holder != ours && (holder == process.processName || holder.hasPrefix(process.processName + " "))
+            guard leftByThisApp else { return false }
+        }
         try? FileManager.default.createDirectory(at: library.directory, withIntermediateDirectories: true)
-        return FileManager.default.createFile(atPath: lockFile.path(percentEncoded: false), contents: Data(ProcessInfo.processInfo.processName.utf8))
+        return FileManager.default.createFile(atPath: lockFile.path(percentEncoded: false),
+                                              contents: Data("\(process.processName) \(process.processIdentifier)".utf8))
     }
 
     private func releaseLock() {

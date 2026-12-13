@@ -45,7 +45,34 @@ instead), `external/kanji-processor` (TypeScript tooling).
    build zstd's default table once per import (the bytes written are identical); SwiftPM can't
    replace a file in a package dependency, so zstd stays stock and imports are slightly slower.
 
-The C++ sources are otherwise unchanged.
+4. `src/zip/zip.cpp` refuses an archive with an entry declaring more than 1 GiB, or a deflated
+   entry declaring more than 1032 times its compressed size (deflate's limit), before anything is
+   allocated for it: the reader allocated the declared size first, so a small hostile zip could
+   ask for gigabytes. Not upstream as of `2b6a697` (the fork's `main`, 2026-12-01).
+5. `src/importer.cpp` declares the worker pool after the vectors and files its tasks use, so a write
+   that throws (a full disk) waits for the tasks before freeing what they read; and it closes every
+   file it writes (`blobs.bin`, `index.json`, `dict.zstd`, the scan index, media, the format marker)
+   explicitly, so an error writing the last bytes fails the import instead of being ignored in a
+   destructor. Not upstream as of `2b6a697`.
+6. `src/importer.cpp` leaves out a row with a field longer than its record's length prefix holds
+   (tags, rules or a kanji's character over 255 bytes; an expression, reading or kanji field over
+   64 KiB), which wrapped the length and misplaced the rest of the record (a lookup of it crashed),
+   and counts those rows and the banks that don't parse (dropped silently before) in two new
+   `ImportWarnings` fields (`include/hoshidicts/importer.hpp`), read through the C API's
+   `hd_import_result_skipped_entries` and `hd_import_result_unreadable_banks`
+   (`include/hoshidicts_c.h`, `src/hoshidicts_c.cpp`). The fork has an unmerged branch,
+   `fix/guard-narrowing-writes` (`6fb8631`, 2026-08), that fails the whole import instead; it isn't
+   in `main` as of `2b6a697`.
+7. `src/memory/memory.cpp` `map_rw` (the hash table and Bloom filter, written through a mapping)
+   gives the file its size by writing zeros instead of `ftruncate`, failing when that fails, and
+   `unmap` reports a failed `msync`, which `src/hash/hash.cpp` and `src/hash/bloom.cpp` turn into
+   an import error (`memory.hpp`: `unmap` returns bool). `ftruncate` gave the file a size without
+   space, so on a full disk the mapped writes were lost at write-back (macOS) or crashed with
+   SIGBUS (Linux). Not upstream as of `2b6a697`.
+
+The C++ sources are otherwise unchanged. `scripts/update-hoshidicts.sh` replaces every C++ file, so
+it drops patches 4 and up (patch 6 includes `hoshidicts_c.h`, which the Swift wrapper calls): after an update, check whether the new commit has its own fix for each
+and re-apply the ones it doesn't (`git diff` of this folder before the update shows them).
 
 ## Updating
 `scripts/update-hoshidicts.sh [<Hachidori version>]` copies the engine of that release (default: the

@@ -19,6 +19,7 @@
 #include <fstream>
 #include <functional>
 #include <future>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <stdexcept>
@@ -164,7 +165,18 @@ struct ProcessedFile {
   // (prefix hash, code point length) of every expression or reading longer
   // than scan_index::long_key_min_codepoints; see scan_index.hpp.
   std::vector<std::pair<uint64_t, uint16_t>> long_keys;
+  // Local patch (VENDORED.md): rows left out because a field is longer than
+  // its length prefix holds, and whether the bank could not be read at all.
+  size_t skipped = 0;
+  bool unreadable = false;
 };
+
+// Whether a field's length fits the record's length prefix of type T; a longer
+// one would wrap the prefix and misplace every field after it.
+template <typename T>
+bool fits(size_t size) {
+  return size <= static_cast<size_t>(std::numeric_limits<T>::max());
+}
 
 void note_long_key(std::vector<std::pair<uint64_t, uint16_t>>& long_keys, std::string_view key) {
   // Keys are bounded by the uint16_t length prefix of the record, so the code
@@ -422,12 +434,9 @@ void write_form_of(std::vector<char>& out, yomitan_parser::FormOfKind kind) {
 
 ProcessedFile process_term_bank(std::string content, const ZSTD_CDict* cdict) {
   ProcessedFile processed;
-  if (content.empty()) {
-    return processed;
-  }
-
   std::vector<Term> out;
-  if (!yomitan_parser::parse_term_bank(content, out)) {
+  if (content.empty() || !yomitan_parser::parse_term_bank(content, out)) {
+    processed.unreadable = true;
     return processed;
   }
 
@@ -444,6 +453,14 @@ ProcessedFile process_term_bank(std::string content, const ZSTD_CDict* cdict) {
   processed.data.reserve(content.size() / 4);
   processed.offsets.reserve(out.size() * 2);
   for (auto& term : out) {
+    std::string_view expr = term.expression;
+    std::string_view reading = term.reading.empty() ? expr : term.reading;
+    std::string_view definition_tags = term.definition_tags.value_or("");
+    if (!fits<uint16_t>(expr.size()) || !fits<uint16_t>(reading.size()) || !fits<uint8_t>(definition_tags.size()) ||
+        !fits<uint8_t>(term.rules.size()) || !fits<uint8_t>(term.term_tags.size())) {
+      processed.skipped++;
+      continue;
+    }
     const std::string_view glossary = term.glossary.str;
     uint64_t glossary_hash = XXH3_64bits(glossary.data(), glossary.size());
     auto [it, inserted] = processed.glossaries.try_emplace(glossary_hash);
@@ -463,9 +480,6 @@ ProcessedFile process_term_bank(std::string content, const ZSTD_CDict* cdict) {
 
     uint64_t offset = processed.data.size();
     uint32_t blob_size = it->second.size;
-    std::string_view expr = term.expression;
-    std::string_view reading = term.reading.empty() ? expr : term.reading;
-    std::string_view definition_tags = term.definition_tags.value_or("");
 
     write_val<uint8_t>(processed.data, 0);
     write_val<uint16_t>(processed.data, expr.size());
@@ -510,12 +524,9 @@ ProcessedFile process_term_bank(std::string content, const ZSTD_CDict* cdict) {
 // a kanji) keeps a kanji's frequency from answering a term with the same text.
 ProcessedFile process_meta_bank(std::string content, uint8_t record_type) {
   ProcessedFile processed;
-  if (content.empty()) {
-    return processed;
-  }
-
   std::vector<Meta> out;
-  if (!yomitan_parser::parse_meta_bank(content, out)) {
+  if (content.empty() || !yomitan_parser::parse_meta_bank(content, out)) {
+    processed.unreadable = true;
     return processed;
   }
 
@@ -528,6 +539,10 @@ ProcessedFile process_meta_bank(std::string content, uint8_t record_type) {
     std::string_view expr = meta.expression;
     std::string_view mode = meta.mode;
     std::string_view data = meta.data.str;
+    if (!fits<uint16_t>(expr.size()) || !fits<uint8_t>(mode.size()) || !fits<uint32_t>(data.size())) {
+      processed.skipped++;
+      continue;
+    }
 
     write_val<uint8_t>(processed.data, record_type);
     write_val<uint16_t>(processed.data, expr.size());
@@ -548,12 +563,9 @@ ProcessedFile process_meta_bank(std::string content, uint8_t record_type) {
 
 ProcessedFile process_kanji_bank(std::string content) {
   ProcessedFile processed;
-  if (content.empty()) {
-    return processed;
-  }
-
   std::vector<Kanji> out;
-  if (!yomitan_parser::parse_kanji_bank(content, out)) {
+  if (content.empty() || !yomitan_parser::parse_kanji_bank(content, out)) {
+    processed.unreadable = true;
     return processed;
   }
 
@@ -565,6 +577,19 @@ ProcessedFile process_kanji_bank(std::string content) {
     std::string_view onyomi = kanji.onyomi;
     std::string_view kunyomi = kanji.kunyomi;
     std::string_view tags = kanji.tags;
+    bool fields_fit = fits<uint8_t>(character.size()) && fits<uint16_t>(onyomi.size()) &&
+                      fits<uint16_t>(kunyomi.size()) && fits<uint16_t>(tags.size()) &&
+                      fits<uint16_t>(kanji.definitions.size()) && fits<uint16_t>(kanji.stats.size());
+    for (auto& def : kanji.definitions) {
+      fields_fit = fields_fit && fits<uint16_t>(def.size());
+    }
+    for (auto& [k, v] : kanji.stats) {
+      fields_fit = fields_fit && fits<uint16_t>(k.size()) && fits<uint16_t>(v.size());
+    }
+    if (!fields_fit) {
+      processed.skipped++;
+      continue;
+    }
 
     write_val<uint8_t>(processed.data, 2);
     write_val<uint8_t>(processed.data, character.size());
@@ -690,6 +715,8 @@ void write_terms(std::ofstream& file, std::vector<std::pair<uint64_t, uint64_t>>
 
   ankerl::unordered_dense::map<uint64_t, uint64_t> glossaries;
   auto write_processed = [&](ProcessedFile&& processed) {
+    result.warnings.skippedEntries += processed.skipped;
+    result.warnings.unreadableBanks += processed.unreadable ? 1 : 0;
     if (processed.data.empty()) {
       return;
     }
@@ -896,11 +923,13 @@ void write_scan_index(const std::filesystem::path& dict_path, const LongKeyIndex
   std::ofstream file(dict_path / scan_index::file_name, std::ios::binary);
   setup_stream_exceptions(file);
   file.write(out.data(), static_cast<std::streamsize>(out.size()));
+  file.close();
 }
 
 void write_meta(std::ofstream& file, std::vector<std::pair<uint64_t, uint64_t>>& offsets,
                 const DictionarySource& source, const std::vector<int>& files, uint8_t record_type,
-                uint64_t& write_offset, SummaryMetaCount& counts, bool low_ram, WorkerPool& pool) {
+                uint64_t& write_offset, SummaryMetaCount& counts, ImportWarnings& warnings, bool low_ram,
+                WorkerPool& pool) {
   if (files.empty()) {
     return;
   }
@@ -908,6 +937,8 @@ void write_meta(std::ofstream& file, std::vector<std::pair<uint64_t, uint64_t>>&
   const size_t max_threads = max_import_threads(low_ram);
   std::deque<std::future<ProcessedFile>> threads;
   auto write_processed = [&](ProcessedFile&& processed) {
+    warnings.skippedEntries += processed.skipped;
+    warnings.unreadableBanks += processed.unreadable ? 1 : 0;
     if (processed.data.empty()) {
       return;
     }
@@ -951,6 +982,8 @@ void write_kanji(std::ofstream& file, std::vector<std::pair<uint64_t, uint64_t>>
   const size_t max_threads = max_import_threads(low_ram);
   std::deque<std::future<ProcessedFile>> threads;
   auto write_processed = [&](ProcessedFile&& processed) {
+    result.warnings.skippedEntries += processed.skipped;
+    result.warnings.unreadableBanks += processed.unreadable ? 1 : 0;
     if (processed.data.empty()) {
       return;
     }
@@ -1060,6 +1093,8 @@ size_t write_media(const std::filesystem::path& path, const DictionarySource& so
   }
 
   media_idx.write(index_buf.data(), static_cast<std::streamsize>(index_buf.size()));
+  media.close();
+  media_idx.close();
   return media_count;
 }
 }
@@ -1125,26 +1160,29 @@ ImportResult dictionary_importer::import(const std::string& source_path, const s
       std::ofstream dict_file(dict_path / "dict.zstd", std::ios::binary);
       setup_stream_exceptions(dict_file);
       dict_file.write(zstd_dict.data(), static_cast<std::streamsize>(zstd_dict.size()));
+      dict_file.close();
     }
-
-    // The trainer has joined its own threads by now, so the pool plus this
-    // thread is the whole budget.
-    const size_t pool_threads = max_import_threads(low_ram);
-    WorkerPool pool(pool_threads);
 
     std::ofstream blobs(dict_path / "blobs.bin", std::ios::binary);
     setup_stream_exceptions(blobs);
     std::vector<std::pair<uint64_t, uint64_t>> offsets;
     uint64_t write_offset = 0;
     LongKeyIndex long_keys;
+    std::vector<std::pair<uint64_t, uint64_t>> hash_entries;
+
+    // The trainer has joined its own threads by now, so the pool plus this
+    // thread is the whole budget. Declared after everything its tasks use, so
+    // that when a write throws it is destroyed (its tasks finished) first.
+    const size_t pool_threads = max_import_threads(low_ram);
+    WorkerPool pool(pool_threads);
     write_terms(blobs, offsets, source, files.term_banks, write_offset, result, low_ram, cdict.get(), pool,
                 long_keys);
     write_scan_index(dict_path, long_keys);
-    write_meta(blobs, offsets, source, files.meta_banks, 1, write_offset, result.summary.counts.termMeta, low_ram,
-               pool);
+    write_meta(blobs, offsets, source, files.meta_banks, 1, write_offset, result.summary.counts.termMeta,
+               result.warnings, low_ram, pool);
     write_kanji(blobs, offsets, source, files.kanji_banks, write_offset, result, low_ram, pool);
     write_meta(blobs, offsets, source, files.kanji_meta_banks, 3, write_offset, result.summary.counts.kanjiMeta,
-               low_ram, pool);
+               result.warnings, low_ram, pool);
     count_unprocessed_banks(source, files, result);
     if (offsets.empty()) {
       throw std::runtime_error("empty dictionary");
@@ -1166,7 +1204,6 @@ ImportResult dictionary_importer::import(const std::string& source_path, const s
     std::future<size_t> media_thread = pool.submit(
         [&dict_path, &source, &files]() { return write_media(dict_path, source, files.media_files); });
 
-    std::vector<std::pair<uint64_t, uint64_t>> hash_entries;
     auto offset_buf = build_offset_index(offsets, write_offset, hash_entries, low_ram, pool,
                                          media_on_pool ? pool.size() - 1 : std::max<size_t>(1, pool.size()));
     std::vector<std::pair<uint64_t, uint64_t>>().swap(offsets);
@@ -1186,9 +1223,18 @@ ImportResult dictionary_importer::import(const std::string& source_path, const s
                                  [&pool](std::function<void()> task) { return pool.submit(std::move(task)); });
     }
     hash_thread.get();
+    // Closed here, not in its destructor, which would ignore an error (a full
+    // disk as the last bytes are written).
+    blobs.close();
 
     result.summary.counts.media.total = media_thread.get();
-    result.warnings = source.warnings();
+    {
+      // The source's own warnings (an MDX source's), beside the banks' counts.
+      const ImportWarnings banks = result.warnings;
+      result.warnings = source.warnings();
+      result.warnings.skippedEntries = banks.skippedEntries;
+      result.warnings.unreadableBanks = banks.unreadableBanks;
+    }
 
     std::string summary_json;
     // A stylesheet or description can hold control characters (a DOS Ctrl-Z
@@ -1202,8 +1248,11 @@ ImportResult dictionary_importer::import(const std::string& source_path, const s
     std::ofstream index_file(dict_path / "index.json", std::ios::binary);
     setup_stream_exceptions(index_file);
     index_file.write(summary_json.data(), static_cast<std::streamsize>(summary_json.size()));
+    index_file.close();
 
     std::ofstream sui(dict_path / (zstd_dict.empty() ? ".hoshidicts_5" : ".hoshidicts_6"), std::ios::binary);
+    setup_stream_exceptions(sui);
+    sui.close();
     result.success = true;
   } catch (const std::exception& e) {
     result.success = false;
