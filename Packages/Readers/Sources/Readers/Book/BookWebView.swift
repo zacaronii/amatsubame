@@ -118,6 +118,10 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     init(folder: URL, fonts: BookFontLibrary? = nil) {
         let configuration = WKWebViewConfiguration()
+        // A book's own scripts don't run: they could post the reader's messages (turns, links,
+        // taps) or reach the internet. The reader's scripts (user scripts, evaluateJavaScript and
+        // the listeners they add) still do.
+        configuration.defaultWebpagePreferences.allowsContentJavaScript = false
         configuration.setURLSchemeHandler(BookSchemeHandler(folder: folder, fonts: fonts), forURLScheme: BookSchemeHandler.scheme)
         let content = configuration.userContentController
         let style = Self.resource("book", "css")
