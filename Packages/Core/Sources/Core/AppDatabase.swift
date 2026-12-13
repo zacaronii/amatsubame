@@ -1247,6 +1247,25 @@ public final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v78_reader_namespace") { db in
+            // Yomu: one Kavita server's local data active at a time, others set aside
+            // (`ReaderNamespace`). What's there now is the signed-in account's, or, signed out,
+            // the last one known's; with neither it's unclaimed, asked about at the next sign-in.
+            try ReaderNamespace.createTables(db)
+            let row = try Row.fetchOne(db, sql: "SELECT baseURL, username, userId, identityKey FROM serverAccount WHERE kind = 'kavita'")
+            var identity: String? = row?["identityKey"]
+            if identity == nil, let row, let url = URL(string: row["baseURL"] ?? ""), url.scheme != nil {
+                identity = ReaderMarkStore.addressKey(ServerAccount(kind: .kavita, baseURL: url, username: row["username"], userId: row["userId"]))
+            }
+            if identity == nil {
+                identity = try String.fetchOne(db, sql: "SELECT identityKey FROM knownAccount WHERE kind = 'kavita' ORDER BY updatedAt DESC LIMIT 1")
+            }
+            if let identity {
+                let label = identity.lastIndex(of: "#").flatMap { URL(string: String(identity[..<$0]))?.host() } ?? ""
+                try ReaderNamespace.claim(identity, label: label, db)
+            }
+        }
+
         return migrator
     }
 }

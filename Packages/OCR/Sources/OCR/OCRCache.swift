@@ -31,7 +31,11 @@ public struct OCRCache: Sendable {
     public func store(_ result: OCRPage, chapterId: Int, page: Int) throws {
         let record = OCRPageRecord(chapterId: chapterId, page: page, modelVersion: modelVersion,
                                    result: try JSONEncoder().encode(result), createdAt: Date())
-        try database.writer.write { try record.save($0) }
+        let started = ReaderNamespace.workGeneration
+        try database.writer.write { db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
+            try record.save(db)
+        }
     }
 
     /// Results from older model versions are useless once the models change.

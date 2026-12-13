@@ -8,6 +8,9 @@ import SwiftUI
 struct DownloadedVolumesView: View {
     @Environment(AppEnvironment.self) private var environment
     @State private var confirmsDelete: DownloadGroup?
+    @State private var otherServers: [ReaderNamespace.Archived] = []
+    @State private var otherSizes: [String: Int64] = [:]
+    @State private var confirmsRemoveServer: ReaderNamespace.Archived?
 
     private var downloader: VolumeDownloader { environment.downloader }
     private var all: [DownloadRecord] { downloader.records.values.sorted { $0.createdAt < $1.createdAt } }
@@ -38,6 +41,26 @@ struct DownloadedVolumesView: View {
                     }
                 }
             }
+            if !otherServers.isEmpty {
+                // Other Kavita servers this device has used: what's kept for them, until removed.
+                Section {
+                    ForEach(otherServers) { server in
+                        HStack {
+                            VStack(alignment: .leading) {
+                                Text(server.label.isEmpty ? "From Before" : server.label)
+                                Text(otherServerDetail(server)).font(.caption).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Button("Remove", role: .destructive) { confirmsRemoveServer = server }
+                                .buttonStyle(.borderless)
+                        }
+                    }
+                } header: {
+                    Text("Other Kavita Servers")
+                } footer: {
+                    Text("Downloads, reading places and settings kept from servers you've signed out of or switched away from. They come back when you sign in there again.")
+                }
+            }
             ForEach(groups) { group in
                 Section {
                     ForEach(group.downloads) { record in
@@ -54,6 +77,14 @@ struct DownloadedVolumesView: View {
             }
         }
         .navigationTitle("Downloaded")
+        .task { await loadOtherServers() }
+        .confirmationDialog("Remove what's kept for \(confirmsRemoveServer.map { $0.label.isEmpty ? "the earlier books" : $0.label } ?? "")?",
+                            isPresented: Binding(get: { confirmsRemoveServer != nil }, set: { if !$0 { confirmsRemoveServer = nil } }),
+                            titleVisibility: .visible) {
+            Button("Remove Downloads and Places", role: .destructive) {
+                if let server = confirmsRemoveServer { Task { await removeOtherServer(server) } }
+            }
+        }
         .confirmationDialog("Remove every downloaded volume of \(confirmsDelete?.seriesTitle ?? "")?",
                             isPresented: Binding(get: { confirmsDelete != nil }, set: { if !$0 { confirmsDelete = nil } }),
                             titleVisibility: .visible) {
@@ -62,6 +93,26 @@ struct DownloadedVolumesView: View {
                 Task { for record in records { await downloader.delete(record) } }
             }
         }
+    }
+
+    private func otherServerDetail(_ server: ReaderNamespace.Archived) -> String {
+        let size = otherSizes[server.serverKey].map { ByteCountFormatter.string(fromByteCount: $0, countStyle: .file) } ?? "…"
+        return server.downloads == 1 ? "1 downloaded volume · \(size)" : "\(server.downloads) downloaded volumes · \(size)"
+    }
+
+    private func loadOtherServers() async {
+        otherServers = (try? await environment.database.reader.read { try ReaderNamespace.archived($0) }) ?? []
+        let base = environment.storageBase
+        for server in otherServers {
+            otherSizes[server.serverKey] = await Task.detached { ReaderStorageFolders.size(base: base, folder: server.folder) }.value
+        }
+    }
+
+    private func removeOtherServer(_ server: ReaderNamespace.Archived) async {
+        guard let folder = try? await environment.database.writer.write({ try ReaderNamespace.remove(server.serverKey, $0) }) else { return }
+        let base = environment.storageBase
+        await Task.detached { ReaderStorageFolders.remove(base: base, folder: folder) }.value
+        await loadOtherServers()
     }
 
     private func header(_ group: DownloadGroup) -> some View {
@@ -102,5 +153,31 @@ extension DownloadRecord {
         var record = self
         record.detail = [detail, "Automatic"].compactMap(\.self).filter { !$0.isEmpty }.joined(separator: " · ")
         return record
+    }
+}
+
+/// A Kavita server's files in the reader storage: its `Pages` and `Books` (the first server's
+/// root is the storage folder itself, which also holds other servers' roots and the fonts).
+nonisolated enum ReaderStorageFolders {
+    static func folders(base: URL, folder: String) -> [URL] {
+        let root = folder.isEmpty ? base : base.appending(path: folder)
+        return [root.appending(path: "Pages"), root.appending(path: "Books")]
+    }
+
+    static func size(base: URL, folder: String) -> Int64 {
+        folders(base: base, folder: folder).reduce(0) { total, url in
+            let files = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.fileSizeKey])
+            var bytes: Int64 = 0
+            while let file = files?.nextObject() as? URL {
+                bytes += Int64((try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            }
+            return total + bytes
+        }
+    }
+
+    static func remove(base: URL, folder: String) {
+        for url in folders(base: base, folder: folder) { try? FileManager.default.removeItem(at: url) }
+        // A server's own root (not the storage folder) goes with them.
+        if !folder.isEmpty { try? FileManager.default.removeItem(at: base.appending(path: folder)) }
     }
 }

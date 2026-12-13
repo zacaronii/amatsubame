@@ -65,7 +65,9 @@ public struct BookLengths: Sendable {
 
     /// Saves a count; one counted from the book keeps Kavita's word count from an earlier one.
     public func save(_ length: BookLength) throws {
+        let started = ReaderNamespace.workGeneration
         try database.writer.write { db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
             var length = length
             if length.kavitaWordCount == nil, let old = try BookLength.fetchOne(db, key: length.chapterId), old.sections == length.sections {
                 length.kavitaWordCount = old.kavitaWordCount

@@ -10,7 +10,10 @@ import Testing
             try String.fetchAll(db, sql: "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'grdb_%'")
         }
         // FTS5's own shadow tables (transcriptLine_data, audioSentenceSearch_idx, …) aren't ours to list.
-        #expect(Set(tables.filter { !$0.hasPrefix("transcriptLine_") && !$0.hasPrefix("audioSentenceSearch_") }) == [
+        // Yomu's set-aside servers: an archive per swapped table (`ReaderNamespaceTests` checks their columns).
+        #expect(Set(tables.filter { $0.hasPrefix("archive_") }) == Set(ReaderNamespace.swappedTables.map { "archive_\($0)" }))
+        #expect(Set(tables.filter { !$0.hasPrefix("transcriptLine_") && !$0.hasPrefix("audioSentenceSearch_") && !$0.hasPrefix("archive_") }) == [
+            "readerNamespace", "readerRoot",
             "serverAccount", "knownAccount", "outboxJob", "outboxMedia", "outboxHeld",
             "kavitaLibrary", "kavitaSeries", "kavitaVolume", "kavitaChapter", "jellyfinItem",
             "kavitaReadingProgress", "mangaReaderSettings", "pageCache",

@@ -271,3 +271,23 @@ final class FakePageSource: MangaPageSource {
     }
 }
 
+
+/// A reader still open when Yomu switches to another Kavita server (or account) writes neither
+/// its place nor its progress job: they'd land in the other one's.
+@MainActor @Suite struct ReaderAfterASwitchTests {
+    @Test func aReaderOpenAcrossASwitchRecordsNothing() async throws {
+        let database = try AppDatabase.inMemory()
+        try await database.writer.write { db in try ReaderNamespace.claim("https://home.example#ann", label: "home.example", db) }
+        let outbox = OutboxStore(database: database)
+        let recorder = ReadingProgressRecorder(
+            chapter: ReaderChapter(chapterId: 7, volumeId: 7, seriesId: 3, libraryId: 1, pages: 20, title: "1", seriesTitle: "S"),
+            progressStore: ReadingProgressStore(database: database), outbox: outbox, syncNow: {})
+        recorder.record(page: 3)
+        try await database.writer.write { db in try ReaderNamespace.switchTo("https://friend.example#carl", label: "friend.example", db) }
+        recorder.flush()
+        recorder.record(page: 4)
+        recorder.flush()
+        #expect(try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM kavitaReadingProgress") } == 0)
+        #expect(try outbox.jobs(states: [.pending]).isEmpty)
+    }
+}

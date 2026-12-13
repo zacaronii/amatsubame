@@ -63,11 +63,21 @@ public struct KavitaLibraryRepository: Sendable {
 
     // MARK: Refresh
 
+    /// The namespace generation now (or the one the current work began under).
+    private func currentGeneration() async -> Int? {
+        if let tagged = ReaderNamespace.workGeneration { return tagged }
+        return try? await database.reader.read { try ReaderNamespace.active($0).generation }
+    }
+
     @discardableResult
     public func refreshLibraries(using client: KavitaClient) async throws -> [KavitaLibrary] {
+        // The server's answer is for the generation asked under: after a switch it's not written.
+        let asked = await currentGeneration()
         let fetched = try await client.libraries()
-        let now = now()
+        let now = now(), started = asked
         try await database.writer.write { db in
+            // A server switched away from meanwhile: its answer isn't this one's.
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
             let ids = fetched.map(\.0.id)
             _ = try KavitaLibraryRecord.filter(!ids.contains(Column("id"))).deleteAll(db)
             for (library, raw) in fetched {
@@ -80,6 +90,7 @@ public struct KavitaLibraryRepository: Sendable {
     /// Fetches every page of a library's series and replaces the cached list.
     @discardableResult
     public func refreshSeries(libraryId: Int, using client: KavitaClient) async throws -> [KavitaSeries] {
+        let asked = await currentGeneration()
         var all: [(KavitaSeries, raw: Data)] = []
         var page = 1
         while true {
@@ -88,8 +99,9 @@ public struct KavitaLibraryRepository: Sendable {
             guard result.hasMore, !result.items.isEmpty else { break }
             page += 1
         }
-        let now = now()
+        let now = now(), started = asked
         try await database.writer.write { [all] db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
             let ids = all.map(\.0.id)
             _ = try KavitaSeriesRecord
                 .filter(Column("libraryId") == libraryId && !ids.contains(Column("id")))
@@ -103,9 +115,12 @@ public struct KavitaLibraryRepository: Sendable {
 
     @discardableResult
     public func refreshVolumes(seriesId: Int, using client: KavitaClient) async throws -> [KavitaVolume] {
+        // The server's answer is for the generation asked under: after a switch it's not written.
+        let asked = await currentGeneration()
         let fetched = try await client.volumes(seriesId: seriesId)
-        let now = now()
+        let now = now(), started = asked
         try await database.writer.write { db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
             // Chapters cascade from their volume.
             _ = try KavitaVolumeRecord.filter(Column("seriesId") == seriesId).deleteAll(db)
             guard try KavitaSeriesRecord.exists(db, key: seriesId) else { return }
@@ -134,8 +149,9 @@ public struct KavitaLibraryRepository: Sendable {
 
     /// Caches series seen outside a library listing (e.g. On Deck) so detail screens work offline.
     public func remember(_ series: [(KavitaSeries, raw: Data)]) throws {
-        let now = now()
+        let now = now(), started = ReaderNamespace.workGeneration
         try database.writer.write { db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
             for (item, raw) in series where try KavitaLibraryRecord.exists(db, key: item.libraryId) {
                 try Self.seriesRecord(item, raw: raw, fetchedAt: now).save(db)
             }

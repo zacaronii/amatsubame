@@ -93,7 +93,7 @@ final class VolumeDownloader {
         continuation.yield()
         for await _ in signals {
             while let next = try? store.nextQueued(kind: .kavitaChapter) {
-                await process(next)
+                await tagged { await process(next) }
                 if connectionTrouble { await waitToRetry() }
             }
         }
@@ -236,6 +236,13 @@ final class VolumeDownloader {
         }
     }
 
+    /// Runs one volume's work tagged with the active server's generation: if Yomu switches to
+    /// another Kavita server meanwhile, what it would still write (pages, progress, text) is dropped.
+    private func tagged(_ work: () async -> Void) async {
+        guard let generation = try? await database.reader.read({ try ReaderNamespace.active($0).generation }) else { return await work() }
+        await ReaderNamespace.run(generation: generation, work)
+    }
+
     /// Reads the text of downloaded volumes still waiting for it, oldest first, alongside
     /// new downloads. Woken when a volume's pages are in.
     private func readTextOfDownloads() async {
@@ -247,7 +254,7 @@ final class VolumeDownloader {
             while let next = nextTextPending() {
                 guard let id = next.id, let chapterId = Int(next.itemKey), var extra = Self.extra(next) else { break }
                 stopped.remove(id)
-                await readText(id: id, chapterId: chapterId, count: extra.pages)
+                await tagged { await readText(id: id, chapterId: chapterId, count: extra.pages) }
                 activity[id] = nil
                 // Turned off meanwhile: leave the rest for later. Deleted: on to the next.
                 guard DownloadSettings.load(database).readsDownloadedPages else { break }

@@ -74,6 +74,23 @@ import Testing
 
     func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module) }
 
+    /// Yomu switched to another Kavita server while the libraries were being fetched: the old
+    /// server's answer isn't written into the new one's library.
+    @Test func anAnswerAfterASwitchIsntCached() async throws {
+        let database = try AppDatabase.inMemory()
+        try await database.writer.write { db in try ReaderNamespace.claim("https://home.example#ann", label: "home.example", db) }
+        let repository = KavitaLibraryRepository(database: database)
+        let libraries = try fixture("libraries.json")
+        let transport = StubTransport { _ in
+            // The switch happens while the request is out.
+            try database.writer.write { db in try ReaderNamespace.switchTo("https://friend.example#carl", label: "friend.example", db) }
+            return (200, libraries)
+        }
+        let client = KavitaClient(baseURL: base, authKey: "k", http: HTTPClient(transport: transport))
+        try await repository.refreshLibraries(using: client)
+        #expect(try repository.cachedLibraries().isEmpty)
+    }
+
     @Test func refreshCachesLibrariesSeriesAndVolumes() async throws {
         let repository = KavitaLibraryRepository(database: try AppDatabase.inMemory())
         let transport = StubTransport(routes: [

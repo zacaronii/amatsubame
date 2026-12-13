@@ -18,6 +18,10 @@ import Readers
 final class AppEnvironment {
     let common: CommonEnvironment
     let pageCache: PageCacheStore
+    /// The reader storage folder, and the active Kavita server's root in it (`ReaderNamespace`):
+    /// the first server's is the folder itself, others' `Servers/<key>`.
+    let storageBase: URL
+    let storageRoot: StorageRoot
     let pages: MangaPageRepository
     let kavitaLibrary: KavitaLibraryRepository
     /// Bookmarks and highlights (kept on Kavita).
@@ -189,13 +193,16 @@ final class AppEnvironment {
         listenProgress = WatchProgressStore(database: database)
         readingProgress = ReadingProgressStore(database: database)
         readerSettings = MangaReaderSettingsStore(database: database)
-        pageCache = PageCacheStore(database: database, directory: cacheDirectory.appending(path: "Pages"))
+        storageBase = cacheDirectory
+        let activeFolder = (try? database.reader.read { try ReaderNamespace.active($0).folder }) ?? ""
+        storageRoot = StorageRoot(activeFolder.isEmpty ? cacheDirectory : cacheDirectory.appending(path: activeFolder))
+        pageCache = PageCacheStore(database: database, root: storageRoot)
         ocrModels = OCRModelStore(directory: ocrModelDirectory)
         ocr = OCRService(cache: OCRCache(database: database), storeDirectory: ocrModelDirectory)
 
         let makeKavita = Self.kavitaClientFactory(accounts: common.accounts, secrets: secrets, http: http)
         pages = MangaPageRepository(cache: pageCache) { (try? makeKavita()).flatMap { $0 }.map(KavitaPageSource.init) }
-        books = BookRepository(directory: cacheDirectory.appending(path: "Books")) { chapterId in
+        books = BookRepository(root: storageRoot) { chapterId in
             guard let client = try makeKavita() else { throw BookRepository.BookError.unavailable }
             return try await client.downloadChapter(chapterId: chapterId)
         }
@@ -378,6 +385,7 @@ final class AppEnvironment {
         async let hidden: Void = observeHiddenLibraries()
         async let downloads: Void = downloader.start()
         async let downloadSettings: Void = observeDownloadSettings()
+        async let server: Void = followKavitaAccount()
         #if DEBUG
         queueDebugDownloads()
         // READER_TAB=stats (or library, dictionary, settings; "search" still works) opens on that tab (live checks).
@@ -385,7 +393,35 @@ final class AppEnvironment {
         if let tab = tabName.flatMap(AppTab.init(rawValue:)) { selectedTab = tab }
         #endif
         autoDownloads.schedule(after: 5)
-        _ = await (common, hidden, downloads, downloadSettings)
+        _ = await (common, hidden, downloads, downloadSettings, server)
+    }
+
+    /// Another Kavita server (or account) signed in to: its local data becomes the active one
+    /// (`ReaderNamespace.switchTo`), the last one's set aside, and the files' root follows.
+    /// Signing out changes nothing; signing in again finds everything as it was.
+    private func followKavitaAccount() async {
+        do {
+            for try await accounts in common.accounts.observeAll() {
+                guard let account = accounts[.kavita] else { continue }
+                try await follow(account)
+            }
+        } catch {}
+    }
+
+    func follow(_ account: ServerAccount) async throws {
+        let identity = ReaderMarkStore.accountKey(account), label = account.baseURL.host() ?? account.baseURL.absoluteString
+        let next = try await database.writer.write { db -> ReaderNamespace.Active? in
+            let active = try ReaderNamespace.active(db)
+            if active.progressKey == identity { return nil }
+            // Nothing from before to ask about: this account's from now on.
+            if active.serverKey == nil, try !ReaderNamespace.hasData(db) {
+                try ReaderNamespace.claim(identity, label: label, db)
+                return try ReaderNamespace.active(db)
+            }
+            return try ReaderNamespace.switchTo(identity, label: label, db)
+        }
+        guard let next else { return }
+        storageRoot.set(next.folder.isEmpty ? storageBase : storageBase.appending(path: next.folder))
     }
 
     /// Turning "Read Text on Downloaded Pages" back on picks up volumes still waiting for it.
