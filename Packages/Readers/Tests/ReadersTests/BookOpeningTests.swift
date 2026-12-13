@@ -83,4 +83,83 @@ import WebKit
         try await release(controller)
         #expect(try await waitUntilReady({ positions > shown }, seconds: 5), "laid out again once it arrived")
     }
+
+    /// A section whose text is in <div>s (no paragraph to name), with a picture at its start.
+    func divSection(tag: String = "div") async throws -> BookWebController {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "book-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let lines = (1...80).map { $0 == 40 ? "<\(tag)><span id=\"m\">印</span>第\($0)行の文です。続きの文もあります。</\(tag)>" : "<\(tag)>第\($0)行の文です。続きの文もあります。</\(tag)>" }.joined()
+        try Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head><body>\(lines)</body></html>
+            """.utf8).write(to: folder.appending(path: "s.xhtml"))
+        let controller = BookWebController(folder: folder)
+        controller.webView.frame = CGRect(x: 0, y: 0, width: 600, height: 400)
+        let url = try #require(BookSchemeHandler.url(chapterId: 1, path: "s.xhtml"))
+        #expect(await controller.loadAndWait(url))
+        return controller
+    }
+
+    /// The held picture, placed at the section's start, arrives 300 points tall.
+    func arrive(_ controller: BookWebController) async throws {
+        _ = try await controller.webView.evaluateJavaScript("""
+            (() => { const img = document.getElementById('held');
+              document.body.insertBefore(img, document.body.firstChild);
+              img.style.cssText = 'display: block; width: 50px; height: 300px';
+              img.dispatchEvent(new Event('load')); return true; })()
+            """)
+    }
+
+    /// A late picture lays the section out again on the same text, even with nothing but <div>s
+    /// to name the place; that report is the page's, not the reader's, so it isn't recorded.
+    @Test func aLatePictureKeepsThePlaceInPagedText() async throws {
+        let controller = try await divSection()
+        var positions: [(characters: Int, relaid: Bool)] = []
+        var ready = false
+        controller.onEvent = { event in
+            if event == .ready { ready = true }
+            if case let .position(_, _, _, _, characters, _, _, _, _, relaid) = event { positions.append((characters, relaid)) }
+        }
+        try await openWithAHeldPicture(controller, settings: "{layout: 'paged', writingMode: 'horizontal', fontSize: 20}")
+        #expect(try await waitUntilReady({ ready }, seconds: 10))
+        _ = try await controller.webView.evaluateJavaScript("for (let i = 0; i < 4; i++) window.bookReader.next(); true")
+        let place = try #require(positions.last).characters
+        #expect(place > 0, "turned into the section")
+        let count = positions.count
+        try await arrive(controller)
+        #expect(try await waitUntilReady({ positions.count > count }, seconds: 5), "laid out again")
+        // The page shown holds the same character (its new start may be a little before it).
+        let shown = try #require(positions.last).characters
+        let onePage = positions[1].characters - positions[0].characters
+        #expect(shown <= place && place - shown < onePage, "the same text: \(positions)")
+        #expect(positions.last?.relaid == true, "the page's own report")
+    }
+
+    /// Scrolling: a picture arriving above the place doesn't move the text being read, mid-scroll
+    /// (it went back to where the scroll last settled) or settled; and keeping the text in place
+    /// isn't recorded as reading.
+    @Test(arguments: [("div", true), ("p", true), ("p", false)])
+    func aLatePictureKeepsThePlaceWhileScrolling(tag: String, midScroll: Bool) async throws {
+        let controller = try await divSection(tag: tag)
+        var ready = false
+        var recorded = 0
+        controller.onEvent = { event in
+            if event == .ready { ready = true }
+            if case let .position(_, _, _, _, _, _, _, _, _, relaid) = event, !relaid { recorded += 1 }
+        }
+        try await openWithAHeldPicture(controller, settings: "{layout: 'scroll', writingMode: 'horizontal', fontSize: 20}")
+        #expect(try await waitUntilReady({ ready }, seconds: 10))
+        _ = try await controller.webView.evaluateJavaScript("window.scrollTo(0, 300); true")
+        try await Task.sleep(for: .milliseconds(500))
+        _ = try await controller.webView.evaluateJavaScript("window.scrollTo(0, 600); true")
+        if !midScroll { try await Task.sleep(for: .milliseconds(500)) }
+        let top = { try await controller.webView.evaluateJavaScript("document.getElementById('m').getBoundingClientRect().top") as? Double ?? -1 }
+        let before = try await top()
+        let reports = recorded
+        try await arrive(controller)
+        try await Task.sleep(for: .milliseconds(700))
+        let after = try await top()
+        #expect(abs(after - before) < 2, "moved from \(before) to \(after)")
+        if !midScroll { #expect(recorded == reports, "nothing recorded for it \(recorded) \(reports)") }
+    }
 }

@@ -316,7 +316,7 @@
     state.place = {xpath, fraction: total ? before / total : null};
     post({kind: 'position', page: state.page, pages: state.pages.length, xpath, vertical: state.vertical,
           moved: state.moved || state.settings.layout === 'scroll' && (scrolledByUser || autoSpeed > 0),
-          characters: before, total, atEnd: atEnd(), section: state.settings.section});
+          characters: before, total, atEnd: atEnd(), section: state.settings.section, relaid: relaying});
   }
 
   /// The section's end is on screen: its last page (or spread) when paging, scrolled to within a
@@ -448,14 +448,79 @@
 
   /// How long opening waits for the section's pictures, in milliseconds.
   const pictureWait = 1500;
-  /// A picture that arrived after the section opened: lay out again where the reader is
-  /// (several arriving together lay out once).
+  /// A picture that arrived after the section opened. Paging: lay out again on the text the
+  /// reader is on (the place's character count, so a book with nothing but <div>s keeps it too;
+  /// several arriving together lay out once). Scrolling: nothing to paginate, the text on screen
+  /// is kept where it was. Either way it's the page moving, not the reader: what it reports is
+  /// marked `relaid`, which Swift shows but never records.
   let lateTimer;
   function lateLayout() {
+    if (state.settings.layout !== 'paged') {
+      keepScrollAnchor();
+      return;
+    }
     clearTimeout(lateTimer);
     lateTimer = setTimeout(() => {
-      if (state.pages.length) relayout(state.place ?? {xpath: currentXPath(), fraction: null});
+      if (!state.pages.length) return;
+      relaying = true;
+      try { relayout(state.place ?? {xpath: currentXPath(), fraction: null}); } finally { relaying = false; }
     }, 50);
+  }
+
+  /// True while the page lays itself out again (not the reader moving): reports say `relaid`.
+  let relaying = false;
+
+  // The Scroll layout's anchor: the first character on screen and how far it was from the
+  // screen's start edge, taken at every scroll (the reader's or auto-scroll's). A picture
+  // arriving above it pushes the text along; scrolling by as much puts it back.
+  // `anchorScrollUntil`: scrolls until then are the page's (keeping the anchor, or WebKit's own
+  // scroll anchoring as the picture pushes the text), not the reader's.
+  let scrollAnchor = null, anchorScrollUntil = 0;
+
+  /// Where a character is along the reading axis, from the screen's start edge (nil: not laid out).
+  function anchorPosition(node, offset) {
+    const range = document.createRange();
+    const end = Math.min(offset + 1, node.length);
+    range.setStart(node, Math.max(0, end - 1));
+    range.setEnd(node, end);
+    const rect = range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return null;
+    return state.vertical ? window.innerWidth - rect.right : rect.top;
+  }
+
+  /// The first text on screen: probed from the start edge's corner (a few lines in, in case the
+  /// first point is between lines or on a picture).
+  function firstVisibleText() {
+    const probes = [];
+    for (let along = 4; along < Math.min(contentLength(), 160); along += 12) {
+      for (let across = 8; across < 200; across += 48) {
+        probes.push(state.vertical ? [window.innerWidth - pad('right') - along, pad('top') + across]
+                                   : [pad('left') + across, pad('top') + along]);
+      }
+    }
+    for (const [x, y] of probes) {
+      const range = document.caretRangeFromPoint?.(x, y);
+      const node = range?.startContainer;
+      if (node?.nodeType !== Node.TEXT_NODE || !node.textContent.trim() || node.parentElement?.closest('rt, rp, .kb-mask')) continue;
+      const at = anchorPosition(node, range.startOffset);
+      if (at != null) return {node, offset: range.startOffset, at};
+    }
+    return null;
+  }
+
+  function takeScrollAnchor() {
+    if (state.settings.layout !== 'paged') scrollAnchor = firstVisibleText();
+  }
+
+  function keepScrollAnchor() {
+    // The scrolls this causes are the page's: not the reader's, and not reported as theirs.
+    anchorScrollUntil = performance.now() + 200;
+    const anchor = scrollAnchor;
+    if (!anchor?.node.isConnected) return;
+    const at = anchorPosition(anchor.node, anchor.offset);
+    if (at == null || Math.abs(at - anchor.at) < 1) return;
+    const delta = at - anchor.at;
+    if (state.vertical) window.scrollBy(-delta, 0); else window.scrollBy(0, delta);
   }
 
   /// Hanging indents (contents pages, lists) can push text past the top margin (the
@@ -514,6 +579,7 @@
       if (at === 'end') window.scrollTo(state.vertical ? -document.body.scrollWidth : 0, state.vertical ? 0 : document.body.scrollHeight);
       else if (at?.xpath) scrollTo(resolveXPath(at.xpath));
       else if (at?.fragment) scrollTo(document.getElementById(at.fragment));
+      takeScrollAnchor();
       report();
     }
   }
@@ -539,8 +605,10 @@
   /// its character, and taking that start as the place would move back a little more on
   /// every resize (folding and unfolding). A page turn sets a new place.
   function relayout(place) {
-    layout(place?.xpath ? place : 'start');
-    if (place?.xpath) state.place = place;
+    // A place with no element to name (text in <div>s) still has its character count.
+    const usable = place?.xpath || place?.fraction != null;
+    layout(usable ? place : 'start');
+    if (usable) state.place = place;
     placeLookupMark();
     placeReadAlongMark();
     placeUserMarks();
@@ -623,13 +691,21 @@
   // fingerScrolled: since the last scroll settled, so read-along can tell your scrolling from its own.
   let scrollTimer = null, scrolledByUser = false, fingerScrolled = false;
   ['touchmove', 'wheel', 'keydown'].forEach((type) => document.addEventListener(type, () => { scrolledByUser = fingerScrolled = true; }, {passive: true}));
+  // `readerScrolled`: since the last report, some scroll wasn't the page keeping its anchor.
+  let readerScrolled = false;
   window.addEventListener('scroll', () => {
     if (state.settings.layout === 'paged') return;
+    if (performance.now() >= anchorScrollUntil) {
+      readerScrolled = true;
+      takeScrollAnchor();
+    }
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(() => {
       if (fingerScrolled) post({kind: 'userScroll'});
       fingerScrolled = false;
-      report();
+      relaying = !readerScrolled;
+      readerScrolled = false;
+      try { report(); } finally { relaying = false; }
     }, 300);
   });
 

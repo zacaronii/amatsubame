@@ -442,7 +442,7 @@ public final class BookReaderModel {
             if let cue = readAlongCue, cue.section == spineIndex {
                 companion?.run("window.bookReader?.readAlong.show(\(cue.run), \(cue.offset), \(cue.length), false)")
             }
-        case let .position(page, pages, _, _, _, _, _, _, _):
+        case let .position(page, pages, _, _, _, _, _, _, _, _):
             // The facing page must be the one after this page, with the same page breaks: when
             // it isn't (laid out at another size, or a turn it missed), ask again, a few times.
             let wanted = sectionPage + 1
@@ -480,10 +480,11 @@ public final class BookReaderModel {
 
     func handle(_ event: BookWebEvent) {
         switch event {
-        case let .position(page, pages, xpath, vertical, characters, sectionCharacters, moved, atEnd, section):
+        case let .position(page, pages, xpath, vertical, characters, sectionCharacters, moved, atEnd, section, relaid):
             if let section, section != spineIndex { return }
             askedPlace = nil
-            if moved { hasMoved = true }
+            // The page laid itself out again (a late picture): shown, not the reader moving.
+            if moved, !relaid { hasMoved = true }
             let readBefore = charactersRead
             sectionPage = page
             sectionPages = max(pages, 1)
@@ -497,7 +498,7 @@ public final class BookReaderModel {
             reachedEnd = false
             companionRetries = 0
             syncCompanion()
-            if hasMoved {
+            if hasMoved, !relaid {
                 // The book's end, reached by reading: read (saved one past the last section), and
                 // it stays read while the reader is still in the last section (a page back).
                 if atEnd, spineIndex == sectionCount - 1 { finishedHere = true }

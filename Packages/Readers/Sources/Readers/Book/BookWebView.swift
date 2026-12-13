@@ -85,8 +85,10 @@ enum BookWebEvent: Equatable {
     /// The page shown changed: index and count within this section, and the position as Kavita's XPath.
     /// `atEnd`: the section's end is on screen (its last page or spread, or scrolled to its end).
     /// `section`: the spine index the page was loaded as (nil from a page loaded without one).
+    /// `relaid`: reported because the page laid itself out again (a late picture), not because
+    /// the reader moved: shown, never recorded.
     case position(page: Int, pages: Int, xpath: String, vertical: Bool, characters: Int, sectionCharacters: Int, moved: Bool,
-                  atEnd: Bool = false, section: Int? = nil)
+                  atEnd: Bool = false, section: Int? = nil, relaid: Bool = false)
     /// Paging went past the start or end of the section.
     case edge(forward: Bool)
     /// A character was tapped: its block's text, the character's offset, and where it is.
@@ -281,7 +283,8 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
             onEvent(.position(page: Int(number("page")), pages: Int(number("pages")), xpath: body["xpath"] as? String ?? "",
                               vertical: body["vertical"] as? Bool ?? true, characters: Int(number("characters")),
                               sectionCharacters: Int(number("total")), moved: body["moved"] as? Bool ?? false,
-                              atEnd: body["atEnd"] as? Bool ?? false, section: (body["section"] as? NSNumber)?.intValue))
+                              atEnd: body["atEnd"] as? Bool ?? false, section: (body["section"] as? NSNumber)?.intValue,
+                              relaid: body["relaid"] as? Bool ?? false))
         case "edge":
             onEvent(.edge(forward: body["direction"] as? String == "next"))
         case "tap":

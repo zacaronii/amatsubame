@@ -498,6 +498,27 @@ extension BookRepositoryTests {
         #expect(try outbox.summary().pending == 1)
     }
 
+    /// The page laying itself out again (a late picture) reports where it is: shown, but not
+    /// recorded as the reader's place, even after the reader has moved.
+    @MainActor @Test func aRelaidPageIsntRecorded() throws {
+        let database = try AppDatabase.inMemory()
+        let outbox = OutboxStore(database: database)
+        let chapter = ReaderChapter(chapterId: 359, volumeId: 359, seriesId: 34, libraryId: 4, pages: 46, title: "1", seriesTitle: "そら")
+        let model = BookReaderModel(
+            chapter: chapter, nextChapter: nil,
+            repository: BookRepository(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)) { _ in Data() },
+            settingsStore: BookReaderSettingsStore(database: database), progressStore: ReadingProgressStore(database: database),
+            outbox: outbox, lookup: nil, serverProgress: { _ in throw URLError(.notConnectedToInternet) }, syncNow: {}
+        )
+        model.handle(.position(page: 2, pages: 3, xpath: "//body/div[1]/p[3]", vertical: true, characters: 5, sectionCharacters: 10, moved: true))
+        model.flushProgress()
+        model.handle(.position(page: 0, pages: 4, xpath: "", vertical: true, characters: 0, sectionCharacters: 10, moved: true, relaid: true))
+        #expect(model.sectionPages == 4, "shown")
+        model.flushProgress()
+        let sent = try outbox.jobs(states: [.pending]).compactMap { try $0.decodePayload(KavitaProgressPayload.self).bookScrollId }
+        #expect(sent == ["//body/div[1]/p[3]"], "the reader's place stays the one recorded")
+    }
+
     /// A search jump is a look: the jump and Back record nothing; the place moves on only when
     /// reading continues from the jumped-to page (a page turn).
     @MainActor @Test func searchJumpsAndBackRecordNothingUntilReadingOn() throws {
