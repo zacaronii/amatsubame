@@ -1253,6 +1253,16 @@ public final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v79_kiku_watch_key_revocation") { db in
+            // Kiku: the watch's old Audiobookshelf keys still to revoke, by key id and the server
+            // identity they belong to (the key itself stays in the Keychain until it's revoked).
+            try db.create(table: "kikuWatchKeyRevocation") { t in
+                t.primaryKey("keyId", .text)
+                t.column("serverIdentity", .text).notNull()
+                t.column("addedAt", .datetime).notNull()
+            }
+        }
+
         return migrator
     }
 }

@@ -140,6 +140,24 @@ final class WatchSession: NSObject, WCSessionDelegate {
         }
     }
 
+    /// Tells the phone a key is saved here, so it can revoke the one before: by message when it's
+    /// near, else queued (only the newest confirmation waits).
+    private func confirmKey(_ version: Int) {
+        let session = WCSession.default
+        guard session.activationState == .activated else { return }
+        let message = WatchMessages.message(WatchCommand.accessSaved(version: version))
+        for transfer in session.outstandingUserInfoTransfers {
+            if let command = WatchMessages.command(from: transfer.userInfo), case .accessSaved = command { transfer.cancel() }
+        }
+        guard session.isReachable else {
+            session.transferUserInfo(message)
+            return
+        }
+        session.sendMessage(message) { @Sendable _ in } errorHandler: { @Sendable _ in
+            session.transferUserInfo(message)
+        }
+    }
+
     /// Sync Now: what's waiting goes now, and the list is checked again.
     func syncNow() async {
         player.log.flush()
@@ -218,6 +236,7 @@ final class WatchSession: NSObject, WCSessionDelegate {
         guard !started else { return }
         started = true
         downloads.requestAccess = { [weak self] in await self?.requestAccess() }
+        downloads.onKeySaved = { [weak self] version in self?.confirmKey(version) }
         player.onChange = { [weak self] in
             self?.coverForPlayer()
             self?.updateComplication()
@@ -365,7 +384,7 @@ final class WatchSession: NSObject, WCSessionDelegate {
             } else if let next = part.next {
                 send(.transcriptPart(id: part.id, from: next))
             }
-        case .togglePlay, .skipBackward, .skipForward, .replayLine, .endLookup, .freshAccess, .seek, .setRate:
+        case .togglePlay, .skipBackward, .skipForward, .replayLine, .endLookup, .freshAccess, .accessSaved, .seek, .setRate:
             if let message = reply.message { show(message) }
         }
     }
@@ -491,9 +510,17 @@ final class WatchSession: NSObject, WCSessionDelegate {
     /// the context, which may arrive later).
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any] = [:]) {
         let library = WatchMessages.library(from: userInfo)
+        let access = WatchMessages.access(from: userInfo)
         Task { @MainActor in
+            if let access { self.downloads.receive(access) }
             if let library { await self.applyLibrary(library) }
         }
+    }
+
+    /// The phone's key (or token), sent while the watch is near.
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        guard let access = WatchMessages.access(from: message) else { return }
+        Task { @MainActor in self.downloads.receive(access) }
     }
 
     /// Send Now's file: moved out of the inbox before this returns (WatchConnectivity deletes it).

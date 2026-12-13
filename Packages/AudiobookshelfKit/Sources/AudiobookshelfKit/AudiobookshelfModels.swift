@@ -35,6 +35,9 @@ public struct AudiobookshelfAPIKey: Decodable, Equatable, Sendable {
     public var id: String
     public var name: String
     public var apiKey: String?
+    /// When it runs out: nil when it never does (no `expiresIn`, or a server that ignored it).
+    public var expiresAt: Date?
+    public var createdAt: Date?
 }
 
 /// The listener's place in one episode.

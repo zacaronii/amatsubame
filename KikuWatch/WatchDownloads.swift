@@ -25,6 +25,9 @@ final class WatchDownloads: NSObject, URLSessionDownloadDelegate {
 
     /// Asks the phone for a token that lasts (nil when it can't be reached).
     @ObservationIgnored var requestAccess: (() async -> WatchAccess?)?
+    /// A key from the phone is saved in the Keychain: `WatchSession` tells the phone, which only
+    /// then revokes the one before.
+    @ObservationIgnored var onKeySaved: ((Int) -> Void)?
     @ObservationIgnored private let folder = URL.applicationSupportDirectory.appending(path: "Audio")
     /// Send Now's files from the phone, by key, until they're moved into place (one can arrive
     /// before the list that names it).
@@ -60,9 +63,12 @@ final class WatchDownloads: NSObject, URLSessionDownloadDelegate {
     /// The phone's list arrived (or the context it came in): download what's missing, delete
     /// what's gone, keep the token.
     func apply(_ library: WatchLibrary) async {
-        if library.access != access {
-            access = library.access
-            WatchKeychain.save(library.access)
+        // Signed out on the phone: the token goes (the key itself comes by message, never in
+        // the context, which stays on disk).
+        if library.accessVersion == nil, access != nil {
+            access = nil
+            WatchKeychain.save(nil)
+            report()
         }
         let wanted = Set(library.items.map(\.key))
         // The phone dropped what was removed here: nothing to hold back any more.
@@ -179,8 +185,7 @@ final class WatchDownloads: NSObject, URLSessionDownloadDelegate {
     private func start(_ missing: [WatchItem]) async {
         guard let access = await usableAccess() else {
             for item in missing {
-                statuses[item.key] = WatchItemStatus(state: .waiting, message: self.access == nil
-                    ? "Sign in to Audiobookshelf in Kiku on your iPhone" : "Waiting for your iPhone")
+                statuses[item.key] = WatchItemStatus(state: .waiting, message: WatchAccess.waitingMessage(self.access))
             }
             return
         }
@@ -195,13 +200,32 @@ final class WatchDownloads: NSObject, URLSessionDownloadDelegate {
         }
     }
 
-    /// The token, or a fresh one from the phone when an access token is running out.
+    /// The token, or a fresh one from the phone when it's running out (an access token's hour,
+    /// or a key past its end: only the phone can renew that one).
     private func usableAccess() async -> WatchAccess? {
         if let access, access.lasts() { return access }
-        guard let fresh = await requestAccess?() else { return nil }
-        access = fresh
-        WatchKeychain.save(fresh)
-        return fresh
+        guard let fresh = await requestAccess?(), receive(fresh), access?.lasts() == true else { return nil }
+        return access
+    }
+
+    /// A key or token from the phone (by message, queued, or asked for). Taken unless it's an
+    /// older key than the one here; used once it's saved in the Keychain, and a key is then
+    /// confirmed to the phone. Downloads refused with the old one start again.
+    @discardableResult
+    func receive(_ new: WatchAccess) -> Bool {
+        guard WatchAccess.takes(new, over: access) else { return false }
+        guard WatchKeychain.save(new) else { return false }
+        let changed = new != access
+        access = new
+        if new.isAPIKey, let version = new.version { onKeySaved?(version) }
+        guard changed else { return true }
+        for (key, status) in statuses where status.state == .failed && (status.httpStatus == 401 || status.httpStatus == 403) {
+            statuses[key] = nil
+        }
+        retried.removeAll()
+        report()
+        Task { await reconcile() }
+        return true
     }
 
     private func delete(_ item: WatchItem) async {
@@ -219,7 +243,7 @@ final class WatchDownloads: NSObject, URLSessionDownloadDelegate {
 
     private func report() {
         freeBytes = Self.freeSpace()
-        let inventory = WatchInventory(items: statuses, freeBytes: freeBytes, updatedAt: .now)
+        let inventory = WatchInventory(items: statuses, freeBytes: freeBytes, updatedAt: .now, accessVersion: access?.reportedVersion)
         if let sent, sent.matches(inventory) { return }
         guard WCSession.default.activationState == .activated else { return }
         do {
@@ -301,8 +325,16 @@ final class WatchDownloads: NSObject, URLSessionDownloadDelegate {
             if let file { try? FileManager.default.removeItem(at: file) }
             return
         }
+        if status == 401, access?.keyExpired() == true {
+            // The key ran out: waits for the phone to renew it (what's downloaded still plays).
+            if let file { try? FileManager.default.removeItem(at: file) }
+            statuses[key] = WatchItemStatus(state: .waiting, message: WatchAccess.waitingMessage(access))
+            report()
+            return
+        }
         if status == 401, !retried.contains(key) {
-            // The token ran out before watchOS started it: once more with a fresh one.
+            // The token ran out before watchOS started it, or the key it went with was replaced
+            // and revoked since: once more with the current (or a fresh) one.
             retried.insert(key)
             access = access?.isAPIKey == true ? access : nil
             statuses[key] = nil
@@ -341,15 +373,28 @@ enum WatchKeychain {
     private static let service = "com.amatsubame.kiku.watch"
     private static let account = "audiobookshelf"
 
-    static func save(_ access: WatchAccess?) {
+    /// Whether it's saved (or, for nil, gone).
+    @discardableResult
+    static func save(_ access: WatchAccess?) -> Bool {
         let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
                                     kSecAttrService as String: service, kSecAttrAccount as String: account]
-        SecItemDelete(query as CFDictionary)
-        guard let access, let data = try? JSONEncoder().encode(access) else { return }
-        var add = query
-        add[kSecValueData as String] = data
-        add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        SecItemAdd(add as CFDictionary, nil)
+        guard let access else {
+            SecItemDelete(query as CFDictionary)
+            return true
+        }
+        guard let data = try? JSONEncoder().encode(access) else { return false }
+        // Replaced in place: a save that fails leaves the old one.
+        switch SecItemUpdate(query as CFDictionary, [kSecValueData as String: data] as CFDictionary) {
+        case errSecSuccess:
+            return true
+        case errSecItemNotFound:
+            var add = query
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        default:
+            return false
+        }
     }
 
     static func load() -> WatchAccess? {

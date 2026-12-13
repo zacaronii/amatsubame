@@ -334,18 +334,50 @@ public struct AudiobookshelfClient: Sendable {
         return token
     }
 
-    /// An API key of the signed-in user's own (admins only: others get 403). `POST /api/api-keys`
-    /// answers `{apiKey: {id, name, apiKey, expiresAt, …}}`; with no `expiresIn` it never runs out.
-    public func createAPIKey(name: String, userId: String) async throws(ConnectionError) -> AudiobookshelfAPIKey {
-        struct Body: Encodable { var name: String; var userId: String; var isActive = true }
+    /// An API key of the signed-in user's own, running out after `expiresIn` seconds (nil: never).
+    /// Admins only: anyone else gets `.server(status: 403)` (not `.unauthorized`, which would
+    /// read as a lost sign-in). `POST /api/api-keys` answers `{apiKey: {id, name, apiKey,
+    /// expiresAt, createdAt, …}}`, `expiresAt` null when it never runs out (also on a server
+    /// that ignores `expiresIn`).
+    public func createAPIKey(name: String, userId: String, expiresIn: Int? = nil) async throws(ConnectionError) -> AudiobookshelfAPIKey {
+        struct Body: Encodable { var name: String; var userId: String; var isActive = true; var expiresIn: Int? }
         struct Answer: Decodable { var apiKey: AudiobookshelfAPIKey }
         let request: URLRequest
         do {
-            request = try .json("POST", url("api/api-keys"), body: Body(name: name, userId: userId))
+            request = try .json("POST", url("api/api-keys"), body: Body(name: name, userId: userId, expiresIn: expiresIn))
         } catch {
             throw .message(error.localizedDescription)
         }
-        return try await sendDecoding(Answer.self, request).apiKey
+        let result = try await send(request, forbidden: .server(status: 403))
+        do {
+            return try Self.keyDecoder.decode(Answer.self, from: result.data).apiKey
+        } catch {
+            throw .unexpectedResponse(String(describing: error))
+        }
+    }
+
+    /// Dates as Audiobookshelf writes them, with or without milliseconds.
+    static let keyDecoder: JSONDecoder = {
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .custom { decoder in
+            let text = try decoder.singleValueContainer().decode(String.self)
+            let withFraction = ISO8601DateFormatter()
+            withFraction.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            if let date = withFraction.date(from: text) ?? ISO8601DateFormatter().date(from: text) { return date }
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath, debugDescription: "Not a date: \(text)"))
+        }
+        return decoder
+    }()
+
+    /// Revokes an API key with the key itself (deleting keys needs an admin's rights, which the
+    /// key carries, so it works while the phone is signed out). Done when the key is gone: 2xx,
+    /// 404 (gone already) or 401 (expired or gone); otherwise it's to be tried again.
+    public static func revokeAPIKey(id: String, key: String, baseURL: URL, http: HTTPClient) async -> Bool {
+        var request = URLRequest(url: baseURL.appending(path: "api/api-keys/\(id)"))
+        request.httpMethod = "DELETE"
+        request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+        guard let status = try? await http.sendRaw(request).response.statusCode else { return false }
+        return (200..<300).contains(status) || status == 404 || status == 401
     }
 
     /// Revokes an API key (it answers 200 with a plain "OK").
@@ -394,12 +426,12 @@ public struct AudiobookshelfClient: Sendable {
 
     /// Sends with the current token; an expired one (401) is refreshed once and the request
     /// retried. A 403 is no access (or a proxy's answer), not a reason to renew.
-    private func send(_ request: URLRequest) async throws(ConnectionError) -> HTTPResponse {
+    private func send(_ request: URLRequest, forbidden: ConnectionError = .unauthorized) async throws(ConnectionError) -> HTTPResponse {
         let first = try await http.sendRaw(authorized(request))
         switch first.response.statusCode {
         case 200..<300: return first
         case 401: break
-        case 403: throw .unauthorized
+        case 403: throw forbidden
         case let status: throw .server(status: status)
         }
         let renewed: String?
