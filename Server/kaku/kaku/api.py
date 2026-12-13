@@ -16,6 +16,7 @@ from starlette.datastructures import Headers
 from . import VERSION, is_current, model_key
 from .db import NOW, PRIORITY_NAMES
 from .jellyfin import NoJapaneseAudio, kaku_id
+from .sources import Unanswered, Unreachable
 from .transcript import srt
 
 
@@ -112,6 +113,11 @@ def create_app(service):
     app.add_middleware(Guard, service=service)
     db = service.db
 
+    @app.exception_handler(Unreachable)
+    @app.exception_handler(Unanswered)
+    def server_away(request: Request, error: Exception):
+        return JSONResponse({'detail': str(error)}, status_code=503)
+
     def authorized(request: Request):
         if not has_token(request.headers, service.config):
             raise HTTPException(401, 'A valid bearer token is required.', headers={'WWW-Authenticate': 'Bearer'})
@@ -133,9 +139,16 @@ def create_app(service):
         from .pipeline import gpu_memory
         memory = gpu_memory()
         last_poll = db.meta('last_poll')
+        worker, poller = service.worker, service.poller
         return {
+            # False when a background thread is dead or stuck, so that only a restart helps (1.12.1;
+            # the image's health check reads it).
+            'ok': worker.pulse.running and poller.pulse.running,
+            'worker': worker.pulse.view(), 'poller': poller.pulse.view(),
+            # Servers that aren't answering: their jobs wait (1.12.1).
+            'waitingFor': sorted(worker.held),
             'version': VERSION, 'model': service.transcriber.name, 'modelLoaded': service.transcriber.loaded,
-            'modelError': service.worker.model_error,
+            'modelError': worker.model_error,
             'gpu': {'usedMB': memory[0], 'totalMB': memory[1]} if memory else None,
             'jobs': db.counts(), 'lastPoll': float(last_poll) if last_poll else None,
             'lastPollError': db.meta('last_poll_error') or None,
@@ -180,7 +193,8 @@ def create_app(service):
     @app.post('/jobs', dependencies=[Depends(authorized)])
     def ask(request: JobRequest):
         saved = db.transcript(request.itemId, request.episodeId)
-        episode = service.audiobookshelf.episode(request.itemId, request.episodeId)
+        with service.audiobookshelf.answering():
+            episode = service.audiobookshelf.episode(request.itemId, request.episodeId)
         if episode is None:
             raise HTTPException(404, f'Audiobookshelf has no such {"book" if not request.episodeId else "episode"}.')
         current = saved and is_current(saved['model'], saved['fingerprint'], episode.fingerprint)
@@ -249,7 +263,8 @@ def create_app(service):
         just that part of the file from Audiobookshelf. A clip stays inside one file."""
         if not 0 <= start < end or end - start > MAX_CLIP_SECONDS:
             raise HTTPException(400, f'Ask for 0 < length ≤ {MAX_CLIP_SECONDS} s, from start ≥ 0.')
-        episode = service.audiobookshelf.episode(item_id, episode_id)
+        with service.audiobookshelf.answering():
+            episode = service.audiobookshelf.episode(item_id, episode_id)
         if episode is None:
             raise HTTPException(404, 'Audiobookshelf has no such episode or book.')
         if start >= episode.duration:
@@ -308,7 +323,8 @@ def create_app(service):
         answers, now, model = [], time.time(), model_key(service.transcriber.name)
         for index, jellyfin_id in enumerate(request.itemIds):
             try:
-                episode = server.episode(jellyfin_id)
+                with server.answering():
+                    episode = server.episode(jellyfin_id)
             except NoJapaneseAudio as error:
                 answers.append({'itemId': jellyfin_id, 'state': 'unavailable', 'error': str(error)})
                 continue

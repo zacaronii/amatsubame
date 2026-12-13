@@ -1,6 +1,7 @@
 """Kaku's SQLite database: which libraries are on, the job queue, and the transcripts made."""
 from __future__ import annotations
 
+import contextlib
 import os
 import sqlite3
 import threading
@@ -13,6 +14,9 @@ NOW, NEW, BACKLOG = 0, 1, 2
 PRIORITY_NAMES = {NOW: 'now', NEW: 'new', BACKLOG: 'backlog'}
 # A job that fails is tried again later, up to this many times in all.
 MAX_ATTEMPTS = 3
+# Trouble that isn't the job's own (the server answers but can't give this file, a full disk, no GPU
+# memory left) is put off this many times before it counts as a failure: about five hours.
+MAX_TROUBLES = 8
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS library (
@@ -24,6 +28,7 @@ CREATE TABLE IF NOT EXISTS job (
     progress REAL NOT NULL DEFAULT 0, -- 0…1 while running
     error TEXT, fingerprint TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
     not_before REAL NOT NULL DEFAULT 0, started_at REAL, finished_at REAL,
+    troubles INTEGER NOT NULL DEFAULT 0, -- times put off without using up an attempt (1.12.1)
     PRIMARY KEY (item_id, episode_id));
 CREATE TABLE IF NOT EXISTS transcript (
     item_id TEXT NOT NULL, episode_id TEXT NOT NULL, path TEXT NOT NULL, fingerprint TEXT NOT NULL,
@@ -61,12 +66,65 @@ class Database:
         self.connection.execute('PRAGMA journal_mode=WAL')
         self.connection.executescript(SCHEMA)
         self.lock = threading.Lock()
-        # A job left running by a stop or crash is queued again.
-        self.execute("UPDATE job SET state = 'queued', progress = 0 WHERE state = 'running'")
+        # From before 1.12.1.
+        if 'troubles' not in {row['name'] for row in self.execute('PRAGMA table_info(job)')}:
+            self.execute('ALTER TABLE job ADD COLUMN troubles INTEGER NOT NULL DEFAULT 0')
+        self._recover_running()
+        self._revive_unreachable()
 
     def execute(self, sql, arguments=()):
         with self.lock:
             return self.connection.execute(sql, arguments).fetchall()
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """All of it or nothing, so that a write that fails can be done again."""
+        with self.lock:
+            self.connection.execute('BEGIN IMMEDIATE')
+            try:
+                yield self.connection
+                self.connection.execute('COMMIT')
+            except BaseException:
+                if self.connection.in_transaction:
+                    self.connection.execute('ROLLBACK')
+                raise
+
+    def _recover_running(self, now=None):
+        """A job still running at start was cut short by a crash (a normal stop puts it back:
+        `release_running`). It may be what caused it, so the try counts and the others go first."""
+        now = now or time.time()
+        with self.transaction() as connection:
+            connection.execute(
+                "UPDATE job SET state = CASE WHEN attempts >= ? THEN 'failed' ELSE 'queued' END, progress = 0, "
+                "not_before = ? + 600 * attempts, finished_at = ?, error = 'Kaku stopped unexpectedly while this was running.' "
+                "WHERE state = 'running'", (MAX_ATTEMPTS, now, now))
+            self._drop_switched_off(connection)
+
+    def release_running(self):
+        """Kaku is being stopped: its running job goes next when it's back, and the try isn't counted."""
+        self.execute("UPDATE job SET state = 'queued', progress = 0, attempts = MAX(attempts - 1, 0) WHERE state = 'running'")
+
+    def _revive_unreachable(self):
+        """Once (1.12.1): jobs that older versions gave up on because a server didn't answer are
+        tried again. One whose file really is gone just fails again."""
+        if self.meta('unreachable_revived'):
+            return
+        reasons = ('%urlopen error%', '%timed out%', 'HTTP Error 401%', 'HTTP Error 403%', 'HTTP Error 404%',
+                   'HTTP Error 408%', 'HTTP Error 429%', 'HTTP Error 5%', '%Connection re%', '%Remote end closed%',
+                   '%IncompleteRead%', 'Expecting value%', 'The episode is no longer in %', 'Couldn’t read the audio from Jellyfin%')
+        self.execute("UPDATE job SET state = 'queued', attempts = 0, not_before = 0 WHERE state IN ('failed', 'queued') "
+                     f"AND ({' OR '.join(['error LIKE ?'] * len(reasons))})", reasons)
+        self.set_meta('unreachable_revived', '1')
+
+    @staticmethod
+    def _drop_switched_off(connection, item_id=None, episode_id=None):
+        """Switching a library off takes its jobs out of the queue, but the running one only comes
+        back to it later: it goes then. Jobs asked for stay."""
+        connection.execute(
+            f"DELETE FROM job WHERE state IN ('queued', 'failed') AND priority != {NOW} "
+            'AND library_id IN (SELECT id FROM library WHERE enabled = 0)'
+            + (' AND item_id = ? AND episode_id = ?' if item_id is not None else ''),
+            (item_id, episode_id) if item_id is not None else ())
 
     # Libraries
 
@@ -134,14 +192,15 @@ class Database:
                 (*key, episode.library_id, episode.title, priority, episode.added_at, now, episode.fingerprint))
             return True
 
-    def claim(self, now=None):
+    def claim(self, now=None, audiobookshelf=True, jellyfin=True):
         """The next job to run, marked running; None when nothing is due. A paused show's jobs
-        wait, unless one was asked for."""
+        wait, unless one was asked for; so do a server's while it isn't answering (False)."""
         now = now or time.time()
+        servers = ('' if audiobookshelf else " AND item_id LIKE 'jf:%'") + ('' if jellyfin else " AND item_id NOT LIKE 'jf:%'")
         with self.lock:
             row = self.connection.execute(
                 f"SELECT * FROM job WHERE state = 'queued' AND not_before <= ? AND (priority = {NOW} OR item_id NOT IN "
-                f"(SELECT item_id FROM rule WHERE mode = 'pause')) ORDER BY {ORDER} LIMIT 1", (now,)).fetchone()
+                f"(SELECT item_id FROM rule WHERE mode = 'pause')){servers} ORDER BY {ORDER} LIMIT 1", (now,)).fetchone()
             if row is None:
                 return None
             self.connection.execute(
@@ -157,15 +216,15 @@ class Database:
         """Done: the transcript recorded, and (with the audio's `duration`) a line of history with
         how long it took."""
         now = now or time.time()
-        with self.lock:
+        with self.transaction() as connection:
             if duration is not None:
-                self.connection.execute(
+                connection.execute(
                     'INSERT INTO history (at, item_id, episode_id, library_id, duration, seconds, model) VALUES (?, ?, ?, ?, ?, ?, ?)',
                     (now, job['item_id'], job['episode_id'], job['library_id'], duration, seconds, model))
-            self.connection.execute(
+            connection.execute(
                 "UPDATE job SET state = 'done', progress = 1, error = NULL, finished_at = ? WHERE item_id = ? AND episode_id = ?",
                 (now, job['item_id'], job['episode_id']))
-            self.connection.execute(
+            connection.execute(
                 'INSERT OR REPLACE INTO transcript (item_id, episode_id, path, fingerprint, model, created_at) VALUES (?, ?, ?, ?, ?, ?)',
                 (job['item_id'], job['episode_id'], path, job['fingerprint'], model, now))
 
@@ -173,9 +232,29 @@ class Database:
         """Queues the job again in 10, then 20 minutes; after MAX_ATTEMPTS it stays failed."""
         now = now or time.time()
         final = permanent or job['attempts'] >= MAX_ATTEMPTS
-        self.execute(
-            'UPDATE job SET state = ?, error = ?, progress = 0, not_before = ?, finished_at = ? WHERE item_id = ? AND episode_id = ?',
-            ('failed' if final else 'queued', str(error)[:500], now + 600 * job['attempts'], now, job['item_id'], job['episode_id']))
+        self._put_back(job, 'failed' if final else 'queued', error, now, not_before=now + 600 * job['attempts'])
+
+    def postpone(self, job, error, now=None):
+        """Trouble that isn't the job's own: later (10 minutes, then 20, 30…), without using up an
+        attempt. Not for ever: after MAX_TROUBLES it stays failed."""
+        now = now or time.time()
+        troubles = job['troubles'] + 1
+        self._put_back(job, 'failed' if troubles >= MAX_TROUBLES else 'queued', error, now,
+                       not_before=now + 600 * troubles, attempts=job['attempts'] - 1, troubles=troubles)
+
+    def release(self, job, error, now=None):
+        """Its server isn't answering: the job keeps its place and its attempts."""
+        self._put_back(job, 'queued', error, now or time.time(), not_before=0, attempts=job['attempts'] - 1)
+
+    def _put_back(self, job, state, error, now, not_before, attempts=None, troubles=None):
+        key = (job['item_id'], job['episode_id'])
+        with self.transaction() as connection:
+            connection.execute(
+                'UPDATE job SET state = ?, error = ?, progress = 0, not_before = ?, finished_at = ?, attempts = ?, troubles = ? '
+                'WHERE item_id = ? AND episode_id = ?',
+                (state, str(error)[:500], not_before, now, job['attempts'] if attempts is None else attempts,
+                 job['troubles'] if troubles is None else troubles, *key))
+            self._drop_switched_off(connection, *key)
 
     # The web page's queue actions (1.9). Each returns whether it changed anything.
 
@@ -188,7 +267,7 @@ class Database:
     def requeue(self, item_id, episode_id, now=None):
         """A failed or cancelled job is queued again, next, with its tries counted afresh."""
         return bool(self.execute(
-            "UPDATE job SET state = 'queued', priority = ?, queued_at = ?, not_before = 0, attempts = 0, error = NULL, "
+            "UPDATE job SET state = 'queued', priority = ?, queued_at = ?, not_before = 0, attempts = 0, troubles = 0, error = NULL, "
             "progress = 0 WHERE item_id = ? AND episode_id = ? AND state IN ('failed', 'cancelled') RETURNING item_id",
             (NOW, now or time.time(), item_id, episode_id)))
 

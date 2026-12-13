@@ -12,11 +12,12 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+
+from .sources import CutOff, Source
 
 
 @dataclass(frozen=True)
@@ -69,7 +70,9 @@ def quoted(value):
     return urllib.parse.quote(value, safe='')
 
 
-class Audiobookshelf:
+class Audiobookshelf(Source):
+    name = 'Audiobookshelf'
+
     def __init__(self, url, key, timeout=60):
         self.url = url.rstrip('/')
         self.key = key
@@ -89,6 +92,11 @@ class Audiobookshelf:
 
     def libraries(self):
         return [{'id': l['id'], 'name': l['name'], 'mediaType': l['mediaType']} for l in self.get('/api/libraries')['libraries']]
+
+    def probe(self):
+        # No library at all isn't an answer either: Kaku has nothing to do without one.
+        if not self.libraries():
+            raise ValueError('it lists no libraries')
 
     def forget(self, item_id):
         """The next poll fetches the item again, changed or not."""
@@ -150,21 +158,38 @@ class Audiobookshelf:
                         tracks=tracks)]
 
     def episode(self, item_id, episode_id):
-        """One episode, or None when the item or episode doesn't exist."""
+        """One episode, or None when the item or episode doesn't exist. A 404 counts only from
+        Audiobookshelf itself: a proxy gives one too while Audiobookshelf is stopped, so it must
+        answer otherwise and say it again."""
         if not re.fullmatch(r'[\w-][\w.-]*', item_id):
             return None  # not an id (it would lead to another path)
         try:
             episodes = self._item_episodes(item_id, '')
         except urllib.error.HTTPError as error:
-            if error.code == 404:
-                return None
-            raise
+            if error.code != 404:
+                raise
+            self.must_answer()
+            try:
+                episodes = self._item_episodes(item_id, '')
+            except urllib.error.HTTPError as again:
+                if again.code == 404:
+                    return None
+                raise
         return next((e for e in episodes if e.episode_id == episode_id), None)
 
-    def download(self, episode, track, destination):
+    def download(self, episode, track, destination, check=lambda: None):
+        """Raises CutOff when the file ends early: Python reads a connection that closes partway as
+        the end of the file. `check` is called as it goes and may raise to stop it."""
         path = f'/api/items/{quoted(episode.item_id)}/file/{quoted(track.ino)}/download'
-        with self._open(path, timeout=600) as response, open(destination, 'wb') as file:
-            shutil.copyfileobj(response, file, 1 << 20)
+        with self._open(path, timeout=120) as response, open(destination, 'wb') as file:
+            announced = response.headers.get('Content-Length')
+            received = 0
+            while data := response.read1(1 << 20):
+                file.write(data)
+                received += len(data)
+                check()
+        if announced is not None and received != int(announced):
+            raise CutOff(f'the download stopped after {received} of {announced} bytes')
 
     def stream_url(self, episode, track):
         """The file's URL for ffmpeg, which reads just the part it needs (range requests); send

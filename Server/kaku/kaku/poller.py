@@ -8,6 +8,7 @@ import time
 
 from . import model_key
 from .db import BACKLOG, NEW
+from .pulse import Pulse
 
 log = logging.getLogger('kaku.poller')
 
@@ -22,6 +23,7 @@ class Poller:
         self.on_queued = on_queued
         # Set to poll straight away (a library was switched on).
         self.wake = threading.Event()
+        self.pulse = Pulse()
 
     def poll_once(self, now=None):
         """Returns how many episodes were queued. A library that can't be read is skipped and named in
@@ -61,11 +63,21 @@ class Poller:
         return queued
 
     def run(self, stop):
+        """For as long as Kaku runs: nothing that goes wrong in a round ends it."""
+        self.pulse.start()
         while not stop.is_set():
+            wait = self.poll_seconds
             try:
-                self.poll_once()
-            except Exception as error:  # A server that's down is tried again next time.
-                log.warning('poll failed: %s', error)
-                self.db.set_meta('last_poll_error', str(error)[:300])
-            self.wake.wait(self.poll_seconds)
+                try:
+                    self.poll_once()
+                except Exception as error:  # A server that's down is tried again next time.
+                    log.warning('poll failed: %s', error)
+                    self.db.set_meta('last_poll_error', str(error)[:300])
+                self.pulse.error = None
+            except Exception as error:  # The database can't be written.
+                log.exception('the poller tries again in a moment')
+                self.pulse.error = (str(error) or type(error).__name__)[:200]
+                wait = min(wait, 60)
+            self.pulse.beat(wait)
+            self.wake.wait(wait)
             self.wake.clear()

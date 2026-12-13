@@ -12,5 +12,6 @@ WORKDIR /app
 COPY kaku ./kaku
 COPY tests ./tests
 EXPOSE 8000
-HEALTHCHECK --interval=60s --timeout=5s CMD python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=4)"
+# Unhealthy when it doesn't answer, or says that its worker or poller is dead or stuck.
+HEALTHCHECK --interval=60s --timeout=5s CMD python3 -c "import json, sys, urllib.request; sys.exit(not json.load(urllib.request.urlopen('http://localhost:8000/health', timeout=4))['ok'])"
 CMD ["python3", "-m", "kaku.main"]

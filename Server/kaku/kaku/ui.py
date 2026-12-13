@@ -128,6 +128,13 @@ def add_ui(app: FastAPI, service):
         problems = ''
         if worker.model_error:
             problems += f'<p class="problem">Model: {escape(worker.model_error)}</p>'
+        for name, pulse in (('Transcribing', worker.pulse), ('Checking Audiobookshelf', service.poller.pulse)):
+            if not pulse.running:
+                problems += f'<p class="problem">{name} has stopped: restart Kaku.</p>'
+            elif pulse.error:
+                problems += f'<p class="problem">{name} isn’t working: {escape(pulse.error)}. Kaku keeps trying.</p>'
+        for _, _, reason in list(worker.held.values()):
+            problems += f'<p class="problem">{escape(reason)}. Its jobs wait until it does.</p>'
         if poll_error:
             problems += f'<p class="problem">Last Audiobookshelf check: {escape(poll_error)}</p>'
         if db.paused:
@@ -148,6 +155,10 @@ def add_ui(app: FastAPI, service):
         progress = f' · {round(job["progress"] * 100)}%' if job['state'] == 'running' else ''
         if job['state'] == 'queued' and job['item_id'] in paused and job['priority'] != 0:
             progress += ' · show paused'
+        elif job['state'] == 'queued' and job['not_before'] > now:
+            progress += ' · tries again later'
+        # Why a job that's been tried is waiting again.
+        error = f'<span class="error">{escape(job["error"])}</span>' if job['state'] == 'queued' and job['error'] else ''
         target = {'item': job['item_id'], 'episode': job['episode_id']}
         actions = ''
         if job['state'] == 'queued':
@@ -159,7 +170,7 @@ def add_ui(app: FastAPI, service):
         return (f'<li><span class="title">{escape(job["title"])}</span>'
                 f'<span class="detail">{escape(PRIORITY_NAMES.get(job["priority"], "backlog"))}'
                 f'{"" if position is None else f" · #{position + 1}"}{progress}</span>'
-                f'<span class="actions">{actions}</span></li>')
+                f'<span class="actions">{actions}</span>{error}</li>')
 
     def queue_section(now):
         queue = db.queue()

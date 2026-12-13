@@ -80,12 +80,11 @@ def test_jellyfin_routes_need_the_token_and_a_server(service):
     assert api.post('/jellyfin/jobs', headers=AUTH, json={'itemIds': ['jf-anime-1']}).status_code == 503
 
 
-def test_a_failed_read_keeps_the_key_out_of_the_error(service, monkeypatch):
-    import subprocess
-
-    def failing(command, check=False, **kwargs):
-        raise subprocess.CalledProcessError(1, command, stderr=b'Server returned 404 Not Found')
-    monkeypatch.setattr('kaku.worker.subprocess.run', failing)
+def test_a_failed_read_keeps_the_key_out_of_the_error(service, monkeypatch, tmp_path):
+    from kaku.ffmpeg import run_ffmpeg
+    from test_ffmpeg import fake_ffmpeg
+    fake_ffmpeg(monkeypatch, tmp_path, 'echo "Server returned 404 Not Found" >&2; exit 1')
+    monkeypatch.setattr('kaku.worker.run_ffmpeg', run_ffmpeg)
     client(service).post('/jellyfin/jobs', headers=AUTH, json={'itemIds': ['jf-anime-1']})
     service.worker.run_once()
     job = service.db.job('jf:jf-anime-1', '')

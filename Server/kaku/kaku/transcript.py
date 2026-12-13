@@ -70,6 +70,24 @@ def _entry(sentence, confidence):
     }
 
 
+def loses_text(old, new):
+    """Why `new` shouldn't replace `old` (a transcript, or None), or None when it may: it's empty, or
+    it stops more than a quarter of the audio (and a minute) before the old one does. No speech at
+    all is a fine result where there was no text before."""
+    if not old or not old.get('sentences'):
+        return None
+    if not new['sentences']:
+        return 'The new transcript came out empty, so the earlier one was kept.'
+    length = new['source']['duration']
+    # A replaced file may be shorter: there's no text to expect after its end.
+    last = old['sentences'][-1]['end']
+    before, now = min(last, length) if length > 0 else last, new['sentences'][-1]['end']
+    if before - now > max(60, length / 4):
+        return (f'The new transcript stops at {now / 60:.0f} min, where the earlier one goes on to '
+                f'{before / 60:.0f} min, so the earlier one was kept.')
+    return None
+
+
 def resplit(transcript):
     """The same transcript with its stored words split into lines again (after `split` changes),
     without the model. A line keeps the confidence penalty of the line its first word was in.
