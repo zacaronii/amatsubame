@@ -303,11 +303,10 @@ public final class CommonEnvironment {
     /// Settings ▸ Hachidori: saves the host and links to it (or unlinks), here and, through the
     /// shared setup, in the other apps.
     public func saveHachidoriSettings(_ settings: HachidoriSettings) {
-        let wasEnabled = hachidoriSettings.enabled
+        let old = hachidoriSettings
         try? dictionaries.database.saveHachidoriSettings(settings)
-        // Turned on: the words marked here join Hachidori's list. Turned off: nothing waits for it.
-        if settings.enabled, !wasEnabled { try? lookup.wordStatusStore.sendAllToHost() }
-        if !settings.enabled, wasEnabled { try? lookup.wordStatusStore.forgetHost() }
+        // Turned on, or another host: the words marked here join its list. Turned off: nothing waits for it.
+        try? lookup.wordStatusStore.hostSettingsChanged(from: old, to: settings)
         applyHachidoriSettings()
     }
 
