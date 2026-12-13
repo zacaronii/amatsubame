@@ -33,7 +33,7 @@ import Testing
             "activitySession", "lookupEvent", "statsState", "lookupCount", "popupSettings", "readerMark", "kavitaFeature", "wantToRead", "kavitaCollection", "kavitaCollectionSeries", "kavitaReadingList", "kavitaReadingListItem", "kavitaReadingListMove", "hachidoriSettings",
             "japaneseOnlyJellyfinLibrary", "jellyfinAudioCheck", "pinnedItem", "wordStatus",
             "audioTranscript", "audioSentence", "audioSentenceSearch", "listenSettings", "audiobookshelfCache", "audioMark", "readAlongPair",
-            "bookLength", "kechimochiCache", "audioAutoDownloadSetting", "audioDownloadDeclined", "kikuWatchItem", "kikuWatchListening", "kikuWatchRules", "kikuWatchDeclined",
+            "bookLength", "kechimochiCache", "audioAutoDownloadSetting", "audioDownloadDeclined", "kikuWatchItem", "kikuWatchListening", "kikuWatchRules", "kikuWatchDeclined", "kikuWatchKeyRevocation",
             "jellyfinWatchList",
         ])
     }

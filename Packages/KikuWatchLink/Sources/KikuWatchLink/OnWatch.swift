@@ -98,11 +98,35 @@ public struct WatchAccess: Codable, Equatable, Sendable {
     /// An API key made for the watch, which doesn't run out. Otherwise the phone's access token
     /// (an hour): the watch asks the phone for a fresh one before downloading.
     public var isAPIKey: Bool
+    /// The key's number (API keys): a newer one replaces an older one, never the other way, and
+    /// the watch acknowledges each once saved (`WatchCommand.accessSaved`).
+    public var version: Int?
+    /// When an API key runs out (nil: never, or not said).
+    public var keyExpiresAt: Date?
 
-    public init(server: URL, token: String, isAPIKey: Bool) {
+    public init(server: URL, token: String, isAPIKey: Bool, version: Int? = nil, keyExpiresAt: Date? = nil) {
         self.server = server
         self.token = token
         self.isAPIKey = isAPIKey
+        self.version = version
+        self.keyExpiresAt = keyExpiresAt
+    }
+
+    /// Whether the watch takes `new` over what it has: another server or kind of token, or a key
+    /// that isn't older (a late copy of an older key is ignored).
+    public static func takes(_ new: WatchAccess, over current: WatchAccess?) -> Bool {
+        guard let current, current.server == new.server, current.isAPIKey, new.isAPIKey,
+              let had = current.version, let now = new.version else { return true }
+        return now >= had
+    }
+
+    /// What the watch reports having (`WatchInventory.accessVersion`): the key's number, 0 for a
+    /// token or a key from before numbers.
+    public var reportedVersion: Int { isAPIKey ? (version ?? 0) : 0 }
+
+    /// An API key past its end: the watch can't download with it until the phone renews it.
+    public func keyExpired(at date: Date = Date()) -> Bool {
+        isAPIKey && (keyExpiresAt.map { $0 <= date } ?? false)
     }
 
     /// A signed request for an item's audio.
@@ -136,8 +160,31 @@ public struct WatchAccess: Codable, Equatable, Sendable {
 
     /// Good for at least `margin` more (a download can start a while after it's queued).
     public func lasts(_ margin: TimeInterval = 10 * 60, at date: Date = .now) -> Bool {
-        guard let expiry else { return true }
-        return expiry > date.addingTimeInterval(margin)
+        guard let end = isAPIKey ? keyExpiresAt : expiry else { return true }
+        return end > date.addingTimeInterval(margin)
+    }
+
+    /// Why the watch's downloads wait, when they can't start: signed out on the phone, a key
+    /// that ran out (only the phone can renew it), or a token the phone has to refresh.
+    public static func waitingMessage(_ access: WatchAccess?, at date: Date = .now) -> String {
+        guard let access else { return "Sign in to Audiobookshelf in Kiku on your iPhone" }
+        return access.keyExpired(at: date) ? "Open Kiku on your iPhone to renew" : "Waiting for your iPhone"
+    }
+}
+
+/// How long the watch's API key lasts, and when the phone replaces it: a key runs out after 90
+/// days and is replaced once under 60 are left, so a watch that meets its phone now and then
+/// never gets near the end, and a key that leaks still dies by itself. A key without an end (made
+/// before keys ran out, or by a server that ignored `expiresIn`) is replaced on the same
+/// schedule, counted from when it was made; one without even that, at once.
+public enum WatchKeyPolicy {
+    public static let lifetime: TimeInterval = 90 * 86_400
+    public static let renewWithin: TimeInterval = 60 * 86_400
+
+    public static func needsRenewal(createdAt: Date?, expiresAt: Date?, at date: Date = .now) -> Bool {
+        guard let createdAt else { return true }
+        let end = expiresAt ?? createdAt.addingTimeInterval(lifetime)
+        return end.timeIntervalSince(date) < renewWithin
     }
 }
 
@@ -156,7 +203,12 @@ public struct WatchPlace: Codable, Equatable, Sendable {
 /// so the watch forgets its token (its downloads stay until removed).
 public struct WatchLibrary: Codable, Equatable, Sendable {
     public var items: [WatchItem]
+    /// Not sent any more (it'd stay on disk in the context): the key goes by message
+    /// (`WatchMessages.userInfo(access:)`, `WatchCommand.freshAccess`).
     public var access: WatchAccess?
+    /// The key the watch should have: nil when signed out on the phone (the watch forgets its
+    /// token), 0 for the phone's own access token, else the key's `version`.
+    public var accessVersion: Int?
     /// Where the phone (or Audiobookshelf) last was in each item, by key: the watch starts there
     /// unless it played the item more recently itself.
     public var places: [String: WatchPlace]
@@ -164,10 +216,11 @@ public struct WatchLibrary: Codable, Equatable, Sendable {
     /// has. The watch drops a stretch once this covers it (the latest few hundred).
     public var acknowledged: [String: Date]
 
-    public init(items: [WatchItem] = [], access: WatchAccess? = nil, places: [String: WatchPlace] = [:],
+    public init(items: [WatchItem] = [], access: WatchAccess? = nil, accessVersion: Int? = nil, places: [String: WatchPlace] = [:],
                 acknowledged: [String: Date] = [:]) {
         self.items = items
         self.access = access
+        self.accessVersion = accessVersion
         self.places = places
         self.acknowledged = acknowledged
     }
@@ -176,6 +229,7 @@ public struct WatchLibrary: Codable, Equatable, Sendable {
         let container = try decoder.container(keyedBy: CodingKeys.self)
         items = try container.decode([WatchItem].self, forKey: .items)
         access = try container.decodeIfPresent(WatchAccess.self, forKey: .access)
+        accessVersion = try container.decodeIfPresent(Int.self, forKey: .accessVersion)
         places = try container.decodeIfPresent([String: WatchPlace].self, forKey: .places) ?? [:]
         acknowledged = try container.decodeIfPresent([String: Date].self, forKey: .acknowledged) ?? [:]
     }
@@ -234,17 +288,21 @@ public struct WatchInventory: Codable, Equatable, Sendable {
     public var items: [String: WatchItemStatus]
     public var freeBytes: Int64?
     public var updatedAt: Date
+    /// The access the watch has saved: its key's `version`, 0 for the phone's own token, nil for
+    /// none. The phone sends its key again while this is behind.
+    public var accessVersion: Int?
 
-    public init(items: [String: WatchItemStatus] = [:], freeBytes: Int64? = nil, updatedAt: Date) {
+    public init(items: [String: WatchItemStatus] = [:], freeBytes: Int64? = nil, updatedAt: Date, accessVersion: Int? = nil) {
         self.items = items
         self.freeBytes = freeBytes
         self.updatedAt = updatedAt
+        self.accessVersion = accessVersion
     }
 
     /// The same states and roughly the same free space: not worth sending again. Progress is
     /// sent in steps of 10%, so the phone's list moves without a message per chunk.
     public func matches(_ other: WatchInventory) -> Bool {
-        guard items.keys == other.items.keys else { return false }
+        guard items.keys == other.items.keys, accessVersion == other.accessVersion else { return false }
         for (key, status) in items {
             guard let theirs = other.items[key], theirs.state == status.state, theirs.message == status.message,
                   Self.step(status) == Self.step(theirs) else { return false }
@@ -323,6 +381,12 @@ public extension WatchMessages {
 
     /// The phone's answer to listening sent with `sendMessage`: what it has applied.
     static func message(acknowledged: [String: Date]) -> [String: Any] { encode(acknowledged, as: "acknowledged") }
+
+    /// The watch's key, queued for it when it's out of reach (not the context, which stays on disk).
+    static func userInfo(access: WatchAccess) -> [String: Any] { encode(access, as: "watchAccess") }
+    static func access(from userInfo: [String: Any]) -> WatchAccess? { decode(userInfo, "watchAccess") }
+    /// Whether a queued transfer carries the watch's key (an older one is cancelled for a newer).
+    static func carriesAccess(_ userInfo: [String: Any]) -> Bool { userInfo["watchAccess"] != nil }
     static func acknowledged(from message: [String: Any]) -> [String: Date]? { decode(message, "acknowledged") }
 
     /// Send Now: the metadata of the phone's `transferFile`, naming the item it is.

@@ -176,6 +176,8 @@ public enum WatchCommand: Codable, Equatable, Sendable {
     case transcriptPart(id: String, from: Int)
     /// A token that lasts, before the watch downloads (the phone's access token runs out in an hour).
     case freshAccess
+    /// The watch saved key `version` in its Keychain: the phone can revoke the one before.
+    case accessSaved(version: Int)
     /// Plays the episode on from there (a chapter's start), if it's still the one playing.
     case seek(key: String, to: Double)
     /// The playback speed (one of `ListenSettings.speeds`).

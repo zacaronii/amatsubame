@@ -73,6 +73,44 @@ func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module
         #expect(try await client.bearerToken() == "tok")
     }
 
+    /// A key that runs out: `expiresIn` in seconds, and `expiresAt` back as Audiobookshelf 2.36.1
+    /// writes it (milliseconds, exactly `createdAt` + `expiresIn`).
+    @Test func aKeyThatRunsOut() async throws {
+        let answer = #"{"apiKey":{"apiKey":"REDACTED-api-key","id":"k2","name":"Kiku on Apple Watch","expiresAt":"2026-04-01T00:00:00.500Z","userId":"u1","isActive":true,"createdByUserId":"u1","createdAt":"2026-01-01T00:00:00.500Z","updatedAt":"2026-01-01T00:00:00.500Z"}}"#
+        let transport = StubTransport(routes: ["/api/api-keys": (200, Data(answer.utf8))])
+        let (client, _) = try client(transport)
+        let key = try await client.createAPIKey(name: "Kiku on Apple Watch", userId: "u1", expiresIn: 90 * 86_400)
+        #expect(try transport.requests.first?.jsonBody()["expiresIn"] as? Int == 90 * 86_400)
+        let created = try #require(key.createdAt), expires = try #require(key.expiresAt)
+        #expect(expires.timeIntervalSince(created) == 90 * 86_400)
+        // No expiry (or a server that ignored it): null.
+        let never = try await self.client(StubTransport(routes: ["/api/api-keys": (200, try fixture("api-key-created.json"))])).0
+            .createAPIKey(name: "Kiku on Apple Watch", userId: "u1", expiresIn: 90 * 86_400)
+        #expect(never.expiresAt == nil && never.createdAt != nil)
+    }
+
+    /// Anyone but an admin gets 403 for a key: said as such, not as a lost sign-in.
+    @Test func aNonAdminsKeyIsForbidden() async throws {
+        let (client, _) = try client(StubTransport(routes: ["/api/api-keys": (403, Data("Forbidden".utf8))]))
+        await #expect(throws: ConnectionError.server(status: 403)) {
+            try await client.createAPIKey(name: "Kiku on Apple Watch", userId: "u1", expiresIn: 60)
+        }
+    }
+
+    /// Revoking with the key itself: done once the key is gone (2xx, 404, 401), else kept.
+    @Test func revokingWithTheKeyItself() async throws {
+        let base = URL(string: "https://abs.example")!
+        for (status, done) in [(200, true), (404, true), (401, true), (403, false), (500, false), (502, false)] {
+            let transport = StubTransport { _ in (status, Data()) }
+            #expect(await AudiobookshelfClient.revokeAPIKey(id: "k1", key: "the-key", baseURL: base, http: HTTPClient(transport: transport)) == done)
+            #expect(transport.requests.first?.httpMethod == "DELETE")
+            #expect(transport.requests.first?.value(forHTTPHeaderField: "Authorization") == "Bearer the-key")
+            #expect(transport.requests.first?.url?.path() == "/api/api-keys/k1")
+        }
+        let offline = StubTransport { _ in throw URLError(.notConnectedToInternet) }
+        #expect(await AudiobookshelfClient.revokeAPIKey(id: "k1", key: "the-key", baseURL: base, http: HTTPClient(transport: offline)) == false)
+    }
+
     @Test func expandedItemHasItsEpisodes() async throws {
         let transport = StubTransport(routes: ["/api/items/show": (200, try fixture("item.json"))])
         let item = try await client(transport).0.item(id: "show")
