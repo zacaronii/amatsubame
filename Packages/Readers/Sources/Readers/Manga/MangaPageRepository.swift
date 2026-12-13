@@ -48,7 +48,13 @@ public enum MangaPageError: Error, LocalizedError, Equatable {
 public actor MangaPageRepository {
     private let cache: PageCacheStore
     private let source: @Sendable () -> (any MangaPageSource)?
-    private var inFlight: [PageCacheKey: Task<Data, any Error>] = [:]
+    /// By generation too: after a switch to another Kavita server the same chapter and page are
+    /// another page, which mustn't join the first one's request.
+    private var inFlight: [InFlightKey: Task<Data, any Error>] = [:]
+    private struct InFlightKey: Hashable {
+        var key: PageCacheKey
+        var generation: Int?
+    }
     private var prefetchTask: Task<Void, Never>?
 
     public init(cache: PageCacheStore, source: @escaping @Sendable () -> (any MangaPageSource)?) {
@@ -61,9 +67,11 @@ public actor MangaPageRepository {
         if let data = cache.data(for: key), let cached = try? JSONDecoder().decode([KavitaPageDimension].self, from: data) {
             return cached
         }
+        // Taken before the request: an answer that comes after a switch isn't stored.
+        let generation = cache.generation()
         guard let source = source() else { throw MangaPageError.notConfigured }
         let dimensions = try await source.dimensions(chapterId: chapterId)
-        try? cache.store(JSONEncoder().encode(dimensions), for: key)
+        try? cache.store(JSONEncoder().encode(dimensions), for: key, started: generation)
         return dimensions
     }
 
@@ -75,16 +83,20 @@ public actor MangaPageRepository {
     public func pageData(chapterId: Int, page: Int) async throws -> Data {
         let key = PageCacheKey(chapterId: chapterId, page: page)
         if let data = cache.data(for: key) { return data }
-        if let task = inFlight[key] { return try await task.value }
+        // Taken before the request (the reader's own fetches and prefetches aren't tagged): a page
+        // that comes after a switch isn't stored under the other server's chapter of that number.
+        let generation = cache.generation()
+        let flight = InFlightKey(key: key, generation: generation)
+        if let task = inFlight[flight] { return try await task.value }
         guard let source = source() else { throw MangaPageError.notConfigured }
         let cache = cache
         let task = Task<Data, any Error> {
             let data = try await source.pageData(chapterId: chapterId, page: page)
-            try? cache.store(data, for: key)
+            try? cache.store(data, for: key, started: generation)
             return data
         }
-        inFlight[key] = task
-        defer { inFlight[key] = nil }
+        inFlight[flight] = task
+        defer { if inFlight[flight] == task { inFlight[flight] = nil } }
         return try await task.value
     }
 

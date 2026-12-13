@@ -16,6 +16,9 @@ public final class ReadingProgressRecorder {
     private var pending: (page: Int, scrollId: String?, at: Date, isBook: Bool)?
     private var lastRecorded: (page: Int, scrollId: String?, characters: Int?)?
     private var debounceTask: Task<Void, Never>?
+    /// The namespace generation when the reader opened: after a switch to another server (or
+    /// account), this reader's places are no longer the active ones and aren't written.
+    private let generation: Int?
 
     public init(
         chapter: ReaderChapter,
@@ -31,6 +34,7 @@ public final class ReadingProgressRecorder {
         self.syncNow = syncNow
         self.debounce = debounce
         self.now = now
+        generation = progressStore.generation()
     }
 
     /// Call when the reader opens at `page` so that simply opening a chapter isn't recorded.
@@ -46,11 +50,11 @@ public final class ReadingProgressRecorder {
         guard lastRecorded?.page != page || lastRecorded?.scrollId != scrollId || lastRecorded?.characters != characters else { return }
         lastRecorded = (page, scrollId, characters)
         let turned = now()
-        try? progressStore.save(LocalReadingProgress(
+        guard (try? progressStore.save(LocalReadingProgress(
             chapterId: chapter.chapterId, seriesId: chapter.seriesId, volumeId: chapter.volumeId,
             libraryId: chapter.libraryId, page: page, pages: chapter.pages, updatedAt: turned, scrollId: scrollId,
             characters: characters
-        ))
+        ), started: generation)) ?? true else { return }
         pending = (page, scrollId, turned, characters != nil)
         debounceTask?.cancel()
         debounceTask = Task { [weak self, debounce] in
@@ -76,6 +80,8 @@ public final class ReadingProgressRecorder {
         debounceTask = nil
         guard let position = pending else { return }
         pending = nil
+        // Switched to another server or account since this reader opened: not its progress to send.
+        guard progressStore.generation() == generation else { return }
         let payload = KavitaProgressPayload(
             volumeId: chapter.volumeId, chapterId: chapter.chapterId,
             pageNum: ProgressSyncPolicy.pageNum(forPage: position.page, pages: chapter.pages, isBook: position.isBook),

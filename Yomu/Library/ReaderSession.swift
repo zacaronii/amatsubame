@@ -268,9 +268,21 @@ extension View {
         fullScreenCover(item: session) { value in
             ReaderContainer(session: value) { session.wrappedValue = nil }
         }
+        .modifier(CloseReaderOnSwitch(session: session))
         #else
         modifier(OpenReaderInMainWindow(session: session))
         #endif
+    }
+}
+
+/// Another Kavita server (or account) signed in to: the book open is the last one's, and its
+/// place couldn't be kept, so the reader closes (on the Mac `AppEnvironment.follow` clears it).
+private struct CloseReaderOnSwitch: ViewModifier {
+    @Binding var session: ReaderSession?
+    @Environment(AppEnvironment.self) private var environment
+
+    func body(content: Content) -> some View {
+        content.onChange(of: environment.serverGeneration) { session = nil }
     }
 }
 

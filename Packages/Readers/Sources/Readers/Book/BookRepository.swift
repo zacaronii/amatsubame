@@ -1,3 +1,4 @@
+import Core
 import Foundation
 import ZIPFoundation
 
@@ -25,16 +26,30 @@ public actor BookRepository {
         public var package: EpubPackage
     }
 
-    public let directory: URL
+    /// Where the books are: a folder, or the active server's root (Yomu) and its `Books` folder.
+    public let root: StorageRoot
+    private let subfolder: String?
+    public var directory: URL { subfolder.map { root.current.appending(path: $0) } ?? root.current }
     public let limitBytes: Int
     private let download: Download
-    private var inFlight: [Int: Task<Book, any Error>] = [:]
+    /// By folder, not chapter id: another server's chapter with the same id is another book.
+    private var inFlight: [URL: Task<Book, any Error>] = [:]
     private static let marker = ".complete"
     /// Present in a downloaded book's folder: never evicted or cleared with the cache.
     private static let pinMarker = ".pinned"
 
     public init(directory: URL, limitBytes: Int = 1 << 30, download: @escaping Download) {
-        self.directory = directory
+        self.init(root: StorageRoot(directory), subfolder: nil, limitBytes: limitBytes, download: download)
+    }
+
+    /// In `root`'s `Books` folder, wherever the root moves.
+    public init(root: StorageRoot, limitBytes: Int = 1 << 30, download: @escaping Download) {
+        self.init(root: root, subfolder: "Books", limitBytes: limitBytes, download: download)
+    }
+
+    private init(root: StorageRoot, subfolder: String?, limitBytes: Int, download: @escaping Download) {
+        self.root = root
+        self.subfolder = subfolder
         self.limitBytes = limitBytes
         self.download = download
     }
@@ -49,15 +64,16 @@ public actor BookRepository {
 
     /// The unpacked book, downloading it first if needed.
     public func book(chapterId: Int) async throws -> Book {
-        if let task = inFlight[chapterId] { return try await task.value }
-        let task = Task { try await load(chapterId: chapterId) }
-        inFlight[chapterId] = task
-        defer { inFlight[chapterId] = nil }
+        // The folder as it is now (the active server's): a switch meanwhile doesn't move it.
+        let folder = folder(chapterId: chapterId)
+        if let task = inFlight[folder] { return try await task.value }
+        let task = Task { try await load(chapterId: chapterId, into: folder) }
+        inFlight[folder] = task
+        defer { inFlight[folder] = nil }
         return try await task.value
     }
 
-    private func load(chapterId: Int) async throws -> Book {
-        let folder = folder(chapterId: chapterId)
+    private func load(chapterId: Int, into folder: URL) async throws -> Book {
         let marker = folder.appending(path: Self.marker)
         if !FileManager.default.fileExists(atPath: marker.path(percentEncoded: false)) {
             let data = try await download(chapterId)
@@ -123,7 +139,10 @@ public actor BookRepository {
     // MARK: Downloads
 
     /// Keeps a book on the device (a download): eviction and Clear skip it.
-    public func pin(chapterId: Int) {
+    /// Not for work begun before a switch (`started`, the namespace generation): the root is
+    /// another server's now, and its chapter of that number isn't the one downloaded.
+    public func pin(chapterId: Int, started: Int? = ReaderNamespace.workGeneration) {
+        if let started, started != root.generation { return }
         FileManager.default.createFile(atPath: folder(chapterId: chapterId).appending(path: Self.pinMarker).path(percentEncoded: false),
                                        contents: nil)
     }

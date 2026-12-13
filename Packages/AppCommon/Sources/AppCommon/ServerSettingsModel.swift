@@ -79,6 +79,7 @@ open class ServerSettingsModel {
             case .first, .other: answeredOther = false
             }
         }
+        try await beforeSaving(account)
         for (key, value) in secrets {
             try environment.secrets.setSecret(value, for: key)
         }
@@ -87,17 +88,29 @@ open class ServerSettingsModel {
         environment.syncNow(retryWaiting: true)
     }
 
+    /// Runs with the account as it will be saved (its identity settled), before anything is
+    /// written: an app's last question (Yomu: whose are the books on this device?). Throw to
+    /// cancel the sign-in.
+    open func beforeSaving(_ account: ServerAccount) async throws {}
+
     // MARK: Is this the same server?
 
     public enum SameServerAnswer: Sendable { case same, other, cancel }
 
     public struct SameServerQuestion: Identifiable, Equatable {
+        public enum Kind: Equatable, Sendable {
+            /// Is `new` the same server as `old`?
+            case sameServer(old: URL)
+            /// Are the books on this device from `new`? (Yomu, data from before it was kept per server.)
+            case booksFrom
+        }
         public let id = UUID()
-        public let old: URL
+        public let kind: Kind
         public let new: URL
     }
 
     public struct SignInCancelled: LocalizedError {
+        public init() {}
         public var errorDescription: String? { "Sign-in cancelled. Nothing was changed." }
     }
 
@@ -108,12 +121,17 @@ open class ServerSettingsModel {
     @ObservationIgnored var questionPresenters = 0
 
     func askSameServer(old: URL, new: URL) async -> SameServerAnswer {
-        // A question nobody can see is a cancelled sign-in, never a guess.
+        await ask(.sameServer(old: old), new: new)
+    }
+
+    /// Asks on the form that signs in (`SameServerQuestionAlert`). A question nobody can see is a
+    /// cancelled sign-in, never a guess.
+    public func ask(_ kind: SameServerQuestion.Kind, new: URL) async -> SameServerAnswer {
         guard questionPresenters > 0 else { return .cancel }
         answerSameServer(.cancel)
         return await withCheckedContinuation { continuation in
             sameServerAnswer = continuation
-            sameServerQuestion = SameServerQuestion(old: old, new: new)
+            sameServerQuestion = SameServerQuestion(kind: kind, new: new)
         }
     }
 
