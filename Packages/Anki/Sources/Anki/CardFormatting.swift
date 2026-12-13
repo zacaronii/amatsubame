@@ -10,9 +10,9 @@ public enum CardFormatting {
         var result = ""
         for segment in Furigana.segments(expression: expression, reading: reading) {
             if let reading = segment.reading {
-                result += (result.isEmpty ? "" : " ") + "\(segment.text)[\(reading)]"
+                result += (result.isEmpty ? "" : " ") + "\(escape(segment.text))[\(escape(reading))]"
             } else {
-                result += segment.text
+                result += escape(segment.text)
             }
         }
         return result

@@ -291,3 +291,12 @@ struct AnimatedClipContext: MiningContext {
         #expect(model.sentence(for: Self.hisshi, on: nested) == "必死だった。")
     }
 }
+
+@Suite struct FieldWordTests {
+    @Test func aWordWrittenEscapedReadsBackAsItself() {
+        // Cards carry the word escaped (`AnkiNoteBuilder`), so word marks match it unescaped.
+        #expect("AT&amp;T".plainWord == "AT&T")
+        #expect("<b>食[た]べる</b>".plainWord == "食べる")
+        #expect("&lt;b&gt;".plainWord == "<b>")
+    }
+}

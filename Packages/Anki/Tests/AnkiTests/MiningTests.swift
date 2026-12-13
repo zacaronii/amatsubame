@@ -132,6 +132,19 @@ import Testing
         #expect(result.missingFields.isEmpty)
     }
 
+    @Test func theWordIsEscapedInItsFields() throws {
+        // The word comes from the dictionary, and Anki fields are HTML.
+        var card = card
+        card.expression = "<img src=x onerror=alert(1)>"
+        card.reading = "a&b"
+        let fields = try AnkiNoteBuilder.note(for: card, mapping: AnkiSettings.lapisFields, fieldNames: lapisFields,
+                                              pictureFile: nil, audioFile: nil).note.fields
+        #expect(fields["Expression"] == "&lt;img src=x onerror=alert(1)&gt;")
+        #expect(fields["ExpressionReading"] == "a&amp;b")
+        #expect(!CardFormatting.furigana(expression: "<b>食べる", reading: "<b>たべる").contains("<"))
+        #expect(CardFormatting.furigana(expression: "食べる", reading: "たべる") == "食[た]べる")
+    }
+
     @Test func readerCardsLeaveSentenceAudioEmpty() throws {
         let result = try AnkiNoteBuilder.note(for: card, mapping: AnkiSettings.lapisFields, fieldNames: lapisFields,
                                               pictureFile: nil, audioFile: nil)
