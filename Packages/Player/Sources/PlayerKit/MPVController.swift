@@ -17,6 +17,8 @@ public final class MPVController {
     public private(set) var duration: Double = 0
     public private(set) var isPaused = true
     public private(set) var reachedEnd = false
+    /// The video comes over the network (not a file on the device).
+    private var isNetworkStream = false
     public private(set) var isLoaded = false
     /// The file has started playing at its start position (mpv's first playback-restart).
     /// Before that, `timePosition` can still read 0 even when starting part-way in.
@@ -98,8 +100,10 @@ public final class MPVController {
     /// Stops playback and frees mpv. Call when the player closes.
     public func shutdown() {
         guard let mpv = handle else { return }
-        handle = nil
         mpv_set_wakeup_callback(mpv, nil, nil)
+        // Events are read on their own queue: wait for a read under way to finish before mpv
+        // goes (it used mpv as it was freed), and any read queued after finds nothing.
+        events.sync { handle = nil }
         mpv_terminate_destroy(mpv)
     }
 
@@ -119,6 +123,7 @@ public final class MPVController {
         mpv_set_option_string(mpv, "start", String(format: "%.3f", max(start, 0)))
         reachedEnd = false
         hasStarted = false
+        isNetworkStream = location.hasPrefix("http://") || location.hasPrefix("https://")
         // One video's failure isn't the next one's.
         lastError = nil
         isBuffering = false
@@ -331,6 +336,12 @@ public final class MPVController {
         return Double(size) * 8 / duration
     }
 
+    private func double(_ name: String) -> Double? {
+        guard let mpv = handle else { return nil }
+        var value: Double = 0
+        return mpv_get_property(mpv, name, MPV_FORMAT_DOUBLE, &value) >= 0 ? value : nil
+    }
+
     private func int64(_ name: String) -> Int64? {
         guard let mpv = handle else { return nil }
         var value: Int64 = 0
@@ -402,6 +413,21 @@ public final class MPVController {
                 break
             }
         }
+    }
+
+    /// mpv also says a file ended when a stream stops for good (the connection dropped and the
+    /// cache ran out): whether that's what an end at this time means, so it isn't taken for the
+    /// end (full-length progress, Up Next). The later of the time last delivered and mpv's own
+    /// now (a seek past the end may still be on its way). Never for a file on the device: it
+    /// can't lose its connection, and its stated length can be off.
+    nonisolated static func streamWasLost(delivered: Double, current: Double?, duration: Double, isNetworkStream: Bool) -> Bool {
+        isNetworkStream && !isAtTheEnd(time: max(delivered, current ?? 0), duration: duration)
+    }
+
+    /// Whether `time` is the end of a video `duration` long: within a few seconds of it, or
+    /// any time when the length isn't known (a live stream).
+    nonisolated static func isAtTheEnd(time: Double, duration: Double) -> Bool {
+        !(duration.isFinite && duration > 0) || time >= duration - 5
     }
 
     enum Update: Sendable {
@@ -507,7 +533,13 @@ public final class MPVController {
         case .time(let value): moveTime(to: value)
         case .duration(let value): duration = value
         case .paused(let value): isPaused = value
-        case .ended(let value): reachedEnd = value
+        case .ended(let value):
+            // mpv's own time now, not the last one delivered: a seek past the end may still be on its way.
+            if value, Self.streamWasLost(delivered: timePosition, current: double("time-pos"), duration: duration, isNetworkStream: isNetworkStream) {
+                lastError = "The connection to the server was lost. Close and open the episode again to go on from here."
+            } else {
+                reachedEnd = value
+            }
         case .tracks(let value): tracks = value
         case .chapters(let value): fileChapters = value
         case .volume(let value): volume = value

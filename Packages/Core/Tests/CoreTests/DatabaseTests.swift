@@ -121,3 +121,26 @@ import Testing
         #expect(!URLError(.notConnectedToInternet).isCancellation)
     }
 }
+
+/// The shared setup's database is used by several processes: a write while another holds the
+/// lock waits for it instead of failing at once.
+@Suite struct SharedDatabaseLockTests {
+    @Test func aWriteWaitsForAnotherConnectionsLock() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "busy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = try AppDatabase.onDisk(directory: folder, shared: true)
+        let second = try AppDatabase.onDisk(directory: folder, shared: true)
+        let holding = Task.detached {
+            try first.writer.write { db in
+                try db.execute(sql: "INSERT INTO outboxHeld (kind, since) VALUES ('kavitaProgress', ?)", arguments: [Date()])
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        try await second.writer.write { db in
+            try db.execute(sql: "INSERT INTO outboxHeld (kind, since) VALUES ('jellyfinProgress', ?)", arguments: [Date()])
+        }
+        try await holding.value
+        #expect(try await second.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outboxHeld") } == 2)
+    }
+}

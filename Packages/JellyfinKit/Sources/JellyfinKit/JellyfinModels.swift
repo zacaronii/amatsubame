@@ -8,7 +8,11 @@ public enum JellyfinTicks {
     public static let perSecond: Int64 = 10_000_000
 
     public static func seconds(_ ticks: Int64) -> Double { Double(ticks) / Double(perSecond) }
-    public static func ticks(_ seconds: Double) -> Int64 { Int64((max(seconds, 0) * Double(perSecond)).rounded()) }
+    /// NaN or infinity (a player's odd time) is 0; a time past Int64's range is held at it.
+    public static func ticks(_ seconds: Double) -> Int64 {
+        guard seconds.isFinite, seconds > 0 else { return 0 }
+        return Int64(min(seconds * Double(perSecond), 9.2e18).rounded())
+    }
 }
 
 public struct JellyfinItemsPage: Decodable, Sendable {

@@ -47,7 +47,8 @@ public enum JSONValue: Equatable, Sendable, Codable {
 
     public var string: String? { if case .string(let value) = self { value } else { nil } }
     public var double: Double? { if case .number(let value) = self { value } else { nil } }
-    public var int: Int? { double.flatMap { $0.rounded() == $0 ? Int($0) : nil } }
+    /// A whole number in Int's range (past it, or not finite: nil, not a stop).
+    public var int: Int? { double.flatMap { $0.isFinite && $0.rounded() == $0 && abs($0) < 9e18 ? Int($0) : nil } }
     public var bool: Bool? { if case .bool(let value) = self { value } else { nil } }
     public var array: [JSONValue]? { if case .array(let value) = self { value } else { nil } }
     public var object: [String: JSONValue]? { if case .object(let value) = self { value } else { nil } }

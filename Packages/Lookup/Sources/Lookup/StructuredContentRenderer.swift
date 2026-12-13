@@ -181,7 +181,9 @@ public struct StructuredContentRenderer: Sendable {
         let height = Self.double(object["height"]) ?? 100
         let preferredWidth = Self.double(object["preferredWidth"])
         let preferredHeight = Self.double(object["preferredHeight"])
-        let inverseAspect = (preferredWidth != nil && preferredHeight != nil) ? preferredHeight! / preferredWidth! : height / width
+        let rawAspect = (preferredWidth != nil && preferredHeight != nil) ? preferredHeight! / preferredWidth! : height / width
+        // A zero, negative or missing size in the dictionary: shown square, not a division by zero.
+        let inverseAspect = rawAspect.isFinite && rawAspect > 0 ? rawAspect : 1
         let usedWidth = preferredWidth ?? preferredHeight.map { $0 / inverseAspect } ?? width
         let unit = (object["sizeUnits"] as? String) == "em" ? "em" : "px"
         var containerStyle = "width: \(Self.number(usedWidth))\(unit)"
@@ -230,7 +232,10 @@ public struct StructuredContentRenderer: Sendable {
         }
     }
 
-    private static func number(_ value: Double) -> String {
-        value == value.rounded() ? String(Int(value)) : String(format: "%.4g", value)
+    /// A CSS number. One that isn't finite (a dictionary's odd size) is 0; a whole one in Int's
+    /// range is written without decimals (beyond it Int() would stop the app).
+    static func number(_ value: Double) -> String {
+        guard value.isFinite else { return "0" }
+        return value == value.rounded() && abs(value) < 1e15 ? String(Int(value)) : String(format: "%.4g", value)
     }
 }

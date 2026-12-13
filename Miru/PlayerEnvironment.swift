@@ -381,7 +381,7 @@ final class PlayerEnvironment {
         let duration = item.duration ?? 0
         try? watchProgress.save(LocalWatchProgress(itemId: item.id, seriesId: item.seriesId, position: watched ? duration : 0,
                                                    duration: duration, updatedAt: Date()))
-        let payload = JellyfinPlayedPayload(itemId: item.id, played: watched)
+        let payload = JellyfinPlayedPayload(itemId: item.id, played: watched, markedAt: Date())
         try? common.outbox.enqueue(payload, kind: .jellyfinPlayed, coalesceKey: payload.coalesceKey)
         common.syncNow()
         // The lists read this device's progress again now, and Jellyfin's once it has the mark.
