@@ -140,9 +140,11 @@ public final class MiningService {
     /// Removes a card that hasn't been sent yet. Returns false if it's already on its way.
     @discardableResult
     public func cancel(_ jobId: Int64) -> Bool {
+        // The word, read before the job goes: mined words are shared by the apps, job numbers aren't.
+        let card = try? outbox.job(jobId)?.job.decodePayload(MinedCard.self)
         guard let files = try? outbox.cancel(jobId) else { return false }
         media.remove(files)
-        try? minedWords.removeQueued(jobId: jobId)
+        try? minedWords.removeQueued(jobId: jobId, word: card.map { ($0.expression, $0.reading) })
         revision += 1
         onCancelled?(jobId)
         return true
