@@ -338,4 +338,13 @@ public struct LocalSubtitleStore: Sendable {
             try db.execute(sql: "UPDATE localSubtitle SET uploadedAt = ? WHERE itemId = ?", arguments: [date, itemId])
         }
     }
+
+    /// The server file a copy names was replaced by a new one at `newPath`: the copy names that
+    /// now, for the next replacement (only while it still names the old one).
+    public func moveServerPath(itemId: String, from oldPath: String, to newPath: String) throws {
+        try database.writer.write { db in
+            try db.execute(sql: "UPDATE localSubtitle SET serverPath = ? WHERE itemId = ? AND serverPath = ?",
+                           arguments: [newPath, itemId, oldPath])
+        }
+    }
 }
