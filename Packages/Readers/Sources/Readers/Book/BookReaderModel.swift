@@ -184,7 +184,19 @@ public final class BookReaderModel {
 
     // MARK: Loading
 
+    /// When the page's process last ended for which section (this page's, and the facing one's).
+    private var processEnds: [Bool: (section: Int, at: Date)] = [:]
+
+    /// Notes a process end: false when the same section's page ended it within 30 s already
+    /// (loading it again would only end it again).
+    func noteProcessEnd(companion: Bool, now: Date = .now) -> Bool {
+        defer { processEnds[companion] = (spineIndex, now) }
+        guard let last = processEnds[companion] else { return true }
+        return last.section != spineIndex || now.timeIntervalSince(last.at) > 30
+    }
+
     public func load() async {
+        processEnds = [:]
         state = .loading
         do {
             let book = try await repository.book(chapterId: chapter.chapterId)
@@ -234,6 +246,8 @@ public final class BookReaderModel {
         case start, end
         case xpath(String)
         case fragment(String)
+        /// A place as the page script takes it (one a load was asked to open at).
+        case script(String)
         /// This device's own place: a fraction of the section's characters (exact in paged
         /// layouts, where a page can start inside a paragraph), the xpath for scrolling.
         case place(xpath: String?, fraction: Double)
@@ -244,6 +258,7 @@ public final class BookReaderModel {
             case .end: "'end'"
             case .xpath(let path): "{xpath: \(BookWebController.jsString(path))}"
             case .fragment(let id): "{fragment: \(BookWebController.jsString(id))}"
+            case .script(let script): script
             case let .place(xpath, fraction): "{xpath: \(BookWebController.jsString(xpath ?? "")), fraction: \(fraction)}"
             }
         }
@@ -265,6 +280,8 @@ public final class BookReaderModel {
               let url = BookSchemeHandler.url(chapterId: chapter.chapterId, path: package.spine[section].path) else { return }
         spineIndex = section
         if section != sectionCount - 1 { finishedHere = false }
+        // The place reported next is this section's (until then there's none: not the last one's).
+        currentXPath = nil
         loadingSince = .now
         // The page tells which section it is in its reports: the last one's page lives on until
         // the new one has loaded, and a late report of it isn't this section's.
@@ -429,6 +446,11 @@ public final class BookReaderModel {
             } else {
                 companion?.run("window.bookReader?.follow(\(wanted))")
             }
+        case .processEnded:
+            // The facing page went blank: load it again, unless it keeps ending.
+            guard noteProcessEnd(companion: true) else { return }
+            companionSection = nil
+            syncCompanion()
         case .edge, .userScrolled, .input, .failed:
             break
         }
@@ -544,6 +566,14 @@ public final class BookReaderModel {
         case .failed(let message):
             loadingSince = nil
             showMessage(message)
+        case .processEnded(let opening):
+            // WebKit's page process ended (memory pressure): the same section again, where it was
+            // (or where it was to open, mid-load). One that keeps ending it stops, with Retry.
+            guard noteProcessEnd(companion: false) else {
+                state = .failed("This part of the book keeps stopping the page (it may be too large to show).")
+                return
+            }
+            open(section: spineIndex, at: opening.map { .script($0) } ?? currentXPath.map { .xpath($0) } ?? .start)
         }
     }
 
