@@ -24,16 +24,24 @@ class Poller:
         self.wake = threading.Event()
 
     def poll_once(self, now=None):
-        """Returns how many episodes were queued."""
+        """Returns how many episodes were queued. A library that can't be read is skipped and named in
+        the poll's error; the others are still checked."""
         now = now or time.time()
         libraries = self.audiobookshelf.libraries()
         self.db.sync_libraries(libraries)
         enabled = set(self.db.enabled_libraries())
-        queued = 0
+        queued, problems = 0, []
+        if not libraries and self.db.libraries():
+            problems.append('Audiobookshelf listed no libraries')
         for library in libraries:
             if library['id'] not in enabled:
                 continue
-            episodes = self.audiobookshelf.episodes(library['id'])
+            try:
+                episodes = self.audiobookshelf.episodes(library['id'])
+            except Exception as error:
+                log.warning('poll of %s failed: %s', library['name'], error)
+                problems.append(f'{library["name"]}: {error}')
+                continue
             self.db.sync_shows(library['id'], getattr(self.audiobookshelf, 'shows', {}).get(library['id'], {}))
             # The web page's rules (1.10): a show skipped, high or low; the library new episodes only.
             rules = self.db.rules(library['id'])
@@ -46,7 +54,7 @@ class Poller:
                 priority = NEW if mode == 'high' else BACKLOG if mode == 'low' else NEW if is_new else BACKLOG
                 queued += self.db.offer(episode, priority, model_key(self.model), now=now)
         self.db.set_meta('last_poll', now)
-        self.db.set_meta('last_poll_error', '')
+        self.db.set_meta('last_poll_error', '; '.join(problems)[:300])
         if queued:
             log.info('queued %d episode(s)', queued)
             self.on_queued()

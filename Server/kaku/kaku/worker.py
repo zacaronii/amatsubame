@@ -143,6 +143,9 @@ class Worker:
     def process(self, job):
         episode = self.episode(job)
         # The file may have been replaced since it was queued: the transcript is of what's there now.
+        if job['fingerprint'] != episode.fingerprint and not is_jellyfin(job['item_id']):
+            # The poller still has the old one, and would queue the episode again at every poll.
+            self.audiobookshelf.forget(job['item_id'])
         job['fingerprint'] = episode.fingerprint
         job['duration'] = episode.duration
         work = os.path.join(self.data_dir, 'tmp', f"{job['item_id']}-{job['episode_id']}")

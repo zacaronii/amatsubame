@@ -1,11 +1,12 @@
 """Kaku's SQLite database: which libraries are on, the job queue, and the transcripts made."""
 from __future__ import annotations
 
+import os
 import sqlite3
 import threading
 import time
 
-from . import is_current
+from . import is_current, same_audio
 
 # Job priorities, highest first.
 NOW, NEW, BACKLOG = 0, 1, 2
@@ -70,7 +71,11 @@ class Database:
     # Libraries
 
     def sync_libraries(self, libraries):
-        """Records Audiobookshelf's libraries (new ones start off) and forgets removed ones."""
+        """Records Audiobookshelf's libraries (new ones start off) and forgets removed ones. An empty
+        list is taken for a server that isn't itself, and changes nothing: forgetting them all would
+        switch them all off."""
+        if not libraries:
+            return
         with self.lock:
             ids = [library['id'] for library in libraries]
             for library in libraries:
@@ -85,9 +90,13 @@ class Database:
         return [dict(row) | {'enabled': bool(row['enabled'])} for row in self.execute('SELECT * FROM library ORDER BY name')]
 
     def set_enabled(self, library_id, enabled):
-        self.execute('UPDATE library SET enabled = ? WHERE id = ?', (int(enabled), library_id))
-        if not enabled:
-            self.execute("DELETE FROM job WHERE library_id = ? AND state IN ('queued', 'failed')", (library_id,))
+        """Off removes the library's waiting and failed jobs, except those asked for (a library
+        needn't be on for that)."""
+        changed = self.execute('UPDATE library SET enabled = ? WHERE id = ? AND enabled != ? RETURNING id',
+                               (int(enabled), library_id, int(enabled)))
+        if changed and not enabled:
+            self.execute(f"DELETE FROM job WHERE library_id = ? AND state IN ('queued', 'failed') AND priority != {NOW}",
+                         (library_id,))
 
     def enabled_libraries(self):
         return [row['id'] for row in self.execute('SELECT id FROM library WHERE enabled = 1')]
@@ -103,12 +112,13 @@ class Database:
         now = now or time.time()
         key = (episode.item_id, episode.episode_id)
         with self.lock:
-            done = self.connection.execute('SELECT fingerprint, model FROM transcript WHERE item_id = ? AND episode_id = ?',
+            done = self.connection.execute('SELECT fingerprint, model, path FROM transcript WHERE item_id = ? AND episode_id = ?',
                                            key).fetchone()
-            if not force and done and is_current(done['model'], done['fingerprint'], episode.fingerprint):
+            # A transcript whose file is gone (deleted, or not restored with the database) is made again.
+            if not force and done and os.path.isfile(done['path']) and is_current(done['model'], done['fingerprint'], episode.fingerprint):
                 return False
             job = self.connection.execute('SELECT * FROM job WHERE item_id = ? AND episode_id = ?', key).fetchone()
-            if job and job['fingerprint'] == episode.fingerprint:
+            if job and same_audio(job['fingerprint'], episode.fingerprint):
                 # Failed or cancelled: only when asked for again (the apps, Transcribe Again, the page).
                 if job['state'] == 'running' or (job['state'] in ('failed', 'cancelled') and priority != NOW):
                     return False
@@ -198,7 +208,10 @@ class Database:
     MODES = ('skip', 'pause', 'high', 'low')
 
     def sync_shows(self, library_id, titles):
-        """A library's shows or books as its last listing had them ({item id: title})."""
+        """A library's shows or books as its last listing had them ({item id: title}); an empty
+        one changes nothing."""
+        if not titles:
+            return
         with self.lock:
             for item_id, title in titles.items():
                 self.connection.execute(
@@ -383,8 +396,9 @@ class Database:
     # Transcripts
 
     def transcript(self, item_id, episode_id):
+        """None too when its file is gone."""
         rows = self.execute('SELECT * FROM transcript WHERE item_id = ? AND episode_id = ?', (item_id, episode_id))
-        return dict(rows[0]) if rows else None
+        return dict(rows[0]) if rows and os.path.isfile(rows[0]['path']) else None
 
     # Meta
 

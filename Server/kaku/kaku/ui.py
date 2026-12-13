@@ -218,7 +218,7 @@ def add_ui(app: FastAPI, service):
                              button('New only', 'library-backlog', library=library_id, value='off',
                                     confirm=f'Only new episodes in “{name}”? Its waiting backlog is removed; transcripts stay.'))
                           + (button('Turn off', 'library-off', library=library_id,
-                                    confirm=f'Turn off “{name}”? Its waiting and failed jobs are removed; transcripts stay.')
+                                    confirm=f'Turn off “{name}”? Its waiting and failed jobs are removed, except ones asked for; transcripts stay.')
                              if enabled else button('Turn on', 'library-on', library=library_id)))
             return (f'<li><span class="title">{escape(name)}</span><span class="detail">{escape(kind)} · {state} · '
                     f'{done} transcribed · {waiting} waiting · {counts.get("failed", 0)} failed · '

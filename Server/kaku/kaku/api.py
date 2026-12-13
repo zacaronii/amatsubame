@@ -235,7 +235,7 @@ def create_app(service):
         if unknown:
             raise HTTPException(400, f'No such library: {", ".join(unknown)}')
         for library_id in known:
-            db.set_enabled(library_id, library_id in request.enabled)
+            db.set_enabled(library_id, library_id in request.enabled)  # does nothing to one that stays as it is
         service.poller.wake.set()
         return libraries()
 
@@ -282,15 +282,20 @@ def create_app(service):
             raise HTTPException(503, 'Kaku isn’t connected to Jellyfin (JELLYFIN_URL and JELLYFIN_API_KEY).')
         return service.jellyfin
 
-    def jellyfin_state(jellyfin_id):
+    def jellyfin_job(jellyfin_id):
+        """(state, the job if that's what the state is of)."""
         item_id = kaku_id(jellyfin_id)
         if db.transcript(item_id, ''):
-            return {'itemId': jellyfin_id, 'state': 'done'}
+            return 'done', None
         job = db.job(item_id, '')
-        if job is None or job['state'] == 'cancelled':
-            return {'itemId': jellyfin_id, 'state': 'missing'}
-        position = db.position(item_id, '')
-        return {'itemId': jellyfin_id, 'state': job['state'], 'progress': job['progress'], 'error': job['error'],
+        return ('missing', None) if job is None or job['state'] == 'cancelled' else (job['state'], job)
+
+    def jellyfin_state(jellyfin_id):
+        state, job = jellyfin_job(jellyfin_id)
+        if job is None:
+            return {'itemId': jellyfin_id, 'state': state}
+        position = db.position(job['item_id'], '')
+        return {'itemId': jellyfin_id, 'state': state, 'progress': job['progress'], 'error': job['error'],
                 **({'position': position} if position is not None else {})}
 
     @app.post('/jellyfin/jobs', dependencies=[Depends(authorized)])
@@ -321,7 +326,7 @@ def create_app(service):
     def jellyfin_statuses(request: JellyfinRequest):
         if len(request.itemIds) > MAX_STATUS:
             raise HTTPException(400, f'Ask for at most {MAX_STATUS} episodes at a time.')
-        return {'statuses': {jellyfin_id: jellyfin_state(jellyfin_id)['state'] for jellyfin_id in request.itemIds}}
+        return {'statuses': {jellyfin_id: jellyfin_job(jellyfin_id)[0] for jellyfin_id in request.itemIds}}
 
     @app.get('/jellyfin/transcripts/{jellyfin_id}', dependencies=[Depends(authorized)])
     def jellyfin_transcript(jellyfin_id: str, format: str = 'json'):
