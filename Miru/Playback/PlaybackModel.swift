@@ -853,7 +853,8 @@ final class PlaybackModel {
             item = saved.item
             playSessionId = nil
         }
-        guard session.itemId == opening else { return }
+        // Closed meanwhile: nothing starts (no stream, no Jellyfin session left behind).
+        guard session.itemId == opening, !isClosed else { return }
         guard let sourceId = source?.id ?? saved?.mediaSourceId else {
             error = "Jellyfin has no playable file for this item."
             return
@@ -883,7 +884,7 @@ final class PlaybackModel {
             } else {
                 showOSD("Couldn't get a lower quality: playing the original")
             }
-            guard session.itemId == opening else { return }
+            guard session.itemId == opening, !isClosed else { return }
         }
         self.item = item
         condensed = SeriesPlayerSetting.load(environment.common.database, seriesKey: item.seriesId ?? item.id).condensed
@@ -955,13 +956,14 @@ final class PlaybackModel {
             let japanese = JellyfinSubtitlePicker.japanese(in: streams)
             await loadSubtitles(japanese, client: client, item: item, sourceId: sourceId,
                                 audioIndex: streams.first { $0.isAudio && $0.isJapanese }?.ffmpegIndex(in: streams))
+            guard !isClosed else { return }
             // None on Jellyfin: Kaku may have transcribed it (asked for with the rest of a season).
             if japanese == nil, !session.isExtra { followKaku(itemId: item.id, applies: false) }
         } else {
             loadSavedSubtitles(itemId: item.id)
         }
         let loaded = await segmentsTask.value
-        guard self.item?.id == item.id else { return }
+        guard self.item?.id == item.id, !isClosed else { return }
         segments = loaded
         updateSegment()
         await resolveUpNext(client: client, item: item)

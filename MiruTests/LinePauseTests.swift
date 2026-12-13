@@ -172,7 +172,9 @@ final class FakeEngine: PlayerEngine {
         model.timeChanged()
     }
 
-    func load(_ url: URL, headers: [String: String], start: Double) {}
+    /// What `load` was asked to open.
+    @ObservationIgnored private(set) var loaded: [URL] = []
+    func load(_ url: URL, headers: [String: String], start: Double) { loaded.append(url) }
     func shutdown() {}
     func setPaused(_ paused: Bool) {
         if pausesLate {
