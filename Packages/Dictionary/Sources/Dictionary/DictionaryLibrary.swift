@@ -9,6 +9,9 @@ public struct DictionaryImportOutcome: Equatable, Sendable {
     /// True when an older revision with the same title was replaced.
     public var replacedPrevious: Bool
     public var seconds: Double
+    /// What the import had to leave out (entries too long to store, files it couldn't read),
+    /// to show beside the result; nil when nothing was.
+    public var warning: String?
 }
 
 /// A Yomitan dictionary's `index.json`: what it is and, for self-updating ones, where its
@@ -283,8 +286,10 @@ public final class DictionaryLibrary: Sendable {
         }
         try await reloadEngine()
         if let existing { try? fileManager.removeItem(at: folder(for: existing)) }
+        let warning = summary.warning
+        if let warning { AppLog.error(.dictionaries, "\(record.title): \(warning)") }
         return DictionaryImportOutcome(dictionary: record, replacedPrevious: existing != nil,
-                                       seconds: Date().timeIntervalSince(started))
+                                       seconds: Date().timeIntervalSince(started), warning: warning)
     }
 
     /// Leftovers of imports that never finished (the process was stopped mid-import), and
@@ -312,6 +317,20 @@ public final class DictionaryLibrary: Sendable {
         var pitches: Int
         var kanji: Int
         var media: Int
+        /// Optional: prebuilt packages from before they were counted have neither.
+        var skippedEntries: Int? = nil
+        var unreadableBanks: Int? = nil
+
+        var warning: String? {
+            var parts: [String] = []
+            if let skipped = skippedEntries, skipped > 0 {
+                parts.append(skipped == 1 ? "1 entry too long to store" : "\(skipped) entries too long to store")
+            }
+            if let banks = unreadableBanks, banks > 0 {
+                parts.append(banks == 1 ? "1 file it couldn't read" : "\(banks) files it couldn't read")
+            }
+            return parts.isEmpty ? nil : "Left out \(parts.joined(separator: " and "))."
+        }
     }
 
     private static func runImport(zip: URL, into staging: URL, lowMemory: Bool) throws -> ImportSummary {
@@ -331,7 +350,9 @@ public final class DictionaryLibrary: Sendable {
             frequencies: Int(hd_import_result_freq_count(result)),
             pitches: Int(hd_import_result_pitch_count(result)),
             kanji: Int(hd_import_result_kanji_count(result)),
-            media: Int(hd_import_result_media_count(result))
+            media: Int(hd_import_result_media_count(result)),
+            skippedEntries: Int(hd_import_result_skipped_entries(result)),
+            unreadableBanks: Int(hd_import_result_unreadable_banks(result))
         )
     }
 

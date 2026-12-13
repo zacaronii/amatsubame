@@ -55,6 +55,40 @@ import Testing
         #expect(try library.dictionaries().isEmpty)
     }
 
+    @Test func anEntryWithFieldsTooLongForTheFormatIsLeftOut() async throws {
+        // Tags have a one-byte length in hoshidicts' records, an expression two bytes.
+        var builder = TestDictionaryBuilder(title: "Long")
+        builder.terms = [
+            .init("長い", "ながい", glossary: ["long tags"], definitionTags: String(repeating: "t", count: 300)),
+            .init(String(repeating: "長", count: 22_000), "ながい", glossary: ["long word"]),
+            .init("短い", "みじかい", glossary: ["short"], definitionTags: "adj"),
+        ]
+        let library = try makeLibrary()
+        let outcome = try await library.importDictionary(at: try builder.write())
+        #expect(outcome.dictionary.termCount == 1)
+        #expect(outcome.warning == "Left out 2 entries too long to store.")
+        #expect(await library.engine.lookup("長い").isEmpty)
+        #expect(await library.engine.lookup("短い").first?.glossaries.first?.definitionTags == ["adj"])
+    }
+
+    @Test func aBankThatDoesntParseIsReported() async throws {
+        let url = try zip { zip in
+            try zip.add("term_bank_1.json", json: [["読む", "よむ", "", "v5", 0, ["to read"], 1, ""]])
+            zip.add("term_bank_2.json", Data("[[\"broken".utf8))
+        }
+        let library = try makeLibrary()
+        let outcome = try await library.importDictionary(at: url)
+        #expect(outcome.dictionary.termCount == 1)
+        #expect(outcome.warning == "Left out 1 file it couldn't read.")
+    }
+
+    @Test func aCleanImportHasNoWarning() async throws {
+        var builder = TestDictionaryBuilder(title: "Clean")
+        builder.terms = [.init("読む", "よむ")]
+        let outcome = try await makeLibrary().importDictionary(at: try builder.write())
+        #expect(outcome.warning == nil)
+    }
+
     /// A dictionary whose compiled blobs.bin is a couple of MB: glossaries zstd can't shrink.
     func bulkyDictionary() throws -> URL {
         var builder = TestDictionaryBuilder(title: "Bulky")
