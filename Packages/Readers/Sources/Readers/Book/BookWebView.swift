@@ -119,7 +119,7 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
     /// "off"…), asked as each section loads. The Mac only: there's no pointer to rest elsewhere.
     var hoverLookup: () -> String = { "off" }
     /// The section loading: its settings and place, given to the reader once it has loaded.
-    private var pendingOpen: (settings: [String: Any], position: String)?
+    private var pendingOpen: (settings: [String: Any], position: String, url: URL)?
     /// A load awaited without the reader's layout (read-along reads the text this way).
     private var loading: CheckedContinuation<Bool, Never>?
 
@@ -177,7 +177,7 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     /// Loads a section and positions it once laid out. `at` is a JS value: 'start', 'end', {xpath}, {fragment}.
     func load(_ url: URL, settings: [String: Any], at position: String) {
-        pendingOpen = (settings, position)
+        pendingOpen = (settings, position, url)
         webView.load(URLRequest(url: url))
     }
 
@@ -227,6 +227,13 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
         if finishWaiting(true) { return }
+        startOpening()
+    }
+
+    /// Hands the section loading its settings and place. On the page's 'loaded' (its document is
+    /// parsed), so a picture that never arrives (WebKit's didFinish waits for every one) doesn't
+    /// keep it blank; didFinish too, in case that message never came.
+    private func startOpening() {
         #if os(macOS)
         run("window.lookupBridge?.setHover(\(Self.jsString(hoverLookup())))")
         #endif
@@ -298,6 +305,13 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
             onEvent(.userScrolled)
         case "input":
             onEvent(.input)
+        case "loaded":
+            // A load awaited for read-along waits for didFinish (all of the text and pictures).
+            // Only the section asked for: a page still loading when another was asked for says
+            // 'loaded' too, and isn't the one to open.
+            guard loading == nil, let pending = pendingOpen?.url, let page = (body["url"] as? String).flatMap(URL.init(string:)),
+                  page.host() == pending.host(), BookSchemeHandler.path(of: page) == BookSchemeHandler.path(of: pending) else { return }
+            startOpening()
         case "ready":
             onEvent(.ready)
         default:

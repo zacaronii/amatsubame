@@ -423,20 +423,29 @@
   /// `at`: 'start', 'end', {xpath}, {fragment}, or {xpath, fraction}: the place as a fraction of
   /// the section's characters (exact in paged layouts), the xpath for scrolling.
   async function open(settings, at) {
+    // Opening starts once the document is parsed (Swift is told 'loaded'), not once everything
+    // has loaded: a picture that never arrives would hold that forever. The book's stylesheets
+    // set the writing direction, so they come first (each picture and stylesheet for at most
+    // `pictureWait`), then its fonts, then its pictures.
+    const deadline = Date.now() + pictureWait;
+    const loaded = (element) => new Promise((done) => {
+      element.addEventListener('load', done, {once: true});
+      element.addEventListener('error', done, {once: true});
+    });
+    const until = (promises) => Promise.race([Promise.all(promises),
+      new Promise((done) => setTimeout(done, Math.max(0, deadline - Date.now())))]);
+    await until([...document.querySelectorAll('link[rel~="stylesheet"]')].filter((link) => !link.sheet).map(loaded));
     ensureMasks();
     applySettings(settings);
-    await document.fonts?.ready;
+    // `document.fonts.ready` waits for the whole document to load: instead, lay out once (which
+    // asks for the fonts the text uses) and wait for those.
+    void document.body.getBoundingClientRect();
+    await until([...(document.fonts ?? [])].filter((face) => face.status === 'loading').map((face) => face.loaded.catch(() => {})));
     // The pictures set the layout, but one that's slow (from the internet) or never loads
     // mustn't keep the section hidden: past a short wait it opens without them, and is laid
     // out again, at the same place, as each late one arrives.
     const waiting = [...document.images].filter((img) => !img.complete);
-    await Promise.race([
-      Promise.all(waiting.map((img) => new Promise((done) => {
-        img.addEventListener('load', done, {once: true});
-        img.addEventListener('error', done, {once: true});
-      }))),
-      new Promise((done) => setTimeout(done, pictureWait)),
-    ]);
+    await until(waiting.map(loaded));
     const late = waiting.filter((img) => !img.complete);
     latePictures = late.length;
     for (const img of late) {
@@ -1310,4 +1319,6 @@
     found: {show: (run, offset, length) => showReadAlong(run, offset, length, true, true), clear: clearReadAlong},
     readAlong: {show: showReadAlong, clear: clearReadAlong, split: () => readAlongSplit, advance: advanceReadAlong, lastTap: () => lastTap, xpathOfRun, firstVisiblePlace},
     pageCount: () => state.pages.length, page: () => state.page, autoScroll, textMetrics};
+  // The document is parsed (these scripts run at its end): the section can start opening.
+  post({kind: 'loaded', url: location.href});
 })();

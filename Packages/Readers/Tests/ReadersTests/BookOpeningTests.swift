@@ -1,4 +1,5 @@
 import Foundation
+import Network
 @testable import Readers
 import Testing
 import WebKit
@@ -189,5 +190,48 @@ import WebKit
             _ = try await controller.webView.evaluateJavaScript("window.bookReader.previous(); window.bookReader.next(); true")
         }
         #expect(ends.last?.atEnd == true && ends.last?.relaid == false, "once it's in, the last page is the end")
+    }
+
+    /// A server that takes connections and never answers: a picture from it never arrives.
+    final class SilentServer: @unchecked Sendable {
+        let listener: NWListener
+        var connections: [NWConnection] = []
+        init() throws {
+            listener = try NWListener(using: .tcp, on: .any)
+            listener.newConnectionHandler = { [weak self] connection in
+                self?.connections.append(connection)
+                connection.start(queue: .main)
+            }
+        }
+        func start() async throws -> UInt16 {
+            listener.start(queue: .main)
+            let end = Date.now.addingTimeInterval(5)
+            while listener.port == nil || listener.port?.rawValue == 0, Date.now < end { try await Task.sleep(for: .milliseconds(20)) }
+            return try #require(listener.port?.rawValue)
+        }
+        deinit { listener.cancel(); connections.forEach { $0.cancel() } }
+    }
+
+    /// An ordinary picture (not lazy) that never arrives holds WebKit's "finished loading", which
+    /// the reader waited for before opening: the section stayed blank. It opens anyway (a file
+    /// name that needs encoding, too: the page names itself that way when it's parsed).
+    @Test func aPictureThatNeverArrivesDoesntKeepTheSectionBlank() async throws {
+        let server = try SilentServer()
+        let port = try await server.start()
+        let folder = FileManager.default.temporaryDirectory.appending(path: "book-\(UUID())")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data("""
+            <?xml version="1.0" encoding="UTF-8"?>
+            <html xmlns="http://www.w3.org/1999/xhtml"><head><title>t</title></head>
+            <body><p>本文です。</p><img src="http://127.0.0.1:\(port)/slow.png" alt=""/><p>続きです。</p></body></html>
+            """.utf8).write(to: folder.appending(path: "本 1.xhtml"))
+        let controller = BookWebController(folder: folder)
+        controller.webView.frame = CGRect(x: 0, y: 0, width: 600, height: 400)
+        var ready = false
+        controller.onEvent = { if $0 == .ready { ready = true } }
+        let url = try #require(BookSchemeHandler.url(chapterId: 1, path: "本 1.xhtml"))
+        controller.load(url, settings: ["layout": "paged", "writingMode": "horizontal"], at: "'start'")
+        #expect(try await waitUntilReady({ ready }, seconds: 10), "opened without the picture")
+        withExtendedLifetime(server) {}
     }
 }
