@@ -104,3 +104,38 @@ def test_many_jellyfin_states_dont_read_the_queue_for_each(service, monkeypatch)
     monkeypatch.setattr(service.db, 'queue', lambda: pytest.fail('read the whole queue'))
     asked = client(service).post('/jellyfin/transcripts/status', headers=AUTH, json={'itemIds': ['jf-anime-1', 'other']})
     assert asked.json()['statuses'] == {'jf-anime-1': 'queued', 'other': 'missing'}
+
+
+def test_a_book_whose_equal_parts_changed_places_is_transcribed_again(service):
+    """Parts cut to the same length at a constant bit rate have the same size too."""
+    db, server = service.db, service.audiobookshelf
+    book = server.routes['/api/items/book-1?expanded=1']['media']
+    for file in book['audioFiles']:
+        file['metadata']['size'] = 43204000
+    db.sync_libraries(server.libraries())
+    db.offer(server.episode('book-1', ''), ASKED, KEY)
+    run_all(service)
+    assert not db.offer(server.episode('book-1', ''), ASKED, KEY)
+    one, two = book['tracks']
+    one['index'], two['index'] = two['index'], one['index']
+    assert db.offer(server.episode('book-1', ''), ASKED, KEY)
+    run_all(service)
+    for part, ino in zip(book['tracks'], ('900', '901')):  # moved to another disk
+        part['ino'] = ino
+    book['audioFiles'][0]['ino'], book['audioFiles'][1]['ino'] = '900', '901'
+    assert not db.offer(server.episode('book-1', ''), ASKED, KEY)
+
+
+def test_an_episode_given_anothers_file_of_the_same_length_is_transcribed_again(service):
+    _, db = queued(service)
+    episodes = service.audiobookshelf.routes['/api/items/item-1?expanded=1']['media']['episodes']
+    files = [episode['audioFile'] for episode in episodes if episode.get('audioFile')][:2]
+    files[1]['duration'], files[1]['metadata']['size'] = files[0]['duration'], files[0]['metadata']['size']
+    service.audiobookshelf.forget('item-1')
+    service.poller.poll_once(now=NOW + 1)
+    run_all(service)
+    files[0]['ino'], files[1]['ino'] = files[1]['ino'], files[0]['ino']
+    service.audiobookshelf.forget('item-1')
+    assert service.poller.poll_once(now=NOW + 2) == 2
+    run_all(service)
+    assert service.poller.poll_once(now=NOW + 3) == 0

@@ -15,10 +15,14 @@ def model_key(model):
 def same_audio(one, other):
     """Whether two fingerprints are of the same audio. Audiobookshelf's carry each file's inode
     (`ino:size:duration`), which changes when the file only moves to another disk and Audiobookshelf
-    scans it again: a file of the same size and duration is the same one (1.12.1)."""
+    scans it again: a file of the same size and duration is the same one (1.12.1). Except when a
+    book's files only changed places, which equal parts don't show by size and duration."""
     if one == other:
         return True
     ones, others = one.split('+'), other.split('+')
+    places = {file.split(':')[0]: place for place, file in enumerate(ones)}
+    if any(places.get(file.split(':')[0], place) != place for place, file in enumerate(others)):
+        return False
     return len(ones) == len(others) and all(map(_same_file, ones, others))
 
 

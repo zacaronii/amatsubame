@@ -13,7 +13,7 @@ import threading
 import time
 
 from . import PIPELINE, VERSION, model_key
-from .ffmpeg import GUESSED, Unreadable, is_short, run_ffmpeg, seconds
+from .ffmpeg import Unreadable, is_short, run_ffmpeg, seconds
 from .jellyfin import PREFIX, NoJapaneseAudio, is_jellyfin
 from .logs import JobLog, Redactor
 from .pipeline import ModelNotLoaded, ModelNotReady
@@ -32,18 +32,28 @@ class Cancelled(Exception):
     """Cancelled on the web page while it ran (1.9)."""
 
 
+class Made(Exception):
+    """The job's transcript is there already."""
+
+
 class Worse(Exception):
     """The new transcript has clearly less in it than the one there is, which stays."""
 
 
 # Waits before asking a server that didn't answer again: 1 minute, 2, 4, then every 5.
 LONGEST_HOLD = 300
+# Waits of the whole queue after trouble of Kaku's own: 1 minute, 2, 4… up to half an hour.
+LONGEST_REST = 1800
+
+
+class Missing(Exception):
+    """So many transcripts have no file that the folder must be away."""
 
 
 def is_kakus_trouble(error):
     """Whether a job failed on something of Kaku's own that would fail any job: a full or failing
     disk, the GPU's memory taken, a model that can't be downloaded."""
-    if isinstance(error, (sqlite3.OperationalError, MemoryError, ModelNotLoaded)):
+    if isinstance(error, (sqlite3.OperationalError, MemoryError, ModelNotLoaded, Missing)):
         return True
     if isinstance(error, OSError) and error.errno in (errno.ENOSPC, errno.EDQUOT, errno.EROFS, errno.EIO):
         return True
@@ -72,6 +82,10 @@ class Worker:
         # Servers that aren't answering: {name: (when to ask again, how often it hasn't, why)}. Their
         # jobs wait; the other server's go on.
         self.held = {}
+        # The servers that have answered since this round began: one that stops then stopped during the job.
+        self.spoke = set()
+        # Trouble of Kaku's own (no GPU memory, a full disk): (when to go on, how often, why), or None.
+        self.trouble = None
         # How the last job ended, when the database couldn't be written: written before the next one.
         self.unwritten = None
         self.pulse = Pulse()
@@ -103,8 +117,10 @@ class Worker:
             self.model_error = str(error)
             return False
         self.model_error = None
-        if self.db.paused:
+        if self.db.paused or self.trouble and time.monotonic() < self.trouble[0]:
             return False
+        self.spoke = set()
+        self.ask_servers()
         job = self.db.claim(audiobookshelf=self.is_due('Audiobookshelf'), jellyfin=self.is_due('Jellyfin'))
         if job is None:
             return False
@@ -116,7 +132,11 @@ class Worker:
                 path = self.process(job)
                 took, model = time.monotonic() - started, model_key(self.transcriber.name)
                 self.write_end(lambda: self.db.finish(job, path, model, duration=job.get('duration'), seconds=took))
+                self.trouble = None
                 log.info('transcribed %s/%s in %.0f s', job['item_id'], job['episode_id'], took)
+            except Made:
+                log.info('%s/%s is transcribed already', job['item_id'], job['episode_id'])
+                self.write_end(lambda: self.db.settle(job))
             except Cancelled:
                 log.info('cancelled %s/%s', job['item_id'], job['episode_id'])
                 self.write_end(lambda: self.db.cancel_running(job['item_id'], job['episode_id']))
@@ -136,13 +156,19 @@ class Worker:
         message = self.redact(str(error) or type(error).__name__)
         if isinstance(error, Unreachable):
             self.hold(error.server, message)
-            self.write_end(lambda: self.db.release(job, message))
+            if error.server in self.spoke:
+                log.warning('%s stopped answering during job %s', error.server, name)
+                self.write_end(lambda: self.db.drop(job, message))
+            else:
+                self.write_end(lambda: self.db.release(job, message))
             return
         if isinstance(error, (Gone, Worse)):
             log.warning('job %s: %s', name, message)
             self.write_end(lambda: self.db.fail(job, message, permanent=True))
         elif isinstance(error, Unanswered) or is_kakus_trouble(error):
             log.warning('job %s is put off: %s', name, message)
+            if not isinstance(error, Unanswered):
+                self.rest(message)
             self.write_end(lambda: self.db.postpone(job, message))
         else:
             log.error('job %s failed', name, exc_info=error)
@@ -163,10 +189,26 @@ class Worker:
             log.warning('%s Its jobs wait.', reason.rstrip('.') + '.')
         self.held[server] = (time.monotonic() + wait, times + 1, reason)
 
+    def rest(self, reason):
+        """Trouble that would meet every job: they all wait."""
+        times = self.trouble[1] if self.trouble else 0
+        self.trouble = (time.monotonic() + min(60 * 2 ** times, LONGEST_REST), times + 1, reason)
+
     def is_due(self, server):
-        return server not in self.held or time.monotonic() >= self.held[server][0]
+        return server not in self.held
+
+    def ask_servers(self):
+        """Whether the ones that weren't answering do again, before a job goes to one."""
+        for server in (self.audiobookshelf, self.jellyfin):
+            if server is not None and server.name in self.held and time.monotonic() >= self.held[server.name][0]:
+                try:
+                    server.must_answer()
+                    self.answered(server.name)
+                except Unreachable as error:
+                    self.hold(server.name, self.redact(str(error)))
 
     def answered(self, server):
+        self.spoke.add(server)
         if self.held.pop(server, None):
             log.info('%s answers again', server)
 
@@ -218,6 +260,13 @@ class Worker:
             self.audiobookshelf.forget(job['item_id'])
         job['fingerprint'] = episode.fingerprint
         job['duration'] = episode.duration
+        if not self.db.is_forced(job):
+            # Queued while the transcripts' folder was away, say.
+            if self.db.is_made(episode):
+                raise Made()
+            missing = self.db.is_recorded(episode) and self.db.missing_transcripts()
+            if missing:
+                raise Missing(missing)
         work = os.path.join(self.data_dir, 'tmp', f"{job['item_id']}-{job['episode_id']}")
         os.makedirs(work, exist_ok=True)
         try:
@@ -242,10 +291,10 @@ class Worker:
                         'createdAt': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')},
                 sentence_list=sentences(segments, prompt=prompt))
             lost = loses_text(self.saved(job), transcript)
-            if lost:
+            if lost and not self.db.is_forced(job):
                 raise Worse(lost)
             name = 'video' if is_jellyfin(episode.item_id) else episode.episode_id or 'book'
-            return write(self.transcript_folder(episode.item_id), name, transcript)
+            return write(self.transcript_folder(episode.item_id), name, transcript, keep=True)
         finally:
             shutil.rmtree(work, ignore_errors=True)
 
@@ -261,11 +310,15 @@ class Worker:
     def convert(self, arguments, wav, expected, problem, complete=False):
         """ffmpeg's `arguments` to a 16 kHz mono WAV, refused when it's clearly shorter than
         `expected` seconds: ffmpeg takes a file that stops early for a finished one. `complete` says
-        the whole file is known to be here: then a length the server only guessed doesn't count."""
-        said = run_ffmpeg(['ffmpeg', '-nostdin', '-nostats', '-hide_banner', '-v', 'warning', '-y', *arguments,
-                           '-ac', '1', '-ar', '16000', wav], problem, self.check_cancelled)
+        the whole file is known to be here: then there is no more, and its length was a guess or
+        its header is wrong."""
+        run_ffmpeg(['ffmpeg', '-nostdin', '-nostats', '-hide_banner', '-v', 'warning', '-y', *arguments,
+                    '-ac', '1', '-ar', '16000', wav], problem, self.check_cancelled)
         got = seconds(wav)
-        if is_short(got, expected) and not (complete and got > 0 and GUESSED in said):
+        if is_short(got, expected):
+            if complete and got > 0:
+                log.warning('the file has %.1f minutes, not %.1f', got / 60, expected / 60)
+                return
             raise Unreadable(f'{problem}: only {got / 60:.1f} of its {expected / 60:.1f} minutes could be read')
 
     def prepare(self, job, episode, work, wav):
@@ -284,9 +337,9 @@ class Worker:
         problem = 'Couldn’t read the audio file'
         if len(episode.tracks) == 1:
             source = os.path.join(work, 'source')
-            self.download(episode, episode.tracks[0], source)
+            complete = self.download(episode, episode.tracks[0], source)
             self.progress(job, 0.02)
-            self.convert(['-i', source], wav, episode.duration, problem, complete=True)
+            self.convert(['-i', source], wav, episode.duration, problem, complete)
             os.remove(source)
             return
         parts = []
@@ -294,9 +347,9 @@ class Worker:
             self.check_cancelled()
             source, part = os.path.join(work, f'source-{index}'), os.path.join(work, f'part-{index:04d}.wav')
             whole = os.path.join(work, 'whole.wav')
-            self.download(episode, track, source)
+            complete = self.download(episode, track, source)
             # Measured before it's padded: the padding would hide that the end is missing.
-            self.convert(['-i', source], whole, track.duration, f'{problem} {index + 1} of {len(episode.tracks)}', complete=True)
+            self.convert(['-i', source], whole, track.duration, f'{problem} {index + 1} of {len(episode.tracks)}', complete)
             os.remove(source)
             run_ffmpeg(['ffmpeg', '-nostdin', '-v', 'error', '-y', '-i', whole, '-af', 'apad', '-t', f'{track.duration:.3f}', part],
                        problem, self.check_cancelled)
@@ -313,7 +366,7 @@ class Worker:
 
     def download(self, episode, track, destination):
         with self.audiobookshelf.answering():
-            self.audiobookshelf.download(episode, track, destination, self.check_cancelled)
+            return self.audiobookshelf.download(episode, track, destination, self.check_cancelled)
 
     def run(self, stop):
         """For as long as Kaku runs: nothing that goes wrong in a round ends it."""

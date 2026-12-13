@@ -13,7 +13,7 @@ from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Resp
 from pydantic import BaseModel
 from starlette.datastructures import Headers
 
-from . import VERSION, is_current, model_key
+from . import VERSION, model_key
 from .db import NOW, PRIORITY_NAMES
 from .jellyfin import NoJapaneseAudio, kaku_id
 from .sources import Unanswered, Unreachable
@@ -140,13 +140,16 @@ def create_app(service):
         memory = gpu_memory()
         last_poll = db.meta('last_poll')
         worker, poller = service.worker, service.poller
+        trouble = worker.trouble
         return {
             # False when a background thread is dead or stuck, so that only a restart helps (1.12.1;
-            # the image's health check reads it).
+            # for a monitor: the image's health check only asks whether Kaku answers).
             'ok': worker.pulse.running and poller.pulse.running,
             'worker': worker.pulse.view(), 'poller': poller.pulse.view(),
             # Servers that aren't answering: their jobs wait (1.12.1).
             'waitingFor': sorted(worker.held),
+            # Trouble of Kaku's own that keeps every job waiting (no GPU memory, a full disk; 1.12.1).
+            'trouble': trouble[2] if trouble else None,
             'version': VERSION, 'model': service.transcriber.name, 'modelLoaded': service.transcriber.loaded,
             'modelError': worker.model_error,
             'gpu': {'usedMB': memory[0], 'totalMB': memory[1]} if memory else None,
@@ -192,13 +195,11 @@ def create_app(service):
 
     @app.post('/jobs', dependencies=[Depends(authorized)])
     def ask(request: JobRequest):
-        saved = db.transcript(request.itemId, request.episodeId)
         with service.audiobookshelf.answering():
             episode = service.audiobookshelf.episode(request.itemId, request.episodeId)
         if episode is None:
             raise HTTPException(404, f'Audiobookshelf has no such {"book" if not request.episodeId else "episode"}.')
-        current = saved and is_current(saved['model'], saved['fingerprint'], episode.fingerprint)
-        if current and not request.force:
+        if db.is_made(episode) and not request.force:
             return JSONResponse({'itemId': request.itemId, 'episodeId': request.episodeId, 'state': 'done'})
         # Forced: the old transcript keeps serving until the new one replaces it.
         db.offer(episode, NOW, model_key(service.transcriber.name), force=request.force)
@@ -331,9 +332,7 @@ def create_app(service):
             if episode is None:
                 answers.append({'itemId': jellyfin_id, 'state': 'unavailable', 'error': 'Jellyfin has no such episode.'})
                 continue
-            saved = db.transcript(episode.item_id, '')
-            if not (saved and is_current(saved['model'], saved['fingerprint'], episode.fingerprint)):
-                db.offer(episode, NOW, model, now=now + index / 1000)
+            db.offer(episode, NOW, model, now=now + index / 1000)  # nothing when it's made
             answers.append(jellyfin_state(jellyfin_id))
         service.worker.wake.set()
         return {'jobs': answers}

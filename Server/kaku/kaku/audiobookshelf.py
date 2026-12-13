@@ -102,9 +102,9 @@ class Audiobookshelf(Source):
         """The next poll fetches the item again, changed or not."""
         self._items.pop(item_id, None)
 
-    def episodes(self, library_id):
+    def episodes(self, library_id, check=lambda: None):
         """Every episode with an audio file in a podcast library, or every book with audio in a
-        book library."""
+        book library. `check` is called after each podcast or book."""
         found, page, seen, titles = [], 0, set(), {}
         while True:
             listing = self.get(f'/api/libraries/{quoted(library_id)}/items?limit=100&page={page}')
@@ -117,6 +117,7 @@ class Audiobookshelf(Source):
                     cached = (item.get('updatedAt'), self._item_episodes(item['id'], library_id))
                     self._items[item['id']] = cached
                 found.extend(cached[1])
+                check()
             page += 1
             if not results or page * 100 >= listing.get('total', 0):
                 break
@@ -179,7 +180,8 @@ class Audiobookshelf(Source):
 
     def download(self, episode, track, destination, check=lambda: None):
         """Raises CutOff when the file ends early: Python reads a connection that closes partway as
-        the end of the file. `check` is called as it goes and may raise to stop it."""
+        the end of the file. `check` is called as it goes and may raise to stop it. True when the
+        whole file is known to be here: that long, as announced, and as Audiobookshelf has it."""
         path = f'/api/items/{quoted(episode.item_id)}/file/{quoted(track.ino)}/download'
         with self._open(path, timeout=120) as response, open(destination, 'wb') as file:
             announced = response.headers.get('Content-Length')
@@ -190,6 +192,7 @@ class Audiobookshelf(Source):
                 check()
         if announced is not None and received != int(announced):
             raise CutOff(f'the download stopped after {received} of {announced} bytes')
+        return received == track.size or announced is not None and not track.size
 
     def stream_url(self, episode, track):
         """The file's URL for ffmpeg, which reads just the part it needs (range requests); send

@@ -33,18 +33,24 @@ class Poller:
         self.db.sync_libraries(libraries)
         enabled = set(self.db.enabled_libraries())
         queued, problems = 0, []
+        # Many without their file: that says nothing about what is transcribed.
+        missing = self.db.missing_transcripts()
+        if missing:
+            problems.append(missing)
         if not libraries and self.db.libraries():
             problems.append('Audiobookshelf listed no libraries')
         for library in libraries:
             if library['id'] not in enabled:
                 continue
             try:
-                episodes = self.audiobookshelf.episodes(library['id'])
+                episodes = self.audiobookshelf.episodes(library['id'], self.pulse.beat)
             except Exception as error:
                 log.warning('poll of %s failed: %s', library['name'], error)
                 problems.append(f'{library["name"]}: {error}')
                 continue
             self.db.sync_shows(library['id'], getattr(self.audiobookshelf, 'shows', {}).get(library['id'], {}))
+            if missing:
+                continue
             # The web page's rules (1.10): a show skipped, high or low; the library new episodes only.
             rules = self.db.rules(library['id'])
             new_only = rules.get('') == 'new-only'

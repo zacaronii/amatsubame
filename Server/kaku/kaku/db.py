@@ -15,8 +15,10 @@ PRIORITY_NAMES = {NOW: 'now', NEW: 'new', BACKLOG: 'backlog'}
 # A job that fails is tried again later, up to this many times in all.
 MAX_ATTEMPTS = 3
 # Trouble that isn't the job's own (the server answers but can't give this file, a full disk, no GPU
-# memory left) is put off this many times before it counts as a failure: about five hours.
-MAX_TROUBLES = 8
+# memory left) passes: the job waits 10 minutes, then 20, 30… and at most this long, until it does.
+LONGEST_PAUSE = 6 * 3600
+# A job during which its server stopped answering this many times is what stops it.
+MAX_DROPS = 3
 
 SCHEMA = '''
 CREATE TABLE IF NOT EXISTS library (
@@ -29,6 +31,8 @@ CREATE TABLE IF NOT EXISTS job (
     error TEXT, fingerprint TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0,
     not_before REAL NOT NULL DEFAULT 0, started_at REAL, finished_at REAL,
     troubles INTEGER NOT NULL DEFAULT 0, -- times put off without using up an attempt (1.12.1)
+    drops INTEGER NOT NULL DEFAULT 0,    -- times its server stopped answering during it (1.12.1)
+    forced INTEGER NOT NULL DEFAULT 0,   -- Transcribe Again, or tried again by hand: the new one wins (1.12.1)
     PRIMARY KEY (item_id, episode_id));
 CREATE TABLE IF NOT EXISTS transcript (
     item_id TEXT NOT NULL, episode_id TEXT NOT NULL, path TEXT NOT NULL, fingerprint TEXT NOT NULL,
@@ -66,9 +70,13 @@ class Database:
         self.connection.execute('PRAGMA journal_mode=WAL')
         self.connection.executescript(SCHEMA)
         self.lock = threading.Lock()
-        # From before 1.12.1.
-        if 'troubles' not in {row['name'] for row in self.execute('PRAGMA table_info(job)')}:
-            self.execute('ALTER TABLE job ADD COLUMN troubles INTEGER NOT NULL DEFAULT 0')
+        columns = {row['name'] for row in self.execute('PRAGMA table_info(job)')}
+        if 'troubles' not in columns:
+            # From before 1.12.1, which left the running job as it was at a normal stop too.
+            self.release_running()
+        for column in ('troubles', 'drops', 'forced'):
+            if column not in columns:
+                self.execute(f'ALTER TABLE job ADD COLUMN {column} INTEGER NOT NULL DEFAULT 0')
         self._recover_running()
         self._revive_unreachable()
 
@@ -105,13 +113,14 @@ class Database:
         self.execute("UPDATE job SET state = 'queued', progress = 0, attempts = MAX(attempts - 1, 0) WHERE state = 'running'")
 
     def _revive_unreachable(self):
-        """Once (1.12.1): jobs that older versions gave up on because a server didn't answer are
-        tried again. One whose file really is gone just fails again."""
+        """Once (1.12.1): jobs that older versions gave up on because a server didn't answer, a
+        disk was full or the GPU's memory was taken are tried again. One whose file really is gone just fails again."""
         if self.meta('unreachable_revived'):
             return
         reasons = ('%urlopen error%', '%timed out%', 'HTTP Error 401%', 'HTTP Error 403%', 'HTTP Error 404%',
                    'HTTP Error 408%', 'HTTP Error 429%', 'HTTP Error 5%', '%Connection re%', '%Remote end closed%',
-                   '%IncompleteRead%', 'Expecting value%', 'The episode is no longer in %', 'Couldn’t read the audio from Jellyfin%')
+                   '%IncompleteRead%', 'Expecting value%', 'The episode is no longer in %', 'Couldn’t read the audio from Jellyfin%',
+                   '%out of memory%', '%No space left on device%', '%disk is full%', '%disk I/O error%')
         self.execute("UPDATE job SET state = 'queued', attempts = 0, not_before = 0 WHERE state IN ('failed', 'queued') "
                      f"AND ({' OR '.join(['error LIKE ?'] * len(reasons))})", reasons)
         self.set_meta('unreachable_revived', '1')
@@ -170,13 +179,15 @@ class Database:
         now = now or time.time()
         key = (episode.item_id, episode.episode_id)
         with self.lock:
-            done = self.connection.execute('SELECT fingerprint, model, path FROM transcript WHERE item_id = ? AND episode_id = ?',
-                                           key).fetchone()
-            # A transcript whose file is gone (deleted, or not restored with the database) is made again.
-            if not force and done and os.path.isfile(done['path']) and is_current(done['model'], done['fingerprint'], episode.fingerprint):
+            # A transcript whose file is gone is made again (the poller looks first whether many are).
+            if not force and self._is_made(episode):
                 return False
             job = self.connection.execute('SELECT * FROM job WHERE item_id = ? AND episode_id = ?', key).fetchone()
-            if job and same_audio(job['fingerprint'], episode.fingerprint):
+            # Asked for again after it failed (it may have been refused for the earlier transcript).
+            force = force or bool(job and job['state'] == 'failed' and priority == NOW)
+            if job and self._is_same_audio(episode, job['fingerprint']):
+                if force:
+                    self.connection.execute('UPDATE job SET forced = 1 WHERE item_id = ? AND episode_id = ?', key)
                 # Failed or cancelled: only when asked for again (the apps, Transcribe Again, the page).
                 if job['state'] == 'running' or (job['state'] in ('failed', 'cancelled') and priority != NOW):
                     return False
@@ -187,20 +198,60 @@ class Database:
                                             'WHERE item_id = ? AND episode_id = ?', (priority, now, *key))
                     return True
             self.connection.execute(
-                'INSERT OR REPLACE INTO job (item_id, episode_id, library_id, title, priority, added_at, queued_at, state, fingerprint) '
-                "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
-                (*key, episode.library_id, episode.title, priority, episode.added_at, now, episode.fingerprint))
+                'INSERT OR REPLACE INTO job (item_id, episode_id, library_id, title, priority, added_at, queued_at, state, fingerprint, forced) '
+                "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?, ?)",
+                (*key, episode.library_id, episode.title, priority, episode.added_at, now, episode.fingerprint, int(force)))
             return True
+
+    def _is_same_audio(self, episode, fingerprint):
+        """Whether `fingerprint` (a job's or a transcript's, of this episode) is of the audio it has
+        now. Not when the file is another episode's of the same size and duration."""
+        return fingerprint == episode.fingerprint or (
+            same_audio(fingerprint, episode.fingerprint)
+            and not self.connection.execute('SELECT 1 FROM transcript WHERE item_id = ? AND episode_id != ? AND fingerprint = ?',
+                                            (episode.item_id, episode.episode_id, episode.fingerprint)).fetchone())
+
+    def _is_made(self, episode):
+        made = self.connection.execute('SELECT fingerprint, model, path FROM transcript WHERE item_id = ? AND episode_id = ?',
+                                       (episode.item_id, episode.episode_id)).fetchone()
+        return bool(made and os.path.isfile(made['path']) and is_current(made['model'], episode.fingerprint, episode.fingerprint)
+                    and self._is_same_audio(episode, made['fingerprint']))
+
+    def is_made(self, episode):
+        """Whether its transcript is there, of this audio and by this pipeline."""
+        with self.lock:
+            return self._is_made(episode)
+
+    def is_recorded(self, episode):
+        """Whether it was transcribed once, whatever became of the file."""
+        return bool(self.execute('SELECT 1 FROM transcript WHERE item_id = ? AND episode_id = ?', (episode.item_id, episode.episode_id)))
+
+    def missing_transcripts(self):
+        """What to say when so many transcripts have no file that the folder must be away (not
+        mounted, being restored, not readable) rather than the transcripts gone; None otherwise."""
+        paths = [row['path'] for row in self.execute('SELECT path FROM transcript')]
+        missing = sum(not os.path.isfile(path) for path in paths)
+        if missing and (missing == len(paths) or missing > max(3, len(paths) // 20)):
+            return (f'{missing} of {len(paths)} transcripts can’t be found: is the transcripts folder there and readable? '
+                    'Nothing is queued until they are back (docs/kaku.md ▸ Restarts and lost files)')
+        return None
+
+    def is_forced(self, job):
+        """Asked for even though there is a transcript; read again, since that can come while it runs."""
+        return any(row['forced'] for row in self.execute('SELECT forced FROM job WHERE item_id = ? AND episode_id = ?',
+                                                         (job['item_id'], job['episode_id'])))
 
     def claim(self, now=None, audiobookshelf=True, jellyfin=True):
         """The next job to run, marked running; None when nothing is due. A paused show's jobs
-        wait, unless one was asked for; so do a server's while it isn't answering (False)."""
+        wait, unless one was asked for; so do a server's while it isn't answering (False). A wait
+        longer than there is comes from a clock that was wrong, and is over."""
         now = now or time.time()
         servers = ('' if audiobookshelf else " AND item_id LIKE 'jf:%'") + ('' if jellyfin else " AND item_id NOT LIKE 'jf:%'")
         with self.lock:
             row = self.connection.execute(
-                f"SELECT * FROM job WHERE state = 'queued' AND not_before <= ? AND (priority = {NOW} OR item_id NOT IN "
-                f"(SELECT item_id FROM rule WHERE mode = 'pause')){servers} ORDER BY {ORDER} LIMIT 1", (now,)).fetchone()
+                f"SELECT * FROM job WHERE state = 'queued' AND (not_before <= ? OR not_before > ?) AND (priority = {NOW} OR item_id NOT IN "
+                f"(SELECT item_id FROM rule WHERE mode = 'pause')){servers} ORDER BY {ORDER} LIMIT 1",
+                (now, now + LONGEST_PAUSE + 60)).fetchone()
             if row is None:
                 return None
             self.connection.execute(
@@ -228,6 +279,11 @@ class Database:
                 'INSERT OR REPLACE INTO transcript (item_id, episode_id, path, fingerprint, model, created_at) VALUES (?, ?, ?, ?, ?, ?)',
                 (job['item_id'], job['episode_id'], path, job['fingerprint'], model, now))
 
+    def settle(self, job, now=None):
+        """Nothing to do: its transcript is there after all. No run, so it counts in no average."""
+        self.execute("UPDATE job SET state = 'done', progress = 1, error = NULL, started_at = NULL, finished_at = ? "
+                     'WHERE item_id = ? AND episode_id = ?', (now or time.time(), job['item_id'], job['episode_id']))
+
     def fail(self, job, error, now=None, permanent=False):
         """Queues the job again in 10, then 20 minutes; after MAX_ATTEMPTS it stays failed."""
         now = now or time.time()
@@ -235,25 +291,34 @@ class Database:
         self._put_back(job, 'failed' if final else 'queued', error, now, not_before=now + 600 * job['attempts'])
 
     def postpone(self, job, error, now=None):
-        """Trouble that isn't the job's own: later (10 minutes, then 20, 30…), without using up an
-        attempt. Not for ever: after MAX_TROUBLES it stays failed."""
+        """Trouble that isn't the job's own: later (10 minutes, then 20, 30… up to LONGEST_PAUSE),
+        without using up an attempt, until it has passed."""
         now = now or time.time()
         troubles = job['troubles'] + 1
-        self._put_back(job, 'failed' if troubles >= MAX_TROUBLES else 'queued', error, now,
-                       not_before=now + 600 * troubles, attempts=job['attempts'] - 1, troubles=troubles)
+        self._put_back(job, 'queued', error, now, not_before=now + min(600 * troubles, LONGEST_PAUSE),
+                       attempts=job['attempts'] - 1, troubles=troubles)
+
+    def drop(self, job, error, now=None):
+        """Its server answered, and stopped during this job. The others go first; after MAX_DROPS times
+        it's this job that does it, and it stays failed."""
+        now, drops = now or time.time(), job['drops'] + 1
+        if drops >= MAX_DROPS:
+            error = f'Given up: the server stopped answering {drops} times while this was being fetched. {error}'
+        self._put_back(job, 'failed' if drops >= MAX_DROPS else 'queued', error, now, not_before=now + 600 * drops,
+                       attempts=job['attempts'] - 1, drops=drops)
 
     def release(self, job, error, now=None):
         """Its server isn't answering: the job keeps its place and its attempts."""
         self._put_back(job, 'queued', error, now or time.time(), not_before=0, attempts=job['attempts'] - 1)
 
-    def _put_back(self, job, state, error, now, not_before, attempts=None, troubles=None):
+    def _put_back(self, job, state, error, now, not_before, attempts=None, troubles=None, drops=None):
         key = (job['item_id'], job['episode_id'])
         with self.transaction() as connection:
             connection.execute(
-                'UPDATE job SET state = ?, error = ?, progress = 0, not_before = ?, finished_at = ?, attempts = ?, troubles = ? '
+                'UPDATE job SET state = ?, error = ?, progress = 0, not_before = ?, finished_at = ?, attempts = ?, troubles = ?, drops = ? '
                 'WHERE item_id = ? AND episode_id = ?',
                 (state, str(error)[:500], not_before, now, job['attempts'] if attempts is None else attempts,
-                 job['troubles'] if troubles is None else troubles, *key))
+                 job['troubles'] if troubles is None else troubles, job['drops'] if drops is None else drops, *key))
             self._drop_switched_off(connection, *key)
 
     # The web page's queue actions (1.9). Each returns whether it changed anything.
@@ -265,9 +330,10 @@ class Database:
             "AND state = 'queued' RETURNING item_id", (NOW, now or time.time(), item_id, episode_id)))
 
     def requeue(self, item_id, episode_id, now=None):
-        """A failed or cancelled job is queued again, next, with its tries counted afresh."""
+        """A failed or cancelled job is queued again, next, with its tries counted afresh; what comes
+        of it is taken, even if it failed because the earlier transcript has more."""
         return bool(self.execute(
-            "UPDATE job SET state = 'queued', priority = ?, queued_at = ?, not_before = 0, attempts = 0, troubles = 0, error = NULL, "
+            "UPDATE job SET state = 'queued', priority = ?, queued_at = ?, not_before = 0, attempts = 0, troubles = 0, drops = 0, forced = 1, error = NULL, "
             "progress = 0 WHERE item_id = ? AND episode_id = ? AND state IN ('failed', 'cancelled') RETURNING item_id",
             (NOW, now or time.time(), item_id, episode_id)))
 

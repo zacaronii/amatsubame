@@ -11,9 +11,6 @@ import time
 STALL_SECONDS = 180
 # The worker's WAVs: 16 kHz, mono, 16 bits.
 BYTES_PER_SECOND = 32_000
-# ffmpeg's warning for a file that doesn't say how long it is (an MP3 of varying bit rate without a
-# header): Audiobookshelf, which uses ffprobe, then has the same guess as its duration.
-GUESSED = 'Estimating duration from bitrate'
 
 
 class Unreadable(RuntimeError):

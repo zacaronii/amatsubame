@@ -2,10 +2,12 @@
 there, a database that can't be written, a crash."""
 import http.server
 import os
+import shutil
 import sqlite3
 import threading
 import time
 import urllib.error
+from dataclasses import replace
 
 import pytest
 
@@ -15,7 +17,7 @@ from test_libraries import queued, run_all
 from test_queue import KEY, enable_podcasts
 
 from kaku.audiobookshelf import Audiobookshelf
-from kaku.db import MAX_ATTEMPTS, MAX_TROUBLES, Database
+from kaku.db import LONGEST_PAUSE, MAX_ATTEMPTS, MAX_DROPS, Database
 from kaku.db import NOW as ASKED
 from kaku.transcript import Segment
 
@@ -92,20 +94,104 @@ def test_an_episode_that_is_really_gone_fails_at_once(service):
     assert db.failed()[0]['error'] == 'The episode is no longer in Audiobookshelf.'
 
 
-def test_one_bad_item_is_put_off_and_not_for_ever(service):
-    """The server answers, but not for this item: others go first, it's tried for hours, then it fails."""
+def test_what_a_server_cant_give_waits_and_never_fails(service):
+    """The server answers, but not for this item (its disk is away, say): tried ever more seldom."""
     worker, db = queued(service)
     real = service.audiobookshelf.get
     service.audiobookshelf.get = lambda path: real(path) if path == '/api/libraries' else (_ for _ in ()).throw(answer(500)(path))
     assert worker.run_once()
     first = db.job('item-1', 'episode-1')
     assert (first['state'], first['attempts'], first['troubles']) == ('queued', 0, 1) and first['not_before'] > time.time() + 500
-    assert worker.held == {}
-    for _ in range(MAX_TROUBLES):
+    assert worker.held == {} and worker.trouble is None
+    for _ in range(50):
         db.execute('UPDATE job SET not_before = 0')
         run_all(service)
+    assert states(db) == {'episode-1': ('queued', 0), 'episode-2': ('queued', 0)}
+    wait = db.job('item-1', 'episode-1')['not_before'] - time.time()
+    assert LONGEST_PAUSE - 60 < wait <= LONGEST_PAUSE
+    service.audiobookshelf.get = real
+    db.execute('UPDATE job SET not_before = 0')
+    run_all(service)
+    assert db.counts() == {'done': 2}
+
+
+def takes_it_down(service, episode_id):
+    """Audiobookshelf stops while it sends this episode's file, and is back for the next question."""
+    server, real = service.audiobookshelf, service.audiobookshelf.download
+    tried = []
+
+    def download(episode, track, destination, check=None):
+        if episode.episode_id != episode_id:
+            return real(episode, track, destination, check)
+        tried.append(episode_id)
+        back = down(service, answer(502))
+        try:
+            server.must_answer()
+        finally:
+            back()
+    server.download = download
+    return tried
+
+
+def waits_over(service):
+    service.worker.held = {name: (0, times, why) for name, (_, times, why) in service.worker.held.items()}
+    service.db.execute('UPDATE job SET not_before = 0')
+
+
+def test_a_file_that_takes_its_server_down_doesnt_block_the_queue(service):
+    worker, db = queued(service)
+    tried = takes_it_down(service, 'episode-1')
+    assert worker.run_once() and db.job('item-1', 'episode-1')['drops'] == 1
+    worker.held = {name: (0, times, why) for name, (_, times, why) in worker.held.items()}
+    assert worker.run_once() and db.job('item-1', 'episode-2')['state'] == 'done', 'the others go first'
+    for _ in range(10):
+        waits_over(service)
+        run_all(service)
+    job = db.job('item-1', 'episode-1')
+    assert len(tried) == MAX_DROPS and job['state'] == 'failed'
+    assert 'the server stopped answering 3 times while this was being fetched' in job['error']
+    assert db.requeue('item-1', 'episode-1') and db.job('item-1', 'episode-1')['drops'] == 0
+
+
+def test_an_item_that_takes_its_server_down_doesnt_block_the_queue_either(service):
+    """Already when its details are asked for: the server had just answered, so it's this job."""
+    worker, db = queued(service)
+    real, stopped = service.audiobookshelf.get, []
+
+    def get(path):
+        if path.startswith('/api/items/'):
+            stopped.append(path)
+        if stopped:  # for this question and the next, which is whether it still answers
+            if path == '/api/libraries':
+                stopped.clear()
+            raise answer(502)(path)
+        return real(path)
+    service.audiobookshelf.get = get
+    for _ in range(20):
+        waits_over(service)
+        worker.run_once()
     assert {job['state'] for job in db.failed()} == {'failed'} and db.queue() == []
-    assert db.requeue('item-1', 'episode-1') and db.job('item-1', 'episode-1')['troubles'] == 0
+
+
+def test_a_server_that_goes_away_in_the_middle_of_a_job_costs_no_attempt(service):
+    """And while it stays away no job goes to it: one stop counts once at most."""
+    worker, db = queued(service)
+    real, backs = service.audiobookshelf.download, []
+
+    def download(*arguments):
+        backs.append(down(service, answer(502)))
+        service.audiobookshelf.must_answer()
+    service.audiobookshelf.download = download
+    assert worker.run_once()
+    for _ in range(50):
+        waits_over(service)
+        assert not worker.run_once()
+    assert db.job('item-1', 'episode-1')['drops'] == 1 and db.job('item-1', 'episode-1')['attempts'] == 0
+    service.audiobookshelf.download = real
+    backs[0]()
+    waits_over(service)
+    run_all(service)
+    assert db.counts() == {'done': 2}
 
 
 def test_the_api_says_when_a_server_is_away(service):
@@ -118,10 +204,12 @@ def test_jobs_given_up_on_before_the_update_are_tried_again_once(service):
     worker, db = queued(service)
     path = service.config.data_dir + '/kaku.db'
     db.execute("UPDATE job SET state = 'failed', attempts = 3, error = '<urlopen error [Errno 111] Connection refused>' WHERE episode_id = 'episode-1'")
+    db.execute("INSERT INTO job (item_id, episode_id, library_id, title, priority, added_at, queued_at, state, error, fingerprint) "
+               "VALUES ('item-1', 'memory', 'lib-1', 'T', 1, 0, 0, 'failed', 'CUDA failed with error out of memory', '1:2:3.0')")
     db.execute("UPDATE job SET state = 'failed', attempts = 3, error = 'Invalid data found' WHERE episode_id = 'episode-2'")
     db.execute("DELETE FROM meta WHERE key = 'unreachable_revived'")
     reopened = Database(path)
-    assert states(reopened) == {'episode-1': ('queued', 0), 'episode-2': ('failed', 3)}
+    assert states(reopened) == {'memory': ('queued', 0), 'episode-1': ('queued', 0), 'episode-2': ('failed', 3)}
     reopened.execute("UPDATE job SET state = 'failed', attempts = 3, error = 'HTTP Error 502: Bad Gateway'")
     assert Database(path).queue() == [], 'only once'
 
@@ -189,18 +277,25 @@ def test_audio_that_comes_out_short_is_never_done(service):
     worker, db = queued(service)
     service.heard = 1000  # of 2179 s
     for _ in range(MAX_ATTEMPTS):
-        db.execute("UPDATE job SET not_before = CASE episode_id WHEN 'episode-1' THEN 0 ELSE 1e12 END")
+        db.execute("UPDATE job SET not_before = CASE episode_id WHEN 'episode-1' THEN 0 ELSE ? END", (time.time() + 3600,))
         assert worker.run_once()
     job = db.job('item-1', 'episode-1')
     assert job['state'] == 'failed' and 'only 16.7 of its 36.3 minutes' in job['error']
     assert service.transcriber.calls == []
 
 
-def test_a_length_audiobookshelf_only_guessed_doesnt_count(service):
-    """An MP3 of varying bit rate without a header: the whole file is here, its length was a guess."""
+def test_a_whole_file_shorter_than_its_header_says_is_taken(service):
+    """An MP3 whose header is wrong, or only guessed from: there is no more of it."""
     worker, db = queued(service)
-    service.heard, service.said = 1000, '[mp3 @ 0x1] Estimating duration from bitrate, this may be inaccurate'
+    service.heard, service.audiobookshelf.whole = 1000, True
     assert worker.run_once() and db.transcript('item-1', 'episode-1')
+
+
+def test_only_a_file_of_the_known_size_is_whole(service, file_server, tmp_path):
+    url, _ = file_server
+    episode = service.audiobookshelf.episode('item-1', 'episode-1')
+    for size, whole in ((1000, True), (0, True), (2000, False)):
+        assert Audiobookshelf(url, 'key').download(episode, replace(episode.tracks[0], size=size), str(tmp_path / 'file')) is whole
 
 
 def test_each_file_of_a_book_is_measured_before_its_padding(service):
@@ -240,23 +335,71 @@ def transcribes(service, *results):
     service.transcriber.transcribe = lambda wav, progress=None, prompt='': results.pop(0)
 
 
-@pytest.mark.parametrize('worse, why', [(lines(), 'came out empty'), (lines(5, 60), 'stops at 1 min')])
+def replaced_audio(service):
+    """Episode 1 gets another file, and the poll sees it."""
+    routes = service.audiobookshelf.routes
+    routes['/api/libraries/lib-1/items?limit=100&page=0']['results'][0]['updatedAt'] += 1
+    routes['/api/items/item-1?expanded=1']['media']['episodes'][0]['audioFile']['metadata']['size'] += 1
+    assert service.poller.poll_once(now=NOW + 1) == 1
+
+
+FULL = range(5, 2100, 30)
+
+
+@pytest.mark.parametrize('worse, why', [
+    ((), 'came out empty'), ((5, 60), 'nothing in 3'), ((2100,), 'nothing in 3'), ((*range(5, 600, 30), *range(1500, 2100, 30)), 'nothing in 1')])
 def test_a_worse_transcript_never_replaces_the_old_one(service, worse, why):
+    """Empty, cut off, only its last line, or a hole in the middle."""
     worker, db = queued(service)
-    transcribes(service, lines(5, 600, 2100), worse, lines(5, 500, 2000))
+    transcribes(service, lines(*FULL), lines(*worse), lines(*worse))
     assert worker.run_once()
-    old = open(db.transcript('item-1', 'episode-1')['path'], encoding='utf-8').read()
-    episode = service.audiobookshelf.episode('item-1', 'episode-1')
-    db.offer(episode, ASKED, KEY, force=True)
+    path = db.transcript('item-1', 'episode-1')['path']
+    old = open(path, encoding='utf-8').read()
+    db.cancel('item-1', 'episode-2')
+    replaced_audio(service)
     assert worker.run_once()
     job = db.job('item-1', 'episode-1')
     assert job['state'] == 'failed' and why in job['error'] and 'the earlier one was kept' in job['error']
-    assert open(db.transcript('item-1', 'episode-1')['path'], encoding='utf-8').read() == old
-    assert service.poller.poll_once(now=NOW + 1) == 0, 'not tried again by itself'
-    # A good one still replaces it.
-    db.offer(episode, ASKED, KEY, force=True)
+    assert open(path, encoding='utf-8').read() == old
+    assert service.poller.poll_once(now=NOW + 2) == 0, 'not tried again by itself'
+    # Asked for (Transcribe Again): it's taken, and the old one stays beside it.
+    db.offer(service.audiobookshelf.episode('item-1', 'episode-1'), ASKED, KEY, force=True)
     assert worker.run_once() and db.job('item-1', 'episode-1')['state'] == 'done'
-    assert open(db.transcript('item-1', 'episode-1')['path'], encoding='utf-8').read() != old
+    assert open(path, encoding='utf-8').read() != old
+    assert open(path + '.old', encoding='utf-8').read() == old and os.path.exists(path[:-4] + 'vtt.old')
+
+
+def test_try_again_takes_what_was_refused(service):
+    worker, db = queued(service)
+    transcribes(service, lines(*FULL), lines(), lines())
+    db.cancel('item-1', 'episode-2')
+    assert worker.run_once()
+    replaced_audio(service)
+    assert worker.run_once() and db.job('item-1', 'episode-1')['state'] == 'failed'
+    assert db.requeue('item-1', 'episode-1') and worker.run_once()
+    assert db.job('item-1', 'episode-1')['state'] == 'done'
+
+
+def test_a_slightly_different_transcript_replaces_the_old_one(service):
+    worker, db = queued(service)
+    transcribes(service, lines(*FULL), lines(*range(25, 1990, 45)))
+    db.cancel('item-1', 'episode-2')
+    assert worker.run_once()
+    replaced_audio(service)
+    assert worker.run_once() and db.job('item-1', 'episode-1')['state'] == 'done'
+
+
+def test_the_one_kept_beside_isnt_lost_to_a_worse_one(service):
+    """Good, then a bad one asked for twice: the good one is still there."""
+    worker, db = queued(service)
+    transcribes(service, lines(*FULL), lines(5), lines(7))
+    assert worker.run_once()
+    path = db.transcript('item-1', 'episode-1')['path']
+    old = open(path, encoding='utf-8').read()
+    for _ in range(2):
+        db.offer(service.audiobookshelf.episode('item-1', 'episode-1'), ASKED, KEY, force=True)
+        assert worker.run_once()
+    assert open(path + '.old', encoding='utf-8').read() == old
 
 
 def test_an_episode_without_speech_is_done_and_stays_done(service):
@@ -358,6 +501,15 @@ def test_the_poller_survives_a_database_that_cant_be_written(service):
         thread.join(5)
 
 
+def test_a_long_check_gives_signs_of_life(service, monkeypatch):
+    """After each podcast or book, so that a slow server with many isn't taken for a stuck poller."""
+    enable_podcasts(service)
+    beats = []
+    monkeypatch.setattr(service.poller.pulse, 'beat', lambda rest=0: beats.append(rest))
+    service.poller.poll_once(now=NOW)
+    assert beats
+
+
 def test_health_says_when_a_thread_is_dead_or_stuck(service):
     api = client(service)
     assert api.get('/health').json()['ok'] is True
@@ -382,6 +534,98 @@ def test_kakus_own_trouble_costs_no_attempts(service):
     assert worker.run_once()
     job = db.job('item-1', 'episode-1')
     assert (job['state'], job['attempts'], job['troubles']) == ('queued', 0, 1)
+    # It would meet every job: the whole queue waits, and says so.
+    assert not worker.run_once() and db.job('item-1', 'episode-2')['attempts'] == 0
+    assert 'out of memory' in client(service).get('/health').json()['trouble']
+
+
+def test_kakus_own_trouble_never_fails_the_queue(service):
+    worker, db = queued(service)
+    good = service.transcriber.transcribe
+    service.transcriber.transcribe = lambda wav, progress=None, prompt='': (_ for _ in ()).throw(RuntimeError('CUDA out of memory'))
+    waits = []
+    for _ in range(40):
+        db.execute('UPDATE job SET not_before = 0')
+        assert worker.run_once()
+        waits.append(round((worker.trouble[0] - time.monotonic()) / 60))
+        worker.trouble = (0, *worker.trouble[1:])
+    assert waits[:7] == [1, 2, 4, 8, 16, 30, 30] and db.counts() == {'queued': 2}
+    service.transcriber.transcribe = good
+    db.execute('UPDATE job SET not_before = 0')
+    run_all(service)
+    assert db.counts() == {'done': 2} and worker.trouble is None
+
+
+# The transcripts' folder
+
+def test_a_transcripts_folder_that_is_away_queues_nothing(service):
+    worker, db = queued(service)
+    run_all(service)
+    folder = os.path.join(service.config.data_dir, 'transcripts')
+    os.rename(folder, folder + '-away')
+    for empty in (False, True):
+        if empty:
+            os.mkdir(folder)
+        assert service.poller.poll_once(now=NOW + 1) == 0
+        assert 'transcripts can’t be found' in client(service).get('/health').json()['lastPollError']
+    os.rmdir(folder)
+    os.rename(folder + '-away', folder)
+    assert service.poller.poll_once(now=NOW + 2) == 0 and client(service).get('/health').json()['lastPollError'] is None
+    assert db.counts() == {'done': 2}
+
+
+def test_half_a_transcripts_folder_queues_nothing_either(service):
+    worker, db = queued(service)
+    run_all(service)
+    path = db.transcript('item-1', 'episode-1')['path']
+    for index in range(10):
+        db.execute("INSERT INTO transcript VALUES ('other', ?, ?, '1:2:3.0', ?, 0)", (str(index), path if index < 5 else '/gone', KEY))
+    os.remove(path)
+    assert service.poller.poll_once(now=NOW + 1) == 0
+
+
+def test_a_job_whose_transcript_is_back_isnt_done_again(service):
+    """Queued in the moment its file was away."""
+    worker, db = queued(service)
+    run_all(service)
+    done = len(service.transcriber.calls)
+    path = db.transcript('item-1', 'episode-1')['path']
+    os.rename(path, path + '-away')
+    assert db.offer(service.audiobookshelf.episode('item-1', 'episode-1'), 1, KEY)
+    os.rename(path + '-away', path)
+    run_all(service)
+    assert len(service.transcriber.calls) == done and db.counts() == {'done': 2} and len(db.history()) == 2
+
+
+def test_a_job_queued_as_the_folder_went_waits(service):
+    worker, db = queued(service)
+    run_all(service)
+    done = len(service.transcriber.calls)
+    folder = os.path.join(service.config.data_dir, 'transcripts')
+    os.rename(folder, folder + '-away')
+    assert db.offer(service.audiobookshelf.episode('item-1', 'episode-1'), 1, KEY)
+    run_all(service)
+    assert len(service.transcriber.calls) == done and 'can’t be found' in worker.trouble[2]
+
+
+def test_transcripts_really_gone_can_be_forgotten(service, monkeypatch, capsys):
+    from kaku import forget
+    worker, db = queued(service)
+    run_all(service)
+    shutil.rmtree(os.path.join(service.config.data_dir, 'transcripts'))
+    monkeypatch.setattr(forget.Config, 'from_env', staticmethod(lambda: service.config))
+    for arguments, told, queues in ((['--dry-run'], '2 of 2 transcripts have no file', 0), ([], '2 of 2 transcripts forgotten', 2)):
+        monkeypatch.setattr('sys.argv', ['forget', *arguments])
+        forget.main()
+        assert told in capsys.readouterr().out and service.poller.poll_once(now=NOW + 1) == queues
+
+
+def test_a_write_that_fails_leaves_no_file(tmp_path, monkeypatch):
+    from kaku import transcript
+    monkeypatch.setattr(transcript.os, 'replace', lambda *_: (_ for _ in ()).throw(OSError(28, 'No space left on device')))
+    with pytest.raises(OSError):
+        transcript.write(str(tmp_path), 'a', {'sentences': []})
+    assert os.listdir(tmp_path) == []
 
 
 # A crash, a stop
@@ -463,6 +707,29 @@ def test_a_database_from_1_12_opens(tmp_path):
     for _ in range(2):
         job = Database(path).job('i', 'e')
         assert (job['state'], job['troubles'], job['title']) == ('queued', 0, 'T')
+
+
+def test_a_stop_by_the_old_version_costs_nothing(tmp_path):
+    """1.12.0 left the running job running at every stop: the update isn't its third crash."""
+    path = str(tmp_path / 'kaku.db')
+    Database(path)
+    old = sqlite3.connect(path)
+    old.execute('ALTER TABLE job DROP COLUMN troubles')
+    old.execute("INSERT INTO job (item_id, episode_id, library_id, title, priority, added_at, queued_at, state, attempts, fingerprint) "
+                "VALUES ('i', 'e', 'l', 'T', 1, 0, 0, 'running', 3, '1:2:3.0')")
+    old.commit()
+    old.close()
+    job = Database(path).job('i', 'e')
+    assert (job['state'], job['attempts'], job['not_before']) == ('queued', 2, 0)
+
+
+def test_a_wait_set_by_a_wrong_clock_is_over(service):
+    """The clock was years ahead when the job failed."""
+    _, db = queued(service)
+    db.execute('UPDATE job SET not_before = ?', (NOW + 5 * 365 * 86400,))
+    assert db.claim(now=NOW)['episode_id'] == 'episode-1'
+    db.execute('UPDATE job SET not_before = ?', (NOW + LONGEST_PAUSE,))
+    assert db.claim(now=NOW) is None
 
 
 def test_a_job_that_fails_after_its_library_went_off_doesnt_come_back(service):

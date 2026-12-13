@@ -40,6 +40,7 @@ class FakeAudiobookshelf(Audiobookshelf):
         }
         self.requests = []
         self.downloads = []
+        self.whole = False  # whether a download is known to be complete
 
     def get(self, path):
         self.requests.append(path)
@@ -52,6 +53,7 @@ class FakeAudiobookshelf(Audiobookshelf):
         self.downloads.append(episode.episode_id or track.ino)
         with open(destination, 'wb') as file:
             file.write(b'audio')
+        return self.whole
 
 
 class FakeJellyfin(Jellyfin):
@@ -115,18 +117,18 @@ class FakeTranscriber:
 @pytest.fixture
 def service(tmp_path, monkeypatch):
     # The worker converts with ffmpeg; tests skip it: each WAV has `heard` seconds of nothing (a
-    # sparse file), longer than any of the fixtures' audio. `said` is what ffmpeg printed.
+    # sparse file), longer than any of the fixtures' audio.
     commands = []
 
     def fake_ffmpeg(command, problem, check=lambda: None):
         commands.append(command)
         with open(command[-1], 'wb') as file:
             file.truncate(int(built.heard * BYTES_PER_SECOND))
-        return built.said
+        return ''
     monkeypatch.setattr('kaku.worker.run_ffmpeg', fake_ffmpeg)
     config = Config(audiobookshelf_url='http://abs.test', audiobookshelf_key='key', api_token='secret-token',
                     data_dir=str(tmp_path))
     built = build(config, transcriber=FakeTranscriber(), audiobookshelf=FakeAudiobookshelf(), jellyfin=FakeJellyfin())
     built.commands = commands
-    built.heard, built.said = 10_000, ''
+    built.heard = 10_000
     return built

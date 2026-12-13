@@ -135,6 +135,9 @@ def add_ui(app: FastAPI, service):
                 problems += f'<p class="problem">{name} isn’t working: {escape(pulse.error)}. Kaku keeps trying.</p>'
         for _, _, reason in list(worker.held.values()):
             problems += f'<p class="problem">{escape(reason)}. Its jobs wait until it does.</p>'
+        trouble = worker.trouble
+        if trouble:
+            problems += f'<p class="problem">The queue waits, and goes on by itself: {escape(trouble[2])}</p>'
         if poll_error:
             problems += f'<p class="problem">Last Audiobookshelf check: {escape(poll_error)}</p>'
         if db.paused:
