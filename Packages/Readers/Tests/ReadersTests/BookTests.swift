@@ -242,6 +242,22 @@ enum TestEpub {
         #expect(BookSchemeHandler.mimeType(URL(filePath: "a.jpeg")) == "image/jpeg")
     }
 
+    /// A file with a literal % in its name ("50%.png", "a%20b.png") is served as itself: the
+    /// request's path is decoded once, not twice.
+    @MainActor @Test func filesWithAPercentSignInTheirNameAreServed() throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "book-\(UUID().uuidString)")
+        let handler = BookSchemeHandler(folder: folder)
+        for name in ["OEBPS/50%.png", "OEBPS/a%20b.png", "OEBPS/p 1.xhtml"] {
+            let url = try #require(BookSchemeHandler.url(chapterId: 359, path: name))
+            #expect(handler.file(for: url)?.path(percentEncoded: false) == folder.appending(path: name).standardizedFileURL.path(percentEncoded: false), "\(name)")
+            #expect(BookSchemeHandler.path(of: url) == name, "a link to \(name)")
+        }
+        // As a book's own markup writes it: % encoded as %25.
+        let linked = try #require(URL(string: "kavitabook://359/OEBPS/a%2520b.png"))
+        #expect(handler.file(for: linked)?.lastPathComponent == "a%20b.png")
+        #expect(handler.file(for: URL(string: "kavitabook://359/OEBPS/%2E%2E/%2E%2E/escape.txt")!) == nil)
+    }
+
     @Test func miningSourceNamesSeriesVolumeAndChapter() async throws {
         let chapter = ReaderChapter(chapterId: 359, volumeId: 359, seriesId: 34, libraryId: 4, pages: 46, title: "Volume 1", seriesTitle: "そら ソラ 空 ガーデン")
         #expect(BookMiningContext.miscInfo(chapter: chapter, section: "１ 空の庭へようこそ！")

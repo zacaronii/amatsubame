@@ -31,6 +31,12 @@ final class BookSchemeHandler: NSObject, WKURLSchemeHandler {
         return components.url
     }
 
+    /// The book path a request or link names (no leading slash). `URLComponents.path` is
+    /// already decoded: decoding it again broke names with a literal % ("a%20b.png").
+    static func path(of url: URL) -> String {
+        String((URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? "").drop(while: { $0 == "/" }))
+    }
+
     /// The file for a request, refusing anything outside the book's folder (and, for a font,
     /// anything but an id the library knows).
     func file(for url: URL) -> URL? {
@@ -40,8 +46,7 @@ final class BookSchemeHandler: NSObject, WKURLSchemeHandler {
             guard components.count == 2, components[0].isEmpty, let fonts else { return nil }
             return fonts.file(id: String(components[1]))
         }
-        let path = (URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? "").removingPercentEncoding ?? ""
-        let file = folder.appending(path: String(path.drop(while: { $0 == "/" }))).standardizedFileURL
+        let file = folder.appending(path: Self.path(of: url)).standardizedFileURL
         guard file.path(percentEncoded: false).hasPrefix(folder.path(percentEncoded: false)) else { return nil }
         return file
     }
@@ -253,8 +258,7 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
         guard let url = action.request.url else { return .cancel }
         if url.scheme == BookSchemeHandler.scheme {
             guard action.navigationType == .linkActivated else { return .allow }
-            let path = String((URLComponents(url: url, resolvingAgainstBaseURL: false)?.path ?? "").drop(while: { $0 == "/" }))
-            onEvent(.link(path: path.removingPercentEncoding ?? path, fragment: url.fragment))
+            onEvent(.link(path: BookSchemeHandler.path(of: url), fragment: url.fragment))
             return .cancel
         }
         if action.navigationType == .linkActivated {
