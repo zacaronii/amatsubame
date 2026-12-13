@@ -218,6 +218,15 @@ public final class DictionaryLibrary: Sendable {
         } else {
             try fileManager.moveItem(at: imported, to: destination)
         }
+        // One the engine can't open (cut short, damaged) never replaces the working version.
+        let candidate = EngineDictionary(title: summary.title, folder: destination, hasTerms: summary.terms > 0,
+                                         hasFrequencies: summary.frequencies > 0, hasPitches: summary.pitches > 0,
+                                         hasKanji: summary.kanji > 0)
+        guard DictionaryEngine.canLoad(candidate) else {
+            try? fileManager.removeItem(at: destination)
+            throw DictionaryError.importFailed(existing == nil ? "The imported dictionary couldn't be opened."
+                : "The new version couldn't be opened, so the installed one is kept.")
+        }
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
         var excluded = destination
