@@ -92,8 +92,10 @@ public struct AnkiNoteHandler: OutboxHandler {
             case .clip(let found): clip = found
             case .none: break
             case .unavailable(let reason):
-                guard job.attempts + 1 >= Self.audioAttempts else {
-                    throw ConnectionError.message("Word audio couldn't be fetched: \(reason)")
+                // Only tries that failed on the audio count (not Anki being away, say).
+                let audioTry = Self.audioTry(after: job.lastError) + 1
+                guard audioTry >= Self.audioAttempts else {
+                    throw ConnectionError.message(Self.audioFailure(try: audioTry, reason: reason))
                 }
                 notice = "Sent without word audio: \(reason)"
             }
@@ -139,6 +141,20 @@ public struct AnkiNoteHandler: OutboxHandler {
         try? minedWords.markInAnki(expression: card.expression, reading: card.reading)
         await syncScheduler?.cardAdded()
         if let notice { throw OutboxSentWithNotice(notice) }
+    }
+
+    /// The error a try that failed on the word audio leaves, numbered so the next try knows
+    /// how many came before it (the job's own count includes other failures).
+    static func audioFailure(try number: Int, reason: String) -> String {
+        "Word audio couldn't be fetched (try \(number) of \(audioAttempts)): \(reason)"
+    }
+
+    /// How many tries in a row failed on the word audio, from the last one's error (0: it
+    /// failed otherwise, or this is the first).
+    static func audioTry(after lastError: String?) -> Int {
+        guard let lastError, lastError.hasPrefix("Word audio couldn't be fetched (try "),
+              let number = Int(lastError.dropFirst("Word audio couldn't be fetched (try ".count).prefix { $0.isNumber }) else { return 0 }
+        return number
     }
 
     /// Stable per word, so mining the same word twice reuses one media file.

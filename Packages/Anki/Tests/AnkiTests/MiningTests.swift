@@ -319,7 +319,17 @@ import Testing
         }
         #expect(try transport.requests.map { try $0.jsonBody()["action"] as? String } == ["modelFieldNames"])
 
-        first.attempts = AnkiNoteHandler.audioAttempts - 1
+        // Anki away twice since: those tries don't count for the audio, so it still waits.
+        first.attempts = 3
+        first.lastError = "The server can't be reached."
+        do {
+            try await handler.send(first, media: [])
+            Issue.record("expected a retry")
+        } catch let error as ConnectionError {
+            #expect(error.localizedDescription.contains("try 1 of 3"))
+        }
+
+        first.lastError = AnkiNoteHandler.audioFailure(try: AnkiNoteHandler.audioAttempts - 1, reason: "Audio: the request timed out.")
         do {
             try await handler.send(first, media: [])
             Issue.record("expected a notice")
