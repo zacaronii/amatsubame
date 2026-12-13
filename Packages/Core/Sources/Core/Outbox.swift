@@ -275,8 +275,11 @@ public struct OutboxStore: Sendable {
     /// Atomically marks due pending jobs of the given kinds as in flight and returns them, oldest first.
     public func claimDueJobs(kinds: Set<OutboxJobKind>, limit: Int = 20) throws -> [ClaimedJob] {
         guard !kinds.isEmpty else { return [] }
+        // What's due is judged by the time itself: rounded down, a job enqueued in the same
+        // millisecond (stored rounded to the nearest one, which can be the next) wasn't yet.
+        let clock = now()
         // To the millisecond, as the database keeps it: the claim's mark (`ClaimedJob.job.updatedAt`).
-        let now = Date(timeIntervalSince1970: (now().timeIntervalSince1970 * 1000).rounded(.down) / 1000)
+        let now = Date(timeIntervalSince1970: (clock.timeIntervalSince1970 * 1000).rounded(.down) / 1000)
         let shared = database.isShared
         return try database.writer.write { db in
             // In a shared outbox, a job left in flight by a process that ended goes again (or goes
@@ -285,7 +288,7 @@ public struct OutboxStore: Sendable {
             // A job of another account is held and passed over: it doesn't stop this account's.
             let jobs = try OutboxJob
                 .filter(Column("state") == OutboxJobState.pending)
-                .filter(Column("nextAttemptAt") <= now)
+                .filter(Column("nextAttemptAt") <= clock)
                 .filter(kinds.map(\.rawValue).contains(Column("kind")))
                 .order(Column("createdAt"), Column("id"))
                 .fetchAll(db)
