@@ -247,4 +247,59 @@ import Testing
         #expect(try database.reader.read { try snapshot($0) } == before)
         #expect(try database.reader.read { try ReaderNamespace.active($0) } == active)
     }
+
+    /// Signing in to Kavita switches in the same transaction as the account is saved: the account
+    /// and the local data never disagree, not even after a kill straight after the save.
+    @Test func savingAKavitaAccountSwitchesInTheSameTransaction() throws {
+        let database = try database()
+        let accounts = AccountStore(database: database)
+        try accounts.save(ServerAccount(kind: .kavita, baseURL: URL(string: "https://home.example")!, username: "ann"))
+        var active = try database.reader.read { try ReaderNamespace.active($0) }
+        #expect(active.progressKey == home)
+        try database.writer.write { try fill($0, chapter: 7, page: 3) }
+        try accounts.save(ServerAccount(kind: .kavita, baseURL: URL(string: "https://friend.example")!, username: "carl"))
+        active = try database.reader.read { try ReaderNamespace.active($0) }
+        #expect(active.progressKey == other && active.folder.hasPrefix("Servers/"))
+        #expect(try database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM pageCache") } == 0)
+        // The settings sync's server key and the local data moved together.
+        #expect(try database.reader.read { try SyncServerKey.kavita($0) } != nil)
+        let account = try #require(try accounts.account(.kavita))
+        #expect(try database.reader.read { try ReaderNamespace.belongs(to: account, $0) })
+        // Saving the same account again changes nothing.
+        try accounts.save(account)
+        #expect(try database.reader.read { try ReaderNamespace.active($0).generation } == active.generation)
+    }
+
+    /// A fetch that began before a switch hands back its generation: what it brings is dropped,
+    /// and so is a pin of the other server's chapter of that number.
+    @Test func writesBegunBeforeASwitchAreDropped() throws {
+        let database = try database()
+        try database.writer.write { try ReaderNamespace.claim(home, label: "home", $0) }
+        let folder = FileManager.default.temporaryDirectory.appending(path: "pages-\(UUID().uuidString)")
+        let cache = PageCacheStore(database: database, root: StorageRoot(folder))
+        let started = cache.generation()
+        try database.writer.write { _ = try ReaderNamespace.switchTo(other, label: "friend", $0) }
+        try cache.store(Data([1, 2, 3]), for: PageCacheKey(chapterId: 7, page: 0), started: started)
+        #expect(!cache.contains(PageCacheKey(chapterId: 7, page: 0)))
+        try cache.store(Data([1, 2, 3]), for: PageCacheKey(chapterId: 7, page: 0), started: cache.generation())
+        try cache.setPinned(chapterId: 7, true, started: started)
+        #expect(try database.reader.read { try Bool.fetchOne($0, sql: "SELECT pinned FROM pageCache WHERE chapterId = 7") } == false)
+
+        let pairs = ReadAlongStore(database: database)
+        try database.writer.write { db in
+            try db.execute(sql: "INSERT INTO readAlongPair (chapterId, itemId, bookTitle, createdAt) VALUES (7, 'book', 'Book', ?)", arguments: [Date()])
+        }
+        let beforeAlignment = pairs.generation()
+        try database.writer.write { _ = try ReaderNamespace.switchTo(home, label: "home", $0) }
+        try database.writer.write { db in
+            try db.execute(sql: "INSERT OR REPLACE INTO readAlongPair (chapterId, itemId, bookTitle, createdAt) VALUES (7, 'book', 'Book', ?)", arguments: [Date()])
+        }
+        // Minutes of matching that end after the switch: not saved on this server's chapter 7.
+        try pairs.saveAlignment(chapterId: 7, cues: Data([1]), version: 1, fingerprint: nil, matched: 1, total: 1, at: Date(),
+                                started: beforeAlignment)
+        #expect(try database.reader.read { try Data.fetchOne($0, sql: "SELECT cues FROM readAlongPair WHERE chapterId = 7") } == nil)
+        try pairs.saveAlignment(chapterId: 7, cues: Data([1]), version: 1, fingerprint: nil, matched: 1, total: 1, at: Date(),
+                                started: pairs.generation())
+        #expect(try database.reader.read { try Data.fetchOne($0, sql: "SELECT cues FROM readAlongPair WHERE chapterId = 7") } == Data([1]))
+    }
 }

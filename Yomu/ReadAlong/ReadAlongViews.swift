@@ -313,6 +313,8 @@ private struct ReadAlongRow: View {
         preparing = 0
         defer { preparing = nil }
         message = nil
+        // The server this book is from: an alignment that ends after a switch isn't saved.
+        let server = environment.readAlongPairs.generation()
         do {
             let document: KakuTranscript
             switch try await kaku.transcript(itemId: pair.itemId, episodeId: "") {
@@ -338,7 +340,8 @@ private struct ReadAlongRow: View {
             try environment.readAlongPairs.saveAlignment(
                 chapterId: chapter.id, cues: ReadAlongCues(cues).data, version: ReadAlongCues.version,
                 fingerprint: document.source.fingerprint, matched: cues.count, total: total, at: .now,
-                model: document.source.model, kaku: document.source.kaku, transcribedAt: document.source.created)
+                model: document.source.model, kaku: document.source.kaku, transcribedAt: document.source.created,
+                started: server)
             if cues.isEmpty { message = "The book and the audiobook didn't match. Is it the same edition?" }
         } catch {
             message = error.localizedDescription

@@ -90,12 +90,16 @@ public struct PageCacheStore: Sendable {
         (try? database.reader.read { try PageCacheEntry.exists($0, key: key.description) }) ?? false
     }
 
-    public func store(_ data: Data, for key: PageCacheKey, pinned: Bool = false) throws {
+    /// The active generation, to hand back to `store` after a fetch (`ReaderNamespace.generation`).
+    public func generation() -> Int? { ReaderNamespace.generation(database) }
+
+    /// `started`: the generation the fetch began under; the page is dropped if a switch came since.
+    public func store(_ data: Data, for key: PageCacheKey, pinned: Bool = false,
+                      started: Int? = ReaderNamespace.workGeneration) throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let filename = "\(key.chapterId)-\(key.page).bin"
         // Written beside, and moved into place with its row only if the work is still the active
         // server's (a page of a server switched away from mustn't replace this one's).
-        let started = ReaderNamespace.workGeneration
         let staged = fileURL(".\(filename).\(UUID().uuidString)")
         try data.write(to: staged, options: .atomic)
         defer { try? FileManager.default.removeItem(at: staged) }
@@ -164,8 +168,10 @@ public struct PageCacheStore: Sendable {
     }
 
     /// Marks a chapter's cached entries as downloaded (never evicted) or back to ordinary cache.
-    public func setPinned(chapterId: Int, _ pinned: Bool) throws {
+    /// Not after a switch (`started`): it would pin the other server's chapter of that number.
+    public func setPinned(chapterId: Int, _ pinned: Bool, started: Int? = ReaderNamespace.workGeneration) throws {
         try database.writer.write { db in
+            guard try !ReaderNamespace.isStale(db, started: started) else { return }
             try db.execute(sql: "UPDATE pageCache SET pinned = ? WHERE chapterId = ?", arguments: [pinned, chapterId])
         }
         if !pinned { try evictIfNeeded() }

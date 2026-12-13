@@ -182,7 +182,9 @@ final class VolumeDownloader {
             return error.isTransient
         }
         if let error = error as? URLError { return ConnectionError(error).isTransient }
+        // No client (signed out, or a switch to another server not caught up yet): back in line.
         if case BookRepository.BookError.unavailable = error { return true }
+        if case MangaPageError.notConfigured = error { return true }
         return false
     }
 

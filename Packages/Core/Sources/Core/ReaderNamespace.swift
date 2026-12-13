@@ -123,6 +123,35 @@ public enum ReaderNamespace {
         return next
     }
 
+    /// A Kavita account saved in this same transaction (`AccountStore.save`): what's active
+    /// becomes its, so the account and its local data never disagree, not even after a kill
+    /// between two steps. Nil when it already was.
+    @discardableResult
+    public static func follow(_ account: ServerAccount, _ db: Database) throws -> Active? {
+        let identity = ReaderMarkStore.accountKey(account), label = account.baseURL.host() ?? account.baseURL.absoluteString
+        let current = try active(db)
+        if current.progressKey == identity { return nil }
+        // Nothing from before to ask about: this account's from now on.
+        if current.serverKey == nil, try !hasData(db) {
+            try claim(identity, label: label, db)
+            return try active(db)
+        }
+        return try switchTo(identity, label: label, db)
+    }
+
+    /// Whether what's active belongs to `account` (its server and places): nothing reaches Kavita
+    /// for the app until it does.
+    public static func belongs(to account: ServerAccount, _ db: Database) throws -> Bool {
+        try active(db).progressKey == ReaderMarkStore.accountKey(account)
+    }
+
+    /// The active generation, for work that fetches and then writes: taken before the request,
+    /// handed to the store, which drops the write if a switch came in between. The task's own
+    /// (`workGeneration`) when it has one.
+    public static func generation(_ database: AppDatabase) -> Int? {
+        workGeneration ?? (try? database.reader.read { try active($0).generation })
+    }
+
     /// Whether signing in as `identity` should ask whether this device's earlier books are its:
     /// they're unclaimed (active with data, or set aside as unclaimed) and its server has none yet.
     public static func asksAboutUnclaimed(_ identity: String, _ db: Database) throws -> Bool {
@@ -237,16 +266,19 @@ public enum ReaderNamespace {
 /// A folder that can change while the app runs (Yomu's reader storage follows the active
 /// server's root): stores ask it each time instead of keeping a path.
 public final class StorageRoot: Sendable {
-    private let url: Mutex<URL>
+    private let state: Mutex<(url: URL, generation: Int)>
 
-    public init(_ url: URL) {
-        self.url = Mutex(url)
+    public init(_ url: URL, generation: Int = 0) {
+        state = Mutex((url, generation))
     }
 
-    public var current: URL { url.withLock { $0 } }
+    public var current: URL { state.withLock { $0.url } }
 
-    public func set(_ new: URL) {
-        url.withLock { $0 = new }
+    /// The namespace generation this root is for (what the app has caught up with).
+    public var generation: Int { state.withLock { $0.generation } }
+
+    public func set(_ new: URL, generation: Int? = nil) {
+        state.withLock { $0 = (new, generation ?? $0.generation) }
     }
 }
 

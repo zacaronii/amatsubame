@@ -197,13 +197,17 @@ final class AppEnvironment {
         readingProgress = ReadingProgressStore(database: database)
         readerSettings = MangaReaderSettingsStore(database: database)
         storageBase = cacheDirectory
-        let activeFolder = (try? database.reader.read { try ReaderNamespace.active($0).folder }) ?? ""
-        storageRoot = StorageRoot(activeFolder.isEmpty ? cacheDirectory : cacheDirectory.appending(path: activeFolder))
+        let active = try? database.reader.read { try ReaderNamespace.active($0) }
+        let activeFolder = active?.folder ?? ""
+        storageRoot = StorageRoot(activeFolder.isEmpty ? cacheDirectory : cacheDirectory.appending(path: activeFolder),
+                                  generation: active?.generation ?? 0)
+        serverGeneration = active?.generation ?? 0
         pageCache = PageCacheStore(database: database, root: storageRoot)
         ocrModels = OCRModelStore(directory: ocrModelDirectory)
         ocr = OCRService(cache: OCRCache(database: database), storeDirectory: ocrModelDirectory)
 
-        let makeKavita = Self.kavitaClientFactory(accounts: common.accounts, secrets: secrets, http: http)
+        let makeKavita = Self.kavitaClientFactory(accounts: common.accounts, secrets: secrets, http: http,
+                                                  server: (database, storageRoot))
         pages = MangaPageRepository(cache: pageCache) { (try? makeKavita()).flatMap { $0 }.map(KavitaPageSource.init) }
         books = BookRepository(root: storageRoot) { chapterId in
             guard let client = try makeKavita() else { throw BookRepository.BookError.unavailable }
@@ -402,30 +406,40 @@ final class AppEnvironment {
     /// Another Kavita server (or account) signed in to: its local data becomes the active one
     /// (`ReaderNamespace.switchTo`), the last one's set aside, and the files' root follows.
     /// Signing out changes nothing; signing in again finds everything as it was.
+    /// The switch itself happens as the account is saved (`AccountStore.save` →
+    /// `ReaderNamespace.follow`, one transaction); this catches the app up. An account from
+    /// before that (signed in when Yomu updated) is followed here. An error with one account
+    /// doesn't end the loop: the client stays off (`kavitaClientFactory`) until it's caught up.
     private func followKavitaAccount() async {
-        do {
-            for try await accounts in common.accounts.observeAll() {
-                guard let account = accounts[.kavita] else { continue }
-                try await follow(account)
+        while !Task.isCancelled {
+            do {
+                for try await accounts in common.accounts.observeAll() {
+                    guard let account = accounts[.kavita] else { continue }
+                    do {
+                        try await follow(account)
+                    } catch {
+                        AppLog.error(.servers, "Kavita: couldn't switch to that server's data: \(error.localizedDescription)")
+                    }
+                }
+                return
+            } catch {
+                try? await Task.sleep(for: .seconds(5))
             }
-        } catch {}
+        }
     }
 
     func follow(_ account: ServerAccount) async throws {
-        let identity = ReaderMarkStore.accountKey(account), label = account.baseURL.host() ?? account.baseURL.absoluteString
-        let next = try await database.writer.write { db -> ReaderNamespace.Active? in
-            let active = try ReaderNamespace.active(db)
-            if active.progressKey == identity { return nil }
-            // Nothing from before to ask about: this account's from now on.
-            if active.serverKey == nil, try !ReaderNamespace.hasData(db) {
-                try ReaderNamespace.claim(identity, label: label, db)
-                return try ReaderNamespace.active(db)
-            }
-            return try ReaderNamespace.switchTo(identity, label: label, db)
-        }
-        guard let next else { return }
-        storageRoot.set(next.folder.isEmpty ? storageBase : storageBase.appending(path: next.folder))
-        serverGeneration = next.generation
+        try await database.writer.write { db in _ = try ReaderNamespace.follow(account, db) }
+        catchUpWithServer()
+    }
+
+    /// The app's side of a switch, once the database has made it: the files' root, the reader
+    /// (another server's book, whose place can't be kept, closes) and the downloader.
+    func catchUpWithServer() {
+        guard let active = try? database.reader.read({ try ReaderNamespace.active($0) }),
+              active.generation != storageRoot.generation else { return }
+        storageRoot.set(active.folder.isEmpty ? storageBase : storageBase.appending(path: active.folder), generation: active.generation)
+        serverGeneration = active.generation
         readingSession = nil
         downloader.serverSwitched()
     }
@@ -481,18 +495,28 @@ final class AppEnvironment {
     // MARK: Kavita and the readers
 
     /// Reads the saved account and key each time, so Settings changes apply immediately.
+    /// With `server` (everything that writes the reader's local data: pages, books, downloads,
+    /// the library), none until the active local data is this account's and the app has caught
+    /// up with it (`catchUpWithServer`): a client of the new server never fills the old one's
+    /// folder or rows. The outbox's jobs carry their own account and go without.
     private static func kavitaClientFactory(
-        accounts: AccountStore, secrets: any SecretStore, http: HTTPClient
+        accounts: AccountStore, secrets: any SecretStore, http: HTTPClient,
+        server: (database: AppDatabase, root: StorageRoot)? = nil
     ) -> @Sendable () throws -> KavitaClient? {
         {
             guard let account = try accounts.account(.kavita),
                   let key = try secrets.secret(for: .kavitaAuthKey) else { return nil }
+            if let server {
+                let active = try server.database.reader.read { try ReaderNamespace.active($0) }
+                guard active.progressKey == ReaderMarkStore.accountKey(account), active.generation == server.root.generation else { return nil }
+            }
             return KavitaClient(baseURL: account.baseURL, authKey: key, http: http)
         }
     }
 
     func kavitaClient() -> KavitaClient? {
-        try? Self.kavitaClientFactory(accounts: accounts, secrets: secrets, http: http)()
+        catchUpWithServer()
+        return try? Self.kavitaClientFactory(accounts: accounts, secrets: secrets, http: http, server: (database, storageRoot))()
     }
 
     // MARK: Read-along servers
@@ -652,7 +676,7 @@ final class AppEnvironment {
     }
 
     func makeBookReader(_ chapter: ReaderChapter, next: ReaderChapter?, start: (page: Int, xpath: String?)? = nil) -> BookReaderModel {
-        let makeKavita = Self.kavitaClientFactory(accounts: accounts, secrets: secrets, http: http)
+        let makeKavita = Self.kavitaClientFactory(accounts: accounts, secrets: secrets, http: http, server: (database, storageRoot))
         let http = http
         let model = BookReaderModel(
             chapter: chapter, nextChapter: next, repository: books, settingsStore: bookSettings,

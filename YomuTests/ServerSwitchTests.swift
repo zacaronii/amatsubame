@@ -1,6 +1,7 @@
 @testable import AppCommon
 import Core
 import Foundation
+import Readers
 import Testing
 @testable import Yomu
 
@@ -89,4 +90,22 @@ import Testing
             #expect(try place(environment) == (answer == .same ? 4 : nil))
         }
     }
+
+    /// Saving another server's account switches the data at once (one transaction); until the
+    /// app has caught up (its files' root), nothing gets a Kavita client to fill the old root
+    /// with the new server's pages. Asking for one catches up first.
+    @Test func noClientUntilTheAppHasCaughtUp() async throws {
+        let (environment, base) = try environment()
+        try environment.common.secrets.setSecret("key", for: .kavitaAuthKey)
+        try environment.common.accounts.save(account("https://home.example", "ann"))
+        #expect(environment.kavitaClient() != nil)
+        try environment.common.accounts.save(account("https://friend.example", "carl"))
+        // The pages' own client (no catching up there): none yet.
+        await #expect(throws: MangaPageError.notConfigured) { try await environment.pages.dimensions(chapterId: 7) }
+        #expect(environment.pageCache.directory == base.appending(path: "Pages"), "still the old root")
+        let client = environment.kavitaClient()
+        #expect(client?.baseURL.host() == "friend.example")
+        #expect(environment.pageCache.directory != base.appending(path: "Pages"), "the new server's root")
+    }
 }
+

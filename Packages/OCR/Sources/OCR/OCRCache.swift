@@ -28,10 +28,12 @@ public struct OCRCache: Sendable {
         return record.flatMap { try? JSONDecoder().decode(OCRPage.self, from: $0.result) }
     }
 
-    public func store(_ result: OCRPage, chapterId: Int, page: Int) throws {
+    public func generation() -> Int? { ReaderNamespace.generation(database) }
+
+    /// `started`: the generation the recognition began under (dropped after a switch).
+    public func store(_ result: OCRPage, chapterId: Int, page: Int, started: Int? = ReaderNamespace.workGeneration) throws {
         let record = OCRPageRecord(chapterId: chapterId, page: page, modelVersion: modelVersion,
                                    result: try JSONEncoder().encode(result), createdAt: Date())
-        let started = ReaderNamespace.workGeneration
         try database.writer.write { db in
             guard try !ReaderNamespace.isStale(db, started: started) else { return }
             try record.save(db)

@@ -399,3 +399,59 @@ final class FakePageSource: MangaPageSource {
         #expect(try ReadingProgressStore(database: database).progress(chapterId: 7)?.page == 9)
     }
 }
+
+/// The reader's own fetches (pages, sizes, prefetches) that answer after a switch to another
+/// Kavita server: not stored under that server's chapter of the same number, and the new
+/// server's page doesn't join the old one's request.
+@Suite struct PagesAfterASwitchTests {
+    /// Answers each request only when let go; each page answer is its request's number.
+    final class HeldSource: MangaPageSource, Sendable {
+        private let state = Mutex((requests: 0, waiting: [CheckedContinuation<Void, Never>]()))
+        var requests: Int { state.withLock { $0.requests } }
+        var pending: Int { state.withLock { $0.waiting.count } }
+        func hold() async -> Int {
+            let number = state.withLock { $0.requests += 1; return $0.requests }
+            await withCheckedContinuation { continuation in state.withLock { $0.waiting.append(continuation) } }
+            return number
+        }
+        func release() {
+            state.withLock { $0.waiting }.forEach { $0.resume() }
+            state.withLock { $0.waiting = [] }
+        }
+        func dimensions(chapterId: Int) async throws -> [KavitaPageDimension] {
+            _ = await hold()
+            return [KavitaPageDimension(pageNumber: 0, width: 10, height: 20, isWide: false)]
+        }
+        func pageData(chapterId: Int, page: Int) async throws -> Data { Data([UInt8(await hold())]) }
+        func serverProgress(chapterId: Int) async throws -> KavitaServerProgress {
+            KavitaServerProgress(chapterId: chapterId, pageNum: 0, lastModifiedUtc: nil)
+        }
+    }
+
+    func waitFor(_ count: Int, _ source: HeldSource) async {
+        for _ in 0..<400 where source.pending < count { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    @Test func aPageThatAnswersAfterASwitchIsntStored() async throws {
+        let database = try AppDatabase.inMemory()
+        try await database.writer.write { try ReaderNamespace.claim("https://home.example#ann", label: "home", $0) }
+        let cache = PageCacheStore(database: database, directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString))
+        let source = HeldSource()
+        let pages = MangaPageRepository(cache: cache) { source }
+        let page = Task { try await pages.pageData(chapterId: 7, page: 0) }
+        await waitFor(1, source)
+        let sizes = Task { try await pages.dimensions(chapterId: 7) }
+        await waitFor(2, source)
+        try await database.writer.write { _ = try ReaderNamespace.switchTo("https://friend.example#carl", label: "friend", $0) }
+        // The new server's page 0 of its chapter 7: its own request, not the old one's answer.
+        let theirs = Task { try await pages.pageData(chapterId: 7, page: 0) }
+        await waitFor(3, source)
+        #expect(source.requests == 3)
+        source.release()
+        #expect(try await page.value == Data([1]), "the reader that asked still gets its page")
+        _ = try await sizes.value
+        #expect(try await theirs.value == Data([3]))
+        #expect(cache.data(for: PageCacheKey(chapterId: 7, page: 0)) == Data([3]), "only the new server's own page is kept")
+        #expect(!cache.contains(PageCacheKey.dimensions(chapterId: 7)), "the old server's page sizes aren't kept")
+    }
+}

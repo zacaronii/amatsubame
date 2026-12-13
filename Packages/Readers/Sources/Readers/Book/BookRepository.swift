@@ -139,7 +139,10 @@ public actor BookRepository {
     // MARK: Downloads
 
     /// Keeps a book on the device (a download): eviction and Clear skip it.
-    public func pin(chapterId: Int) {
+    /// Not for work begun before a switch (`started`, the namespace generation): the root is
+    /// another server's now, and its chapter of that number isn't the one downloaded.
+    public func pin(chapterId: Int, started: Int? = ReaderNamespace.workGeneration) {
+        if let started, started != root.generation { return }
         FileManager.default.createFile(atPath: folder(chapterId: chapterId).appending(path: Self.pinMarker).path(percentEncoded: false),
                                        contents: nil)
     }
