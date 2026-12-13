@@ -125,6 +125,27 @@ import Testing
         #expect(server.items(id) == ["c", "x"])
     }
 
+    /// Add A (base []) is sent but its answer is lost; add B comes while A's job is in flight,
+    /// waiting to retry, failed, or back to pending after a relaunch. B's base is A's job's, not
+    /// the local [A]: otherwise A, missing on the server, would read as removed elsewhere.
+    @Test func aChangeAfterOneThatDidntArriveKeepsIt() async throws {
+        for state in [OutboxJobState.inFlight, .pending, .failed] {
+            let (server, handler, store) = try setUp()
+            try await send(handler, ["z"])
+            let id = try #require(try store.playlistId(libraryId: "lib"))
+            server.playlists.withLock { $0[id]!.items = [] } // emptied elsewhere (kept for the test)
+            let first = AudiobookshelfUpNextPayload(libraryId: "lib", items: [item("a")], base: [])
+            let lost = OutboxJob(id: 7, kind: .audiobookshelfUpNext, coalesceKey: first.coalesceKey, payload: try JSONEncoder().encode(first),
+                                 state: state, attempts: 1, lastError: nil, nextAttemptAt: date, createdAt: date, updatedAt: date)
+            let base = AudiobookshelfUpNextPayload.base(libraryId: "lib", jobs: [lost], current: [item("a")])
+            #expect(base == [], "\(state)")
+            try await send(handler, ["a", "b"], base: base?.map(\.episodeId))
+            #expect(server.items(id) == ["a", "b"], "\(state)")
+        }
+        // Nothing waiting: the list as it was.
+        #expect(AudiobookshelfUpNextPayload.base(libraryId: "lib", jobs: [], current: [item("a")]) == [item("a")])
+    }
+
     @Test func aQueueChangedOnlyHereIsTheList() async throws {
         let (server, handler, store) = try setUp()
         try await send(handler, ["a", "b"])

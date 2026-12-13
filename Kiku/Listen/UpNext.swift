@@ -126,12 +126,11 @@ extension KikuEnvironment {
     }
 
     private func changedUpNext(_ list: [UpNextItem], libraryId: String) {
-        // The list this change started from: a waiting change's own base, else the list as it was
-        // (as last refreshed from or sent to the server). The handler keeps other devices' changes.
-        let key = AudiobookshelfUpNextPayload(libraryId: libraryId, items: []).coalesceKey
-        let waiting = ((try? common.outbox.jobs(states: [.pending])) ?? [])
-            .first { $0.kind == .audiobookshelfUpNext && $0.coalesceKey == key }
-        let base = waiting.map { (try? $0.decodePayload(AudiobookshelfUpNextPayload.self))?.base } ?? (upNext[libraryId] ?? [])
+        // The list this change started from: the oldest change not yet known to have arrived,
+        // else the list as it was. The handler keeps other devices' changes.
+        let base = AudiobookshelfUpNextPayload.base(libraryId: libraryId,
+                                                    jobs: (try? common.outbox.jobs(states: [.pending, .inFlight, .failed])) ?? [],
+                                                    current: upNext[libraryId] ?? [])
         reloadUpNext()
         let payload = AudiobookshelfUpNextPayload(libraryId: libraryId, items: list, base: base)
         try? common.outbox.enqueue(payload, kind: .audiobookshelfUpNext, coalesceKey: payload.coalesceKey)

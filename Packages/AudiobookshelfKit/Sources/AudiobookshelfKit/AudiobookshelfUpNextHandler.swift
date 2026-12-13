@@ -17,6 +17,19 @@ public struct AudiobookshelfUpNextPayload: Codable, Equatable, Sendable {
         self.base = base
     }
 
+    /// The base for a new change to `libraryId`'s list: that of the oldest change not yet known
+    /// to have arrived (waiting, being sent, or failed), else `current`, the list before this
+    /// change. Taking a later list would count an earlier change that never arrived as part of
+    /// the server's list, and the merge would take its absence there for another device's removal.
+    public static func base(libraryId: String, jobs: [OutboxJob], current: [UpNextItem]) -> [UpNextItem]? {
+        let key = AudiobookshelfUpNextPayload(libraryId: libraryId, items: []).coalesceKey
+        guard let oldest = jobs
+            .filter({ $0.kind == .audiobookshelfUpNext && $0.coalesceKey == key && [.pending, .inFlight, .failed].contains($0.state) })
+            .min(by: { ($0.id ?? .max) < ($1.id ?? .max) }) else { return current }
+        // A job from before bases: whole lists, so no base now either.
+        return (try? oldest.decodePayload(AudiobookshelfUpNextPayload.self))?.base
+    }
+
     /// What the playlist should hold, from what it holds now (`server`): this device's list, less
     /// what another device removed since `base`, plus what another device added (at the end), less
     /// what was removed here. Without a base, this device's list.
