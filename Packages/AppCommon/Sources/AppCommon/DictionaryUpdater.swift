@@ -237,6 +237,10 @@ public final class DictionaryUpdater {
         defer { releaseLock() }
         isChecking = true
         defer { isChecking = false }
+        // Saved first as well (in its own task, so a cancelled check still saves it): a check that
+        // never finishes (the app stopped during a large import) would otherwise run again at
+        // every launch.
+        await Task { [library] in try? await library.updateSettings { $0.lastUpdateCheck = Date() } }.value
 
         let sources = (try? library.sources()) ?? [:]
         var updated: [String] = [], failed: [String] = []

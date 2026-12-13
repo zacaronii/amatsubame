@@ -124,6 +124,20 @@ final class StubURLProtocol: URLProtocol, @unchecked Sendable {
         #expect(updater.lastResult == "Updated Freq.")
     }
 
+    @Test func aCheckThatDoesntFinishStillCountsAsTheWeeksCheck() async throws {
+        // Stopped partway (here cancelled; in use, the app quitting or being stopped during a
+        // large import): the next automatic check waits a week rather than retrying at once.
+        let library = library()
+        _ = try await installedUpdatable(library)
+        let updater = updater(library)
+        serve(revision: "2", zip: try frequency("Freq", revision: "2"))
+        let check = Task { await updater.checkForUpdates() }
+        check.cancel()
+        await check.value
+        #expect(try library.dictionaries().first?.revision == "1", "it stopped before updating")
+        #expect(updater.lastCheck != nil)
+    }
+
     @Test func checkNowSaysWhenAnotherAppIsUpdating() async throws {
         let library = library()
         _ = try await installedUpdatable(library)
