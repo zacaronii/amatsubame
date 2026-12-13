@@ -445,6 +445,15 @@ final class PlaybackModel {
 
     func stopPictureInPicture() { pip.stop() }
 
+    #if DEBUG
+    /// Unit tests: picture in picture playing on `player`, as once its small window opened.
+    func pictureInPictureForTests(_ player: PiPPlayer) {
+        engine.setPaused(true)
+        pipHandoff = PictureInPictureHandoff(player: player) { _ in }
+        pipState = .on
+    }
+    #endif
+
     /// UITEST_PLAYER_PIP=<seconds>: picture in picture that many seconds after `start` (the
     /// menu's items can't be reached by a UI test); says why when it isn't offered.
     private func startPictureInPictureForTests(at start: Double) {
@@ -2227,9 +2236,56 @@ final class PlaybackModel {
 
     /// Play from AirPods or the Lock Screen: after a pause in the background the session had
     /// ended, so it starts again (with the "watched further elsewhere" check).
-    private func remotePlay() async {
+    /// In picture in picture the presses go to its player: mpv waits, paused, and playing it
+    /// too would play the sound twice. (While it starts, the hand-off decides.)
+    func remotePlay() async {
+        #if os(iOS)
+        if pipState != .off {
+            if pipState == .on, let pipHandoff {
+                pipHandoff.player.play(rate: Float(engine.speed))
+                updateNowPlaying()
+            }
+            return
+        }
+        #endif
         if wasInBackground { await returnedFromBackground(staysInBackground: true) }
         engine.setPaused(false)
+    }
+
+    /// Pause from AirPods or the Lock Screen.
+    func remotePause() {
+        #if os(iOS)
+        if pipState != .off {
+            pipHandoff?.player.pause()
+            updateNowPlaying()
+            return
+        }
+        #endif
+        engine.setPaused(true)
+    }
+
+    /// Play/pause from AirPods or the Lock Screen.
+    func remoteToggle() async {
+        #if os(iOS)
+        if pipState != .off {
+            if pipHandoff?.player.isPlaying == true { remotePause() } else { await remotePlay() }
+            return
+        }
+        #endif
+        if engine.isPaused { await remotePlay() } else { remotePause() }
+    }
+
+    /// Next line (AirPods double press). Not in picture in picture: mpv isn't showing.
+    func remoteNextLine() {
+        guard !inPictureInPicture else { return }
+        nextLine()
+    }
+
+    /// The line before, playing (AirPods triple press). Not in picture in picture, where it
+    /// would play mpv alongside the small window.
+    func remoteLineBefore() {
+        guard !inPictureInPicture else { return }
+        playLineBefore()
     }
 
     /// Back on screen: if this episode was watched further elsewhere meanwhile, move there
@@ -2265,13 +2321,10 @@ final class PlaybackModel {
     private func startNowPlaying() {
         nowPlaying.start(.init(
             play: { [weak self] in Task { await self?.remotePlay() } },
-            pause: { [weak self] in self?.engine.setPaused(true) },
-            toggle: { [weak self] in
-                guard let self else { return }
-                if self.engine.isPaused { Task { await self.remotePlay() } } else { self.engine.setPaused(true) }
-            },
-            nextLine: { [weak self] in self?.nextLine() },
-            lineBefore: { [weak self] in self?.playLineBefore() },
+            pause: { [weak self] in self?.remotePause() },
+            toggle: { [weak self] in Task { await self?.remoteToggle() } },
+            nextLine: { [weak self] in self?.remoteNextLine() },
+            lineBefore: { [weak self] in self?.remoteLineBefore() },
             seek: { [weak self] position in self?.engine.seek(to: position) }))
         updateNowPlaying()
     }
@@ -2279,9 +2332,14 @@ final class PlaybackModel {
     private func updateNowPlaying() {
         guard item != nil else { return }
         let lines = titleLines
+        var position = engine.timePosition
+        #if os(iOS)
+        // In picture in picture, AVPlayer is the one playing.
+        if pipState == .on, let pipHandoff { position = pipHandoff.player.currentTime }
+        #endif
         nowPlaying.update(title: lines.detail ?? lines.main, series: lines.detail == nil ? nil : lines.main,
                           duration: engine.duration > 0 ? engine.duration : item?.duration ?? 0,
-                          position: engine.timePosition, isPaused: engine.isPaused)
+                          position: position, isPaused: reportsPaused)
     }
 
     static func clock(_ seconds: Double) -> String {
