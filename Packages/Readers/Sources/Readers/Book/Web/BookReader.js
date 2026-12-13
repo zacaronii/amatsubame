@@ -332,7 +332,11 @@
   /// section in this page's place, so this one doesn't turn any more either.
   let held = false;
   const turnable = () => !held && state.pages.length > 0;
-  function hold() { held = true; autoScroll(0); }
+  /// `hold(false)`: the load failed, and this page is the one showing again.
+  function hold(on = true) {
+    held = on !== false;
+    if (held) autoScroll(0);
+  }
 
   function next() {
     if (!turnable()) return;

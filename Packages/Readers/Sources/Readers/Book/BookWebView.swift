@@ -234,7 +234,22 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         if finishWaiting(false) { return }
+        if Self.wasReplaced(error) { return }
+        failedOpening()
         onEvent(.failed(error.localizedDescription))
+    }
+
+    /// A load stopped by the next one (another section asked for meanwhile): not a failure.
+    nonisolated static func wasReplaced(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
+            || error.domain == "WebKitErrorDomain" && error.code == 102   // frame load interrupted
+    }
+
+    /// A section that didn't load: the page still showing (held while it loaded) turns again.
+    private func failedOpening() {
+        pendingOpen = nil
+        run("window.bookReader?.hold(false)")
     }
 
     /// The page's process ended: a load being waited for has failed; a page shown is loaded again
@@ -248,6 +263,8 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         if finishWaiting(false) { return }
+        if Self.wasReplaced(error) { return }
+        failedOpening()
         onEvent(.failed(error.localizedDescription))
     }
 

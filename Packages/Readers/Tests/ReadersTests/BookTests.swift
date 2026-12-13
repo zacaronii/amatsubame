@@ -576,13 +576,22 @@ enum TestEpub {
         #expect(model.spineIndex == 2, "its own edge turns on")
     }
 
-    /// A load that fails lets paging go on (the reader shows the message, and turning can retry).
-    @Test func aFailedLoadDoesntStopPaging() throws {
+    /// A load that fails leaves the reader on the section still showing (the page turns again:
+    /// `BookTurnRecoveryTests`), and turning on from it tries again.
+    @Test func aFailedLoadLeavesTheSectionShowing() throws {
         let (model, _) = try model()
         model.handle(.edge(forward: true, section: 0))
         model.handle(.failed("gone"))
-        model.handle(.edge(forward: true, section: 1))
-        #expect(model.spineIndex == 2)
+        #expect(model.spineIndex == 0 && !model.isLoadingSection)
+        model.handle(.edge(forward: true, section: 0))
+        #expect(model.spineIndex == 1)
+    }
+
+    /// A load stopped by the next one asked for isn't a failure (it would go back a section).
+    @Test func aLoadReplacedByTheNextIsntAFailure() {
+        #expect(BookWebController.wasReplaced(URLError(.cancelled)))
+        #expect(BookWebController.wasReplaced(NSError(domain: "WebKitErrorDomain", code: 102)))
+        #expect(!BookWebController.wasReplaced(URLError(.fileDoesNotExist)))
     }
 }
 

@@ -278,6 +278,7 @@ public final class BookReaderModel {
     func open(section: Int, at position: Position) {
         guard let package, package.spine.indices.contains(section),
               let url = BookSchemeHandler.url(chapterId: chapter.chapterId, path: package.spine[section].path) else { return }
+        if !isLoadingSection { leaving = (spineIndex, currentXPath) }
         spineIndex = section
         if section != sectionCount - 1 { finishedHere = false }
         // The place reported next is this section's (until then there's none: not the last one's).
@@ -302,6 +303,10 @@ public final class BookReaderModel {
     /// (the page being left, and the new one until it has pages), and its edges say which
     /// section they're from, so one from the section before is never taken for this one's.
     var isLoadingSection = false
+
+    /// The section showing when another began loading, and its place: a load that fails leaves
+    /// the reader there, turning as before (the page is let go of: `BookWebController`).
+    private var leaving: (section: Int, xpath: String?)?
 
     var jsSettings: [String: Any] {
         let theme = settings.theme == .system ? (prefersDark ? "dark" : "light") : settings.theme.rawValue
@@ -545,6 +550,7 @@ public final class BookReaderModel {
             }
         case .ready:
             isLoadingSection = false
+            leaving = nil
             Task { await markWords() }
             showMarks()
             // A new section loaded while auto-scrolling (it reached the last one's end): on.
@@ -570,6 +576,13 @@ public final class BookReaderModel {
                 }
             }
         case .failed(let message):
+            if isLoadingSection, let leaving {
+                spineIndex = leaving.section
+                currentXPath = leaving.xpath
+                askedPlace = nil
+                openedAt = nil
+            }
+            leaving = nil
             isLoadingSection = false
             showMessage(message)
         case .processEnded(let opening):
