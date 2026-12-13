@@ -18,6 +18,8 @@ class Config:
     models_dir: str = '/models'
     # Seconds of audio per batched chunk: anime-whisper was trained on short clips.
     chunk_length: int = 15
+    # Whether voice detection decides what the model hears (docs/kaku.md ▸ Speech gate). Off: everything.
+    speech_gate: bool = True
     # The text the model is primed with. None: the model's own default (anime-whisper: no prompt,
     # as its authors advise; large-v3: the punctuated prompts in pipeline.py). '' turns it off
     # (KAKU_PROMPT=none; an empty KAKU_PROMPT is the default).
@@ -40,6 +42,10 @@ class Config:
         return None if not value else '' if value.lower() == 'none' else value
 
     @staticmethod
+    def switch(value):
+        return value.strip().lower() not in ('off', 'false', 'no', '0')
+
+    @staticmethod
     def from_env(env=os.environ) -> 'Config':
         missing = [name for name in ('AUDIOBOOKSHELF_URL', 'AUDIOBOOKSHELF_API_KEY', 'KAKU_API_TOKEN') if not env.get(name)]
         if missing:
@@ -52,6 +58,7 @@ class Config:
             model=env.get('KAKU_MODEL') or 'anime-whisper',
             models_dir=env.get('KAKU_MODELS', '/models'),
             chunk_length=int(env.get('KAKU_CHUNK_LENGTH') or '15'),
+            speech_gate=Config.switch(env.get('KAKU_SPEECH_GATE', '')),
             prompt=Config.prompt_setting(env.get('KAKU_PROMPT', '')),
             poll_seconds=int(env.get('KAKU_POLL_SECONDS', '300')),
             idle_unload_seconds=int(env.get('KAKU_IDLE_UNLOAD_SECONDS', '600')),

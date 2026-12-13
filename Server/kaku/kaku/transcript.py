@@ -9,6 +9,7 @@ import shutil
 import tempfile
 from dataclasses import dataclass
 
+from .cuts import far_repeats, made_up_noise
 from .split import ENDERS, Word, repeated, split
 
 def prompt_sentences(prompt):
@@ -31,6 +32,10 @@ class Segment:
     no_speech_prob: float = 0.0
     avg_logprob: float = 0.0
     compression_ratio: float = 1.0
+    # Whether voice detection chose what the model heard (docs/kaku.md ▸ Speech gate).
+    gated: bool = True
+    # With the gate off, where in the file it would have heard speech: [(start, end)].
+    heard: list | tuple = ()
 
     @property
     def no_speech(self):
@@ -43,7 +48,8 @@ class Segment:
 
 def sentences(segments, prompt=''):
     """Sentences from the model's segments, without hallucinations:
-    - runs of 3 or more identical lines keep only the first;
+    - runs of 3 or more identical lines keep only the first (with the speech gate off, see `far_repeats`);
+    - with the speech gate off, a line of mouth sounds where no speech is heard is dropped;
     - a sentence that is one of the prompt's is dropped;
     - sentences that start in a segment the model itself thinks has no speech are dropped;
     - a segment with a high compression ratio (repetitive text) halves its sentences' confidence."""
@@ -52,12 +58,14 @@ def sentences(segments, prompt=''):
         for word in segment.words:
             words.append(Word(word.text, word.start, word.end, word.probability, index))
     built = split(words)
-    loops = repeated(built)
+    loops = repeated(built) if all(segment.gated for segment in segments) else far_repeats(built)
     leaked = prompt_sentences(prompt) if prompt else set()
     out = []
     for index, sentence in enumerate(built):
         segment = segments[sentence.words[0].segment]
         if index in loops or segment.no_speech or sentence.text in leaked:
+            continue
+        if not segment.gated and made_up_noise(sentence, segment.heard):
             continue
         out.append(_entry(sentence, sentence.confidence * (0.5 if segment.looping else 1.0)))
     return out

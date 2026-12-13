@@ -45,7 +45,8 @@ def build(config, transcriber=None, audiobookshelf=None, jellyfin=None):
     # Audio a job left when Kaku stopped in the middle of it.
     shutil.rmtree(os.path.join(config.data_dir, 'tmp'), ignore_errors=True)
     audiobookshelf = audiobookshelf or Audiobookshelf(config.audiobookshelf_url, config.audiobookshelf_key)
-    transcriber = transcriber or WhisperTranscriber(config.model, config.models_dir, config.chunk_length, config.prompt)
+    transcriber = transcriber or WhisperTranscriber(config.model, config.models_dir, config.chunk_length, config.prompt,
+                                                    config.speech_gate)
     if jellyfin is None and config.jellyfin_url and config.jellyfin_key:
         jellyfin = Jellyfin(config.jellyfin_url, config.jellyfin_key)
     worker = Worker(db, audiobookshelf, transcriber, config.data_dir, config.idle_unload_seconds, jellyfin)

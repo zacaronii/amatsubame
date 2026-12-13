@@ -38,6 +38,7 @@
   - **Settings:** `JELLYFIN_URL` and `JELLYFIN_API_KEY`, both optional (make a key for Kaku in Dashboard ▸ API Keys). Without them the routes answer `503`.
 - `pipeline.py`: faster-whisper 1.2.1 in batched mode (batch size 8), with beam 5, voice detection, word timestamps, 15 s chunks and no prompt (anime-whisper; see [Model](#model)).
   - **Why batched:** it cuts the audio at speech pauses into independent chunks (and gives each chunk the prompt, for a model that takes one).
+  - **With the speech gate off** it hears everything instead (see [Speech gate](#speech-gate)).
   - **Why not sequential (milestone 0's mode, large-v3):** with conditioning off, it used the prompt only for the first 30 s, so long episodes came out almost without 。. Batched is also 3–5× faster (30–45× real time).
   - **Why not `hotwords`:** it repeats the prompt every window, but it leaked the prompt's words into the text and lost speech.
   - **Pipeline version:** `PIPELINE` in `kaku/__init__.py` is part of a transcript's model key. Bumping it re-transcribes everything.
@@ -59,6 +60,15 @@ Kaku transcribes with **anime-whisper** ([litagin/anime-whisper](https://hugging
 - **Getting it:** there's no ready faster-whisper build, so `./convert-model.sh` (in `Server/kaku`) converts it once into `./models/anime-whisper-ct2`, in a throwaway CPU container (`kaku/convert.py`; transformers 4.56 or later, CTranslate2 4.6 or later, torch, about 5 GB of downloads kept out of `./models`). It pins the model's revision, quantizes to float16, writes the `tokenizer.json` the repository lacks (without it faster-whisper falls back to another model's tokenizer), and sets `alignment_heads` to the last decoder layer's 20 heads (`[[1,0]…[1,19]]`): the converted config carries large-v3's heads, and with a 2-layer decoder word timestamps crash. Kaku loads the folder and checks those three things first. While the conversion is missing or wrong, the queue waits (no job fails), `/health`'s `modelError` says why, and existing transcripts keep serving.
 - **Switching back:** `KAKU_MODEL=large-v3` downloads large-v3 into the Hugging Face cache on its first job and uses its punctuated prompts again (`KAKU_PROMPT` empty means each model's default). Neither direction transcribes the library again. Since 1.11 the web page's Settings can switch it too; a model (or prompt, chunk length…) saved there wins over `.env`, even after a restart, so to go back through `.env` choose **Use the environment's** on that setting first.
 - **Later:** a model per library or per job would extend the model key and `KAKU_MODEL`; not built.
+
+## Speech gate
+Since 1.13. By default voice detection (Silero, at faster-whisper's 0.5) decides what the model hears. It also throws away real lines: under music, shouted, whispered. **Off** (`KAKU_SPEECH_GATE=off`, or **Speech gate** on the Settings page, from the next job), the model hears the whole file. Nothing already transcribed is made again.
+
+- **Cuts (`cuts.py`):** the audio goes in pieces end to end, none longer than the chunk length. Each is cut in its second half where speech is least likely, then quietest, so times are the file's own.
+- **Stuck repetitions:** over music and noise the model can write the same thing dozens of times (るるるる…). Within a piece, a repeat of one or two characters past 12 times, or of something longer past 8 and faster than two a second (or past 20), is cut to its first 5. はいはいはい, ははは, オラオラ, a chant and a refrain stay.
+- **The same line again:** in a run of three or more identical lines, those that come after more than 5 s of waiting go, and all past the eighth. With the gate on, such a run keeps one line, as before.
+- **Noises where nobody speaks:** over music and effects the model also writes kissing and swallowing. A line made only of such sounds (a fixed list: ちゅっ, じゅる, れろ, ごくっ…) goes when voice detection hears speech in under a fifth of it too. The same sound where speech is heard stays (someone saying ちゅー!), and so does a bare んっ or anything with another word in it. This uses the values the cuts are made from, so the detection runs once.
+- **The price:** it takes longer, and some words are still made up where nobody speaks (breaths, short cries).
 
 ## API
 Everything except `/health` needs `Authorization: Bearer <KAKU_API_TOKEN>`. Since 1.12.1 it's checked before any of the request's body is read, a body is at most 1 MiB (`413`), and a request that needs Audiobookshelf or Jellyfin while it isn't answering gets `503`.
@@ -103,11 +113,11 @@ Since 1.9 it changes things too:
   waiting jobs go; an app asking for an episode still queues it). A library can be **New only**:
   episodes older than `new_days` aren't queued and its waiting backlog goes. The show list comes from
   Audiobookshelf's listing at each check (the `show` table); the modes are in `rule`.
-- **Settings (1.11):** the model, chunk length, prompt, new-for days, how often Audiobookshelf is
+- **Settings (1.11):** the model, chunk length, speech gate, prompt, new-for days, how often Audiobookshelf is
   checked and the idle unload time can be changed on the Settings page; they're kept in the `setting`
   table and win over the environment from then on (also after a restart), with **Use the
   environment's** to go back. The check interval and idle time apply at once, new-for days at the
-  next check, and the model, chunk length and prompt from the next job: a model switch unloads the
+  next check, and the model, chunk length, speech gate and prompt from the next job: a model switch unloads the
   old one between jobs, and nothing already transcribed is made again (new jobs and Transcribe Again
   use the new one). **Check** says whether a model can be used (anime-whisper needs its conversion;
   large-v3 and large-v3-turbo download on first use). Addresses, keys and folders stay in the
@@ -150,7 +160,7 @@ Kaku needs a machine with an NVIDIA GPU and Docker with the NVIDIA Container Too
 
 - **Reaching it:** the compose file only publishes a plain-HTTP port. Before using it away from home, put it behind HTTPS (a reverse proxy) or a VPN such as Tailscale: the token is sent with every request, and nothing else protects the API.
 - **Health check:** the image's Docker health check calls `/health` every minute and only asks whether Kaku answers, so a proxy that waits for healthy containers routes Kaku about a minute after it starts. It doesn't look at `ok`: such a proxy would drop the web page and every finished transcript along with a stuck worker, and Docker doesn't restart an unhealthy container by itself. To hear of it or to restart Kaku, let a monitor read `/health`: `ok` is false when the worker or the poller has ended, or gave no sign of life for an hour. A long job gives one all the time; downloading a model for over an hour doesn't.
-- **Model settings** (in the compose file, from `.env`): `KAKU_MODEL` (default `anime-whisper`; `large-v3` or another faster-whisper name downloads itself), `KAKU_CHUNK_LENGTH` (15), `KAKU_PROMPT` (empty: each model's default; `none`: no prompt; any other text primes every job). A value saved on the web page's Settings (1.11) wins over these until **Use the environment's** is chosen there.
+- **Model settings** (in the compose file, from `.env`): `KAKU_MODEL` (default `anime-whisper`; `large-v3` or another faster-whisper name downloads itself), `KAKU_CHUNK_LENGTH` (15), `KAKU_SPEECH_GATE` (`on`; `off`: the model hears everything), `KAKU_PROMPT` (empty: each model's default; `none`: no prompt; any other text primes every job). A value saved on the web page's Settings (1.11) wins over these until **Use the environment's** is chosen there.
 - **Other settings** (not in the compose file by default; add them under `environment:` to use them): `KAKU_POLL_SECONDS` (300), `KAKU_IDLE_UNLOAD_SECONDS` (600), `KAKU_MODELS` (`/models`, where the converted model is looked for).
 - **Tests** (no GPU needed): `python3 -m pytest -q tests` in `Server/kaku`, with fastapi, httpx and pytest installed. The tests use recorded Audiobookshelf and Jellyfin fixtures with every value replaced. Inside the image: `docker compose run --rm --no-deps kaku python3 -m pytest -q -p no:cacheprovider tests`.
 - **Updating:** pull the new code, then `docker compose up -d --build` again. `./data` and `./models` are kept. From 1.6 to 1.7, run `./convert-model.sh` first (or set `KAKU_MODEL=large-v3` to stay on it).

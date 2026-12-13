@@ -21,6 +21,7 @@ services:
       # The model (docs/kaku.md ▸ Model): anime-whisper, converted once by ./convert-model.sh.
       - KAKU_MODEL=${KAKU_MODEL:-anime-whisper}
       - KAKU_CHUNK_LENGTH=${KAKU_CHUNK_LENGTH:-15}
+      - KAKU_SPEECH_GATE=${KAKU_SPEECH_GATE:-on}
       # Empty: the model's own default (none for anime-whisper); "none": no prompt; else that text.
       - KAKU_PROMPT=${KAKU_PROMPT:-}
       # Optional: Jellyfin episodes transcribed on request, for Miru's subtitles.

@@ -20,7 +20,7 @@ class FakeBatched:
     def transcribe(self, wav, **options):
         self.calls.append(options)
         word = types.SimpleNamespace(word='はい', start=0.0, end=0.4, probability=0.9)
-        result = types.SimpleNamespace(words=[word], no_speech_prob=0.0, avg_logprob=-0.1, compression_ratio=1.0, end=0.4)
+        result = types.SimpleNamespace(words=[word], no_speech_prob=0.0, avg_logprob=-0.1, compression_ratio=1.0, end=0.4, seek=0)
         return iter([result]), None
 
 

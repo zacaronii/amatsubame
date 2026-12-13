@@ -7,6 +7,7 @@ import logging
 import os
 import threading
 
+from . import cuts
 from .transcript import Segment
 
 log = logging.getLogger('kaku.pipeline')
@@ -68,12 +69,14 @@ class WordView:
 
 
 class WhisperTranscriber:
-    def __init__(self, model=ANIME_WHISPER, models_dir=None, chunk_length=15, prompt=None):
+    def __init__(self, model=ANIME_WHISPER, models_dir=None, chunk_length=15, prompt=None, speech_gate=True):
         self.name = model
         self.models_dir = models_dir
         self.chunk_length = chunk_length
         # None: the model's default (`default_prompt`); '' or a text: that, for everything.
         self.prompt = prompt
+        # Off: the model hears all of the audio, not only what voice detection lets through (cuts.py).
+        self.speech_gate = speech_gate
         self.model = None
         self.batched = None
         self.lock = threading.Lock()
@@ -124,15 +127,37 @@ class WhisperTranscriber:
     def transcribe(self, wav, progress=lambda seconds: None, prompt=''):
         """`prompt` '' (or None): no prompt at all."""
         model = self.load()
+        # Read once: a change on the Settings page is for the next job.
+        gate, options, heard = self.speech_gate, dict(SETTINGS), ()
+        if not gate:
+            wav, options['clip_timestamps'], heard = self.ungated(wav)
+            options['vad_filter'] = False
+            if not options['clip_timestamps']:
+                return []
         results, _ = model.transcribe(wav, batch_size=BATCH_SIZE, initial_prompt=prompt or None,
-                                      chunk_length=self.chunk_length, **SETTINGS)
+                                      chunk_length=self.chunk_length, **options)
         segments = []
         for result in results:
-            segments.append(Segment(words=[WordView(word) for word in result.words or []],
+            words = [WordView(word) for word in result.words or []]
+            if not gate:
+                words = cuts.unstuck(cuts.within(words, options['clip_timestamps'], result.seek))
+            segments.append(Segment(words=words,
                                     no_speech_prob=result.no_speech_prob, avg_logprob=result.avg_logprob,
-                                    compression_ratio=result.compression_ratio))
+                                    compression_ratio=result.compression_ratio,
+                                    gated=gate, heard=heard))
             progress(result.end)
         return segments
+
+    def ungated(self, wav):
+        """(the samples, the pieces to transcribe, where there's speech): all of the audio, cut where
+        it's quietest."""
+        from faster_whisper import decode_audio
+        audio = decode_audio(wav, sampling_rate=cuts.RATE)
+        if not len(audio):
+            return audio, [], []
+        speech, loudness = cuts.listen(audio)
+        seconds = len(audio) / cuts.RATE
+        return audio, cuts.pieces(speech, loudness, seconds, self.chunk_length), cuts.heard(speech, seconds)
 
 
 def gpu_memory():
