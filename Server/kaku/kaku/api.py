@@ -11,6 +11,7 @@ import time
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
+from starlette.datastructures import Headers
 
 from . import VERSION, is_current, model_key
 from .db import NOW, PRIORITY_NAMES
@@ -43,6 +44,8 @@ class JellyfinRequest(BaseModel):
 MAX_STATUS = 2000
 # One request queues a season at most.
 MAX_JELLYFIN_JOBS = 100
+# The largest request: 2000 episodes' ids are about 250 kB.
+MAX_BODY = 1 << 20
 # A clip is a line or a mark's few seconds, never a whole episode.
 MAX_CLIP_SECONDS = 60
 
@@ -63,16 +66,54 @@ def job_view(job, position=None):
     }
 
 
+def has_token(headers, config):
+    header = headers.get('authorization', '')
+    token = header[7:] if header.lower().startswith('bearer ') else ''
+    return bool(token) and hmac.compare_digest(token.encode(), config.api_token.encode())
+
+
+class Guard:
+    """Before anything of a request's body is read (FastAPI reads and parses all of it before it
+    checks the token, 1.12.1): the token, except for the web page, which has its own gate, and
+    /health; and the body's size."""
+
+    def __init__(self, app, service):
+        self.app = app
+        self.service = service
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        headers, path = Headers(scope=scope), scope['path']
+        if not (path in ('/', '/health', '/ui') or path.startswith('/ui/') or has_token(headers, self.service.config)):
+            return await JSONResponse({'detail': 'A valid bearer token is required.'}, status_code=401,
+                                      headers={'WWW-Authenticate': 'Bearer'})(scope, receive, send)
+        too_large = f'A request is at most {MAX_BODY} bytes.'
+        length = headers.get('content-length', '0')
+        if not length.isdigit() or int(length) > MAX_BODY:
+            return await JSONResponse({'detail': too_large}, status_code=413)(scope, receive, send)
+        received = 0
+
+        async def limited():
+            """For a body that doesn't say how long it is."""
+            nonlocal received
+            message = await receive()
+            received += len(message.get('body', b''))
+            if received > MAX_BODY:
+                raise HTTPException(413, too_large)
+            return message
+        await self.app(scope, limited, send)
+
+
 def create_app(service):
     """`service` holds config, db, audiobookshelf, jellyfin (or None), worker, poller and
     transcriber (see main.py)."""
     app = FastAPI(title='Kaku', version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(Guard, service=service)
     db = service.db
 
     def authorized(request: Request):
-        header = request.headers.get('authorization', '')
-        token = header[7:] if header.lower().startswith('bearer ') else ''
-        if not token or not hmac.compare_digest(token.encode(), service.config.api_token.encode()):
+        if not has_token(request.headers, service.config):
             raise HTTPException(401, 'A valid bearer token is required.', headers={'WWW-Authenticate': 'Bearer'})
 
     def waiting(item_id, episode_id):
