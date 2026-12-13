@@ -570,3 +570,39 @@ enum TestEpub {
     }
 }
 
+/// The page's process ending while a section opens: it opens again at the place asked for, until
+/// that section has reported where it is. Twice in a row too (the second load's end), and not at
+/// the section's start, which would then be saved as the place.
+@MainActor @Suite struct BookAskedPlaceTests {
+    @Test func aPageThatEndsWhileOpeningKeepsThePlaceAskedFor() throws {
+        let (model, _, _) = try BookEndTests().model()
+        model.open(section: 1, at: .xpath("/html/body/p[7]"))
+        // The section loaded (the web view has handed its place to the page), then the process ended.
+        model.processEnds = [:]
+        model.handle(.processEnded(opening: nil))
+        let asked = BookReaderModel.Position.xpath("/html/body/p[7]").script
+        #expect(model.openedAt == asked && model.spineIndex == 1)
+        // And again: the second load ended too, before any position.
+        model.processEnds = [:]
+        model.handle(.processEnded(opening: nil))
+        #expect(model.openedAt == asked)
+        // A late report of the section before isn't this one's first position.
+        model.handle(.position(page: 0, pages: 4, xpath: "/html/body/p[1]", vertical: true, characters: 0, sectionCharacters: 10,
+                               moved: false, atEnd: false, section: 0))
+        model.processEnds = [:]
+        model.handle(.processEnded(opening: nil))
+        #expect(model.openedAt == asked, "still the place asked for")
+        // This section says where it is: from then on its own place is what counts.
+        model.handle(.position(page: 2, pages: 4, xpath: "/html/body/p[7]", vertical: true, characters: 0, sectionCharacters: 10,
+                               moved: false, atEnd: false, section: 1))
+        model.processEnds = [:]
+        model.handle(.processEnded(opening: nil))
+        #expect(model.openedAt == asked, "its own place now (the same one here)")
+        model.handle(.position(page: 3, pages: 4, xpath: "/html/body/p[9]", vertical: true, characters: 0, sectionCharacters: 10,
+                               moved: true, atEnd: true, section: 1))
+        model.processEnds = [:]
+        model.handle(.processEnded(opening: nil))
+        #expect(model.openedAt == BookReaderModel.Position.xpath("/html/body/p[9]").script, "where it got to, not the place first asked for")
+    }
+}
+

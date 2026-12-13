@@ -185,7 +185,7 @@ public final class BookReaderModel {
     // MARK: Loading
 
     /// When the page's process last ended for which section (this page's, and the facing one's).
-    private var processEnds: [Bool: (section: Int, at: Date)] = [:]
+    var processEnds: [Bool: (section: Int, at: Date)] = [:]
 
     /// Notes a process end: false when the same section's page ended it within 30 s already
     /// (loading it again would only end it again).
@@ -283,10 +283,18 @@ public final class BookReaderModel {
         // The place reported next is this section's (until then there's none: not the last one's).
         currentXPath = nil
         loadingSince = .now
+        openedAt = position.script
+        askedPlace = position
         // The page tells which section it is in its reports: the last one's page lives on until
         // the new one has loaded, and a late report of it isn't this section's.
         web?.load(url, settings: jsSettings.merging(["section": section]) { $1 }, at: position.script)
     }
+
+    /// The place the last section load asked for (a JS value).
+    private(set) var openedAt: String?
+    /// That place, until the section reports where it is: a page process that ends meanwhile
+    /// (even after the load, before the first position) opens it there again, not at its start.
+    private(set) var askedPlace: Position?
 
     /// When a section began loading, until its page says it's ready (nil: shown). Meanwhile the
     /// page still showing is the last section's: a turn there would report its edge again and
@@ -474,6 +482,7 @@ public final class BookReaderModel {
         switch event {
         case let .position(page, pages, xpath, vertical, characters, sectionCharacters, moved, atEnd, section):
             if let section, section != spineIndex { return }
+            askedPlace = nil
             if moved { hasMoved = true }
             let readBefore = charactersRead
             sectionPage = page
@@ -573,7 +582,7 @@ public final class BookReaderModel {
                 state = .failed("This part of the book keeps stopping the page (it may be too large to show).")
                 return
             }
-            open(section: spineIndex, at: opening.map { .script($0) } ?? currentXPath.map { .xpath($0) } ?? .start)
+            open(section: spineIndex, at: askedPlace ?? opening.map { .script($0) } ?? currentXPath.map { .xpath($0) } ?? .start)
         }
     }
 
