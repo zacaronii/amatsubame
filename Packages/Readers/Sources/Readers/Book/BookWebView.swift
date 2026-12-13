@@ -85,6 +85,9 @@ enum BookWebEvent: Equatable {
     /// Paging went past the start or end of the section. `section`: the spine index the page was
     /// loaded as (nil from a page loaded without one).
     case edge(forward: Bool, section: Int? = nil)
+    /// A turn the page didn't take (its section isn't laid out yet, or it's being replaced): a
+    /// section that never gets ready can still be left (`BookReaderModel.leaveStuckSection`).
+    case heldTurn(forward: Bool)
     /// A character was tapped: its block's text, the character's offset, and where it is.
     case tap(text: String, offset: Int, rect: CGRect)
     /// A tap that hit no text, in page coordinates.
@@ -298,6 +301,8 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
                               vertical: body["vertical"] as? Bool ?? true, characters: Int(number("characters")),
                               sectionCharacters: Int(number("total")), moved: body["moved"] as? Bool ?? false,
                               atEnd: body["atEnd"] as? Bool ?? false, section: (body["section"] as? NSNumber)?.intValue))
+        case "heldTurn":
+            onEvent(.heldTurn(forward: body["direction"] as? String == "next"))
         case "edge":
             onEvent(.edge(forward: body["direction"] as? String == "next", section: (body["section"] as? NSNumber)?.intValue))
         case "tap":

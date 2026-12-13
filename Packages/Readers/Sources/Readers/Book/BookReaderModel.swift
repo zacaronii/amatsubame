@@ -279,6 +279,7 @@ public final class BookReaderModel {
         guard let package, package.spine.indices.contains(section),
               let url = BookSchemeHandler.url(chapterId: chapter.chapterId, path: package.spine[section].path) else { return }
         if !isLoadingSection { leaving = (spineIndex, currentXPath) }
+        loadingSince = .now
         spineIndex = section
         if section != sectionCount - 1 { finishedHere = false }
         // The place reported next is this section's (until then there's none: not the last one's).
@@ -303,6 +304,10 @@ public final class BookReaderModel {
     /// (the page being left, and the new one until it has pages), and its edges say which
     /// section they're from, so one from the section before is never taken for this one's.
     var isLoadingSection = false
+    /// When that load began. Not the limit on holding turns, only on the last resort below.
+    var loadingSince: Date?
+    /// How long a section may stay unready before a turn may leave it.
+    static let stuckLimit: TimeInterval = 6
 
     /// The section showing when another began loading, and its place: a load that fails leaves
     /// the reader there, turning as before (the page is let go of: `BookWebController`).
@@ -334,8 +339,20 @@ public final class BookReaderModel {
 
     // MARK: Navigation
 
+    /// The last resort for a section that never gets ready (a picture that never arrives): after
+    /// `stuckLimit`, a turn leaves it for the section before or after. Nothing is marked read or
+    /// recorded: past the book's last section a turn does nothing.
+    func leaveStuckSection(forward: Bool) {
+        guard isLoadingSection, let since = loadingSince, Date.now.timeIntervalSince(since) >= Self.stuckLimit else { return }
+        if forward {
+            if spineIndex + 1 < sectionCount { open(section: spineIndex + 1, at: .start) }
+        } else if spineIndex > 0 {
+            open(section: spineIndex - 1, at: .end)
+        }
+    }
+
     public func nextPage() {
-        guard !isLoadingSection else { return }
+        guard !isLoadingSection else { return leaveStuckSection(forward: true) }
         leaveSearchPlace()
         hasMoved = true
         readAlong?.userTurnedPage()
@@ -343,7 +360,7 @@ public final class BookReaderModel {
     }
 
     public func previousPage() {
-        guard !isLoadingSection else { return }
+        guard !isLoadingSection else { return leaveStuckSection(forward: false) }
         leaveSearchPlace()
         hasMoved = true
         readAlong?.userTurnedPage()
@@ -461,7 +478,7 @@ public final class BookReaderModel {
             guard noteProcessEnd(companion: true) else { return }
             companionSection = nil
             syncCompanion()
-        case .edge, .userScrolled, .input, .failed:
+        case .edge, .heldTurn, .userScrolled, .input, .failed:
             break
         }
     }
@@ -511,6 +528,8 @@ public final class BookReaderModel {
                                       characters: (1...Self.pageCharacterLimit).contains(gained) ? gained : 0)
                 noteGoalReached()
             }
+        case .heldTurn(let forward):
+            leaveStuckSection(forward: forward)
         case let .edge(forward, section):
             guard !isLoadingSection, section == nil || section == spineIndex else { return }
             hasMoved = true
@@ -550,6 +569,7 @@ public final class BookReaderModel {
             }
         case .ready:
             isLoadingSection = false
+            loadingSince = nil
             leaving = nil
             Task { await markWords() }
             showMarks()
@@ -584,6 +604,7 @@ public final class BookReaderModel {
             }
             leaving = nil
             isLoadingSection = false
+            loadingSince = nil
             showMessage(message)
         case .processEnded(let opening):
             // WebKit's page process ended (memory pressure): the same section again, where it was

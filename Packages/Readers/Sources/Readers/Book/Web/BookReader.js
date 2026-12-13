@@ -339,14 +339,14 @@
   }
 
   function next() {
-    if (!turnable()) return;
+    if (!turnable()) { post({kind: 'heldTurn', direction: 'next'}); return; }
     state.moved = true;
     if (state.page + step() < state.pages.length) showPage(state.page + step());
     else post({kind: 'edge', direction: 'next', section: state.settings.section});
   }
 
   function previous() {
-    if (!turnable()) return;
+    if (!turnable()) { post({kind: 'heldTurn', direction: 'previous'}); return; }
     state.moved = true;
     if (state.page > 0) showPage(spreadStart(Math.max(state.page - step(), 0)));
     else post({kind: 'edge', direction: 'previous', section: state.settings.section});
