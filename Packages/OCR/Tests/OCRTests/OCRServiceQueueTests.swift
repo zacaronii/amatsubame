@@ -70,4 +70,51 @@ import UniformTypeIdentifiers
         reader.cancel()
         #expect(try await downloader.value.page.imageWidth == 8)
     }
+
+    func service(_ runs: Runs, delay: Duration = .milliseconds(80)) async throws -> OCRService {
+        let service = OCRService(cache: OCRCache(database: try AppDatabase.inMemory(), modelVersion: "test"),
+                                 storeDirectory: FileManager.default.temporaryDirectory)
+        await service.useRecognizer { image in
+            runs.state.withLock { $0.running += 1; $0.most = max($0.most, $0.running); $0.pages.append($0.pages.count) }
+            defer { runs.state.withLock { $0.running -= 1 } }
+            try await Task.sleep(for: delay)
+            return (OCRPage(imageWidth: image.width, imageHeight: image.height, blocks: []), OCRTimings?.none)
+        }
+        return service
+    }
+
+    /// Paging back to a page just left (3 → 4 → 3) while the page before is still being read:
+    /// the page is read, not answered with the cancelled one's error.
+    @Test func pagingBackToAPageJustLeftReadsIt() async throws {
+        let runs = Runs()
+        let service = try await service(runs)
+        let data = try Self.png()
+        let two = Task { try await service.page(chapterId: 1, page: 2, imageData: data) }
+        try await Task.sleep(for: .milliseconds(10))
+        let left = Task { try await service.page(chapterId: 1, page: 3, imageData: data) }
+        try await Task.sleep(for: .milliseconds(5))
+        left.cancel()
+        try await Task.sleep(for: .milliseconds(5))
+        let back = try await service.page(chapterId: 1, page: 3, imageData: data)
+        #expect(back.page.imageWidth == 8)
+        _ = try await two.value
+    }
+
+    /// Two callers waiting for one page that both leave: its recognition is cancelled (not run).
+    @Test func whenEveryCallerLeavesItsCancelled() async throws {
+        let runs = Runs()
+        let service = try await service(runs)
+        let data = try Self.png()
+        let first = Task { try await service.page(chapterId: 1, page: 2, imageData: data) }
+        try await Task.sleep(for: .milliseconds(10))
+        let a = Task { try await service.page(chapterId: 1, page: 5, imageData: data) }
+        let b = Task { try await service.page(chapterId: 1, page: 5, imageData: data) }
+        try await Task.sleep(for: .milliseconds(5))
+        a.cancel()
+        b.cancel()
+        _ = try await first.value
+        _ = await (a.result, b.result)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(runs.state.withLock { $0.pages.count } == 1, "only page 2 was recognised")
+    }
 }

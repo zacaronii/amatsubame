@@ -9,9 +9,16 @@ public actor OCRService {
     let storeDirectory: URL
     let computeUnits: OCRComputeUnits
     private var pipeline: OCRPipeline?
-    private var inFlight: [PageKey: Task<OCRResult, any Error>] = [:]
-    /// Callers still waiting for each page's recognition (the reader, the downloader).
-    private var waiting: [PageKey: Int] = [:]
+    /// Each page's recognition under way, with the calls waiting for it (the reader, the
+    /// downloader). The last call to leave cancels it and takes it off at once, so asking for
+    /// the page again (paging back) starts afresh instead of joining a cancelled one.
+    private var inFlight: [PageKey: Entry] = [:]
+
+    private struct Entry {
+        let id = UUID()
+        let task: Task<OCRResult, any Error>
+        var calls: Set<UUID> = []
+    }
     /// The last recognition queued: each waits for the one before, so fast paging doesn't run
     /// (and hold a full-size picture for) a recognition per page at once.
     private var last: Task<Void, Never>?
@@ -62,13 +69,10 @@ public actor OCRService {
             return OCRResult(page: measured, timings: nil)
         }
         let key = PageKey(chapterId: chapterId, page: page)
-        let task: Task<OCRResult, any Error>
-        if let running = inFlight[key] {
-            task = running
-        } else {
+        if inFlight[key] == nil {
             let recognize = try recognizer ?? { [pipeline = try loadedPipeline()] image in try await pipeline.recognize(page: image) }
             let cache = cache, previous = last
-            task = Task<OCRResult, any Error> {
+            let task = Task<OCRResult, any Error> {
                 await previous?.value
                 // Moved on while waiting its turn: nothing decoded, nothing run.
                 try Task.checkCancellation()
@@ -78,21 +82,29 @@ public actor OCRService {
                 return OCRResult(page: result, timings: timings)
             }
             last = Task { _ = try? await task.value }
-            inFlight[key] = task
+            inFlight[key] = Entry(task: task)
         }
-        waiting[key, default: 0] += 1
-        defer {
-            waiting[key, default: 1] -= 1
-            if waiting[key] == 0 {
-                waiting[key] = nil
-                inFlight[key] = nil
-            }
-        }
-        // The last caller waiting gone (the reader paged on): the recognition is cancelled too.
+        let call = UUID()
+        inFlight[key]?.calls.insert(call)
+        guard let entry = inFlight[key] else { throw CancellationError() }
+        defer { leave(key, entry.id, call, cancelling: false) }
         return try await withTaskCancellationHandler {
-            try await task.value
+            try await entry.task.value
         } onCancel: {
-            Task { await self.callerLeft(key, task) }
+            Task { await self.leave(key, entry.id, call, cancelling: true) }
+        }
+    }
+
+    /// A call done with its page (or gone: the reader paged on). The last one gone cancels the
+    /// recognition; either way the entry goes with its last call, and only its own entry.
+    private func leave(_ key: PageKey, _ id: UUID, _ call: UUID, cancelling: Bool) {
+        guard var entry = inFlight[key], entry.id == id else { return }
+        entry.calls.remove(call)
+        if entry.calls.isEmpty {
+            if cancelling { entry.task.cancel() }
+            inFlight[key] = nil
+        } else {
+            inFlight[key] = entry
         }
     }
 
@@ -100,9 +112,6 @@ public actor OCRService {
         recognizer = recognize
     }
 
-    private func callerLeft(_ key: PageKey, _ task: Task<OCRResult, any Error>) {
-        if (waiting[key] ?? 0) <= 1 { task.cancel() }
-    }
 
     /// The page with each block's lines of lettering measured where they're missing (and its
     /// orientation checked again, as a fresh read would: `TextLines.orientedLayout`).
