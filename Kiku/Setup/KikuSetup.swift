@@ -84,6 +84,7 @@ struct KikuServerStep: View {
                 .accessibilityIdentifier("setup.server.status")
             }
             .task { await signInToDemo(model) }
+            .modifier(SameServerQuestionAlert(model: model))
         } else {
             Color.clear.onAppear {
                 model = AudiobookshelfSettingsModel(environment: environment.common, tokens: environment.tokens)

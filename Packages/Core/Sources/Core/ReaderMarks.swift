@@ -139,6 +139,11 @@ public struct ReaderMarkStore: Sendable {
 
     /// The account a Kavita login's marks belong to.
     public static func accountKey(_ account: ServerAccount) -> String {
+        account.identityKey ?? addressKey(account)
+    }
+
+    /// The key of the account's own address and user (what a first sign-in there is known by).
+    public static func addressKey(_ account: ServerAccount) -> String {
         "\(account.baseURL.absoluteString)#\(account.username ?? account.userId ?? "")"
     }
 

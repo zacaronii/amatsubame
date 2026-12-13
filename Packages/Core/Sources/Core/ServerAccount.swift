@@ -19,6 +19,10 @@ public struct ServerAccount: Codable, Equatable, Sendable, FetchableRecord, Pers
     /// A public demo server shared by everyone trying the apps: nothing is written to it
     /// (reading, watching and listening places, marks, lists stay on this device).
     public var isDemo = false
+    /// The account key this account is known by when it isn't its own address's: the same
+    /// server signed in to at a new address keeps the old address's key, so what's stored and
+    /// waiting under it stays this account's (`ReaderMarkStore.accountKey`).
+    public var identityKey: String?
 
     public init(
         kind: ServerKind,
@@ -28,8 +32,10 @@ public struct ServerAccount: Codable, Equatable, Sendable, FetchableRecord, Pers
         serverName: String? = nil,
         serverVersion: String? = nil,
         lastCheckedAt: Date? = nil,
-        isDemo: Bool = false
+        isDemo: Bool = false,
+        identityKey: String? = nil
     ) {
+        self.identityKey = identityKey
         self.kind = kind
         self.baseURL = baseURL
         self.username = username
@@ -61,17 +67,15 @@ public struct AccountStore: Sendable {
     }
 
     public func save(_ account: ServerAccount) throws {
-        try save(account, installId: nil, movingFrom: nil)
+        try save(account, installId: nil)
     }
 
-    /// Saves the account and remembers it as the last of its kind (`KnownAccount`); `movingFrom`
-    /// (the same server at a new address) moves what was stored under that account key along,
-    /// in the same write.
-    public func save(_ account: ServerAccount, installId: String?, movingFrom old: String?) throws {
+    /// Saves the account and remembers it as the last of its kind (`KnownAccount`; not a demo
+    /// account, so trying the demo doesn't make the own server's next new address unknown).
+    public func save(_ account: ServerAccount, installId: String?) throws {
         try database(for: account.kind).writer.write { db in
-            if let old { try AccountIdentity.rekey(from: old, to: ReaderMarkStore.accountKey(account), db) }
             try account.save(db)
-            if account.kind != .anki { try AccountIdentity.note(account, installId: installId, db) }
+            if account.kind != .anki, !account.isDemo { try AccountIdentity.note(account, installId: installId, db) }
         }
     }
 

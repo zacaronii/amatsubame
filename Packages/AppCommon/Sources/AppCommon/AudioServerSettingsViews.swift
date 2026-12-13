@@ -84,6 +84,7 @@ public struct AudiobookshelfSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Audiobookshelf")
+        .modifier(SameServerQuestionAlert(model: model))
     }
 }
 

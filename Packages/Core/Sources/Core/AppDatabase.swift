@@ -1214,6 +1214,10 @@ public final class AppDatabase: Sendable {
         migrator.registerMigration("v77_known_account") { db in
             // The last account of each kind of server, kept through signing out: a new sign-in is
             // compared with it (the same server at a new address moves what's stored along).
+            // The key a server signed in to at a new address keeps (the old address's).
+            try db.alter(table: "serverAccount") { t in
+                t.add(column: "identityKey", .text)
+            }
             try db.create(table: "knownAccount") { t in
                 t.primaryKey("kind", .text)
                 t.column("accountKey", .text).notNull()

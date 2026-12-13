@@ -608,36 +608,46 @@ struct FirstLaunchSetup<Flow: View>: ViewModifier {
             .onChange(of: common.accountsLoaded, initial: true) { _, loaded in
                 if loaded { common.setup.noteExistingSetup(hasServer: hasServer()) }
             }
-            // Settings and the app, and below the setup flow over them.
-            .modifier(SameServerQuestionAlert(common: common))
             #if os(iOS)
-            .modifier(SetupPresentation(isShown: isShown, flow: { flow().modifier(SameServerQuestionAlert(common: common)) }))
+            .modifier(SetupPresentation(isShown: isShown, flow: flow))
             #else
             .sheet(isPresented: isShown) {
                 flow().frame(minWidth: 480, idealWidth: 520, minHeight: 640, idealHeight: 720)
                     .interactiveDismissDisabled()
-                    .modifier(SameServerQuestionAlert(common: common))
             }
             #endif
     }
 }
 
-/// "Is this the same server?": a sign-in with the same username at a new address. Yes moves
-/// what's waiting and stored for the old address along; no keeps it for the old one.
-struct SameServerQuestionAlert: ViewModifier {
-    let common: CommonEnvironment
+/// "Is this the same server?" on the form that signs in (a sign-in with the same username at a
+/// new address): Same Server keeps the account key, so what's stored and waiting under it stays
+/// its own; Another Server starts afresh at the new address; Cancel (or leaving) changes nothing.
+public struct SameServerQuestionAlert: ViewModifier {
+    let model: ServerSettingsModel
 
-    private var isShown: Binding<Bool> {
-        Binding(get: { common.sameServerQuestion != nil }, set: { shown in if !shown, common.sameServerQuestion != nil { common.answerSameServer(false) } })
+    public init(model: ServerSettingsModel) {
+        self.model = model
     }
 
-    func body(content: Content) -> some View {
-        content.alert("Is this the same server?", isPresented: isShown, presenting: common.sameServerQuestion) { _ in
-            Button("Same Server") { common.answerSameServer(true) }
-            Button("Another Server", role: .cancel) { common.answerSameServer(false) }
-        } message: { question in
-            Text("You used \(question.old.host() ?? question.old.absoluteString) with this username before. If \(question.new.host() ?? question.new.absoluteString) is the same server at another address, your waiting changes and lists move to it.")
-        }
+    private var isShown: Binding<Bool> {
+        Binding(get: { model.sameServerQuestion != nil },
+                set: { shown in if !shown, model.sameServerQuestion != nil { model.answerSameServer(.cancel) } })
+    }
+
+    public func body(content: Content) -> some View {
+        content
+            .onAppear { model.questionPresenters += 1 }
+            .onDisappear {
+                model.questionPresenters -= 1
+                if model.questionPresenters == 0 { model.answerSameServer(.cancel) }
+            }
+            .alert("Is this the same server?", isPresented: isShown, presenting: model.sameServerQuestion) { _ in
+                Button("Same Server") { model.answerSameServer(.same) }
+                Button("Another Server") { model.answerSameServer(.other) }
+                Button("Cancel", role: .cancel) { model.answerSameServer(.cancel) }
+            } message: { question in
+                Text("You used \(question.old.host() ?? question.old.absoluteString) with this username before. If \(question.new.host() ?? question.new.absoluteString) is the same server at another address, your waiting changes, lists and places stay with it.")
+            }
     }
 }
 

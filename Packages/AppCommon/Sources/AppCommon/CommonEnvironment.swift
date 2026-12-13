@@ -17,31 +17,6 @@ import UIKit
 /// injects both into the SwiftUI environment; shared screens read this one.
 @Observable
 public final class CommonEnvironment {
-    /// A sign-in waiting for "Is this the same server?" (`askSameServer`).
-    public struct SameServerQuestion: Identifiable, Equatable {
-        public let id = UUID()
-        public let old: URL
-        public let new: URL
-    }
-
-    public private(set) var sameServerQuestion: SameServerQuestion?
-    @ObservationIgnored private var sameServerAnswer: CheckedContinuation<Bool, Never>?
-
-    /// Asks whether `new` is the same server as `old` (shown by `SameServerQuestionAlert`).
-    public func askSameServer(old: URL, new: URL) async -> Bool {
-        sameServerAnswer?.resume(returning: false)
-        sameServerAnswer = nil
-        return await withCheckedContinuation { continuation in
-            sameServerAnswer = continuation
-            sameServerQuestion = SameServerQuestion(old: old, new: new)
-        }
-    }
-
-    public func answerSameServer(_ same: Bool) {
-        sameServerQuestion = nil
-        sameServerAnswer?.resume(returning: same)
-        sameServerAnswer = nil
-    }
 
     public let database: AppDatabase
     public let secrets: any SecretStore
