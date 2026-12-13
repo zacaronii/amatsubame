@@ -391,6 +391,7 @@ final class KikuEnvironment {
         let time = played ? duration : 0
         let now = Date.now
         try? listenProgress.save(LocalWatchProgress(itemId: entry.id, seriesId: entry.itemId, position: time, duration: duration, updatedAt: now))
+        if playback?.key == entry.id { playback?.notePlaceSetElsewhere() }
         let payload = AudiobookshelfProgressPayload(itemId: entry.itemId, episodeId: entry.episode.id, currentTime: time,
                                                     duration: duration, isFinished: played, reportedAt: now)
         try? common.outbox.enqueue(payload, kind: .audiobookshelfProgress, coalesceKey: payload.coalesceKey)

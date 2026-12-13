@@ -3,6 +3,7 @@ import AudiobookshelfKit
 import AVFoundation
 import Core
 import Foundation
+import KikuWatchLink
 import Lookup
 import Observation
 
@@ -63,6 +64,8 @@ final class PlaybackModel: Identifiable, LineLookupHost {
     @ObservationIgnored private unowned let environment: KikuEnvironment
     @ObservationIgnored private var resumesAfterLookup = false
     @ObservationIgnored private var lastSaved: Double = -100
+    /// When the place was loaded or last saved here (nil until the audio is loaded).
+    @ObservationIgnored private var savedAt: Date?
     @ObservationIgnored private var lastTick: Double?
     @ObservationIgnored private var unlogged: Double = 0
     /// Download Once Started was asked about this episode (once, on its first real listening).
@@ -149,6 +152,7 @@ final class PlaybackModel: Identifiable, LineLookupHost {
         guard let source = episodeAudio.source else { return }
         audio.load(url: source.url, headers: source.headers, start: position, title: entry.episode.title, show: entry.showTitle)
         lastSaved = position
+        savedAt = .now
         if autoplay { audio.play() }
         if let coverRequest = episodeAudio.coverRequest, let image = try? await CoverLoader.image(for: coverRequest, maxPixelSize: 600) {
             audio.setArtwork(image)
@@ -555,7 +559,9 @@ final class PlaybackModel: Identifiable, LineLookupHost {
     /// Saves the place and stops (the player was closed for good).
     func close() {
         closed = true
-        saveProgress(force: true)
+        // Only a place that moved: an unmoved one stamped now would win over a newer one the
+        // watch or the web player saved while this was paused.
+        if savedAt != nil, PlaceRules.savesOnClose(position: audio.currentTime, saved: lastSaved) { saveProgress(force: true) }
         flushListening()
         environment.sessions.send()
         transcriptTask?.cancel()
@@ -650,9 +656,9 @@ final class PlaybackModel: Identifiable, LineLookupHost {
             updateShakeWatch()
         }
         if playing {
-            // From the start of the line the pause cut off.
-            if let pausedAt, let target = TranscriptFollow.resumeTarget(at: audio.currentTime, in: sentences,
-                                                                        pausedFor: Date.now.timeIntervalSince(pausedAt)) {
+            // Moved on elsewhere meanwhile: from there. Else from the start of the line the pause cut off.
+            if !catchUp(), let pausedAt, let target = TranscriptFollow.resumeTarget(at: audio.currentTime, in: sentences,
+                                                                                    pausedFor: Date.now.timeIntervalSince(pausedAt)) {
                 audio.seek(to: target)
             }
             pausedAt = nil
@@ -697,16 +703,54 @@ final class PlaybackModel: Identifiable, LineLookupHost {
         unlogged = 0
     }
 
+    /// Whether a place saved is finished: at the end, or, once finished, still at the place it
+    /// stopped (the end, or the show's sign-off skipped: Skip End longer than 5 s).
+    static func isFinished(time: Double, duration: Double, stop: Double, finished: Bool, wasFinished: Bool) -> Bool {
+        finished || (wasFinished && time >= min(duration, stop > 0 ? stop : duration) - 5)
+    }
+
+    /// Playing on after a pause, however it started (the player, the mini player, the Lock
+    /// Screen, AirPods, CarPlay, Siri): a place saved elsewhere since (the watch, Audiobookshelf's
+    /// web player, Mark as Played) is where to go on from, as when the episode is opened. Only
+    /// while the place is the one this player last saved: a seek or a chapter chosen since is
+    /// the answer. Returns whether it moved.
+    @discardableResult
+    func catchUp() -> Bool {
+        guard let savedAt, !PlaceRules.savesOnClose(position: audio.currentTime, saved: lastSaved) else { return false }
+        var places: [PlaceRules.Place] = []
+        if let local = try? environment.listenProgress.progress(itemId: key) {
+            places.append(.init(position: local.position, updatedAt: local.updatedAt))
+        }
+        if let server = environment.library.progress[key], !server.isFinished {
+            places.append(.init(position: server.currentTime, updatedAt: Date(timeIntervalSince1970: server.lastUpdate / 1000)))
+        }
+        guard var position = PlaceRules.newerPlace(than: audio.currentTime, savedAt: savedAt, in: places) else { return false }
+        // Marked played, or saved at the end: from the start, as opening it would.
+        if audio.duration > 0, position > audio.duration - 5 { position = 0 }
+        audio.seek(to: position)
+        lastSaved = position
+        self.savedAt = .now
+        return true
+    }
+
+    /// The episode was marked played or not started while loaded: that's its place now, not
+    /// one for closing to save over it.
+    func notePlaceSetElsewhere() {
+        lastSaved = audio.currentTime
+    }
+
     func saveProgress(force: Bool = false, finished: Bool = false) {
         let time = finished ? audio.duration : audio.currentTime
         let duration = audio.duration > 0 ? audio.duration : entry.duration
         guard duration > 0, force || abs(time - lastSaved) >= 15 else { return }
         lastSaved = time
         let now = Date.now
+        savedAt = now
         if finished { playedToEnd = true }
         // Still finished when the place is saved again at the end (closing the player, the next
         // episode starting): it used to go back to unfinished at 100%.
-        let isFinished = finished || ((playedToEnd || entry.isFinished) && time >= duration - 5)
+        let isFinished = Self.isFinished(time: time, duration: duration, stop: episodeStop, finished: finished,
+                                         wasFinished: playedToEnd || entry.isFinished)
         try? environment.listenProgress.save(LocalWatchProgress(itemId: key, seriesId: entry.itemId, position: time, duration: duration, updatedAt: now))
         let payload = AudiobookshelfProgressPayload(itemId: entry.itemId, episodeId: entry.episode.id, currentTime: time,
                                                     duration: duration, isFinished: isFinished, reportedAt: now)

@@ -47,3 +47,16 @@ import Testing
         #expect(choice(local: nil, entry: entry(server: 760, at: later)) == nil)
     }
 }
+
+/// What a place saved after the episode finished counts as.
+@MainActor @Suite struct FinishedPlaceTests {
+    /// Skip End longer than 5 s finishes the episode before its end; closing the player then
+    /// saves the place it stopped at, which stays finished.
+    @Test func finishedAtTheSkippedSignOffStaysFinished() {
+        #expect(PlaybackModel.isFinished(time: 1770, duration: 1800, stop: 1770, finished: false, wasFinished: true))
+        #expect(PlaybackModel.isFinished(time: 1797, duration: 1800, stop: 1800, finished: false, wasFinished: true))
+        #expect(!PlaybackModel.isFinished(time: 1200, duration: 1800, stop: 1770, finished: false, wasFinished: true), "listened again from earlier")
+        #expect(!PlaybackModel.isFinished(time: 1770, duration: 1800, stop: 1770, finished: false, wasFinished: false), "never finished")
+        #expect(PlaybackModel.isFinished(time: 1800, duration: 1800, stop: 0, finished: true, wasFinished: false))
+    }
+}
