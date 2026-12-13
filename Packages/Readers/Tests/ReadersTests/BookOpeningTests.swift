@@ -162,4 +162,32 @@ import WebKit
         #expect(abs(after - before) < 2, "moved from \(before) to \(after)")
         if !midScroll { #expect(recorded == reports, "nothing recorded for it \(recorded) \(reports)") }
     }
+
+    /// The last page while a picture is still to come isn't the section's end yet (the picture
+    /// can push text onto another page): a last section isn't read until it's in.
+    @Test func notAtTheEndWhileAPictureIsToCome() async throws {
+        let controller = try await divSection()
+        var ends: [(atEnd: Bool, relaid: Bool)] = []
+        var ready = false
+        controller.onEvent = { event in
+            if event == .ready { ready = true }
+            if case let .position(_, _, _, _, _, _, _, atEnd, _, relaid) = event { ends.append((atEnd, relaid)) }
+        }
+        try await openWithAHeldPicture(controller, settings: "{layout: 'paged', writingMode: 'horizontal', fontSize: 20}")
+        #expect(try await waitUntilReady({ ready }, seconds: 10))
+        _ = try await controller.webView.evaluateJavaScript("""
+            (() => { while (window.bookReader.page() < window.bookReader.pageCount() - 1) window.bookReader.next(); return true; })()
+            """)
+        #expect(ends.last?.atEnd == false, "a picture is still to come")
+        try await arrive(controller)
+        #expect(try await waitUntilReady({ ends.last?.relaid == true }, seconds: 5))
+        _ = try await controller.webView.evaluateJavaScript("""
+            (() => { while (window.bookReader.page() < window.bookReader.pageCount() - 1) window.bookReader.next(); return true; })()
+            """)
+        if ends.last?.relaid == true {
+            // Already on the last page: a turn back and on again reports it as the reader's.
+            _ = try await controller.webView.evaluateJavaScript("window.bookReader.previous(); window.bookReader.next(); true")
+        }
+        #expect(ends.last?.atEnd == true && ends.last?.relaid == false, "once it's in, the last page is the end")
+    }
 }

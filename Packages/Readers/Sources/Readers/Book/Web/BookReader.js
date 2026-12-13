@@ -322,6 +322,7 @@
   /// The section's end is on screen: its last page (or spread) when paging, scrolled to within a
   /// line of the end when scrolling (the scroll layout is one long page).
   function atEnd() {
+    if (latePictures > 0) return false;
     if (state.settings.layout === 'scroll') return autoRoom() < 40;
     return state.page >= state.pages.length - step();
   }
@@ -436,9 +437,20 @@
       }))),
       new Promise((done) => setTimeout(done, pictureWait)),
     ]);
-    for (const img of waiting.filter((img) => !img.complete)) {
-      img.addEventListener('load', lateLayout, {once: true});
+    const late = waiting.filter((img) => !img.complete);
+    latePictures = late.length;
+    for (const img of late) {
+      const arrived = () => {
+        img.removeEventListener('load', arrived);
+        img.removeEventListener('error', arrived);
+        latePictures = Math.max(0, latePictures - 1);
+        lateLayout();
+      };
+      img.addEventListener('load', arrived);
+      img.addEventListener('error', arrived);
     }
+    // Given up on after a while (a lazy picture far along may never load): the end counts again.
+    if (latePictures) setTimeout(() => { latePictures = 0; }, lateGiveUp);
     layout(at);
     // Shown only once laid out and positioned (hidden from document start), so turning
     // into a new section doesn't flash the wrong page or an unstyled one.
@@ -448,6 +460,11 @@
 
   /// How long opening waits for the section's pictures, in milliseconds.
   const pictureWait = 1500;
+  /// Pictures still to come after the section opened. Until they're in (or given up on, after
+  /// `lateGiveUp` ms), the last page isn't the section's end: one could push text onto another
+  /// page, and a last section would be marked read too early.
+  let latePictures = 0;
+  const lateGiveUp = 10000;
   /// A picture that arrived after the section opened. Paging: lay out again on the text the
   /// reader is on (the place's character count, so a book with nothing but <div>s keeps it too;
   /// several arriving together lay out once). Scrolling: nothing to paginate, the text on screen
