@@ -63,6 +63,12 @@ instead), `external/kanji-processor` (TypeScript tooling).
    (`include/hoshidicts_c.h`, `src/hoshidicts_c.cpp`). The fork has an unmerged branch,
    `fix/guard-narrowing-writes` (`6fb8631`, 2026-08), that fails the whole import instead; it isn't
    in `main` as of `2b6a697`.
+7. `src/memory/memory.cpp` `map_rw` (the hash table and Bloom filter, written through a mapping)
+   gives the file its size by writing zeros instead of `ftruncate`, failing when that fails, and
+   `unmap` reports a failed `msync`, which `src/hash/hash.cpp` and `src/hash/bloom.cpp` turn into
+   an import error (`memory.hpp`: `unmap` returns bool). `ftruncate` gave the file a size without
+   space, so on a full disk the mapped writes were lost at write-back (macOS) or crashed with
+   SIGBUS (Linux). Not upstream as of `2b6a697`.
 
 The C++ sources are otherwise unchanged. `scripts/update-hoshidicts.sh` replaces every C++ file, so
 it drops patches 4 and up (patch 6 includes `hoshidicts_c.h`, which the Swift wrapper calls): after an update, check whether the new commit has its own fix for each
