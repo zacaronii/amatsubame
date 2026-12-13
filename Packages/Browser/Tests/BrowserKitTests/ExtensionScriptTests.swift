@@ -1,0 +1,119 @@
+#if os(macOS)
+import AppKit
+import Foundation
+import Testing
+import WebKit
+
+/// The extension's scripts (HikuExtension/Resources) run in a web view as Safari runs them: in
+/// their own content world, apart from the page's scripts, with a stand-in `browser` API. The
+/// page's checks run in the page's world, so they see only what a site could.
+@MainActor @Suite struct ExtensionScriptTests {
+    static let resources = URL(filePath: #filePath).deletingLastPathComponent()
+        .appending(path: "../../../../HikuExtension/Resources").standardized
+    static func script(_ name: String) throws -> String {
+        let folder = name == "TextTapBridge.js"
+            ? resources.appending(path: "../../Packages/Lookup/Sources/Lookup/Web").standardized : resources
+        return try String(contentsOf: folder.appending(path: name), encoding: .utf8)
+    }
+
+    final class Loaded: NSObject, WKNavigationDelegate {
+        var done = false
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { done = true }
+    }
+
+    let world = WKContentWorld.world(name: "hiku-extension")
+
+    /// The stand-in `browser`: messages go to `window.sent`; `answers` (a JS object literal by
+    /// action) gives the replies; `storage.session` keeps its values in `window.stored`.
+    static func stub(answers: String, stored: String = "{}") -> String {
+        """
+        window.sent = [];
+        window.stored = \(stored);
+        const answers = \(answers);
+        const area = (values) => ({
+          get: async (keys) => { const out = {}; for (const key of [].concat(keys ?? Object.keys(values))) if (key in values) out[key] = values[key]; return out; },
+          set: async (items) => { Object.assign(values, JSON.parse(JSON.stringify(items))); },
+        });
+        window.browser = {
+          storage: {local: area({}), session: area(window.stored), onChanged: {addListener() {}}},
+          runtime: {
+            sendMessage: async (message) => { window.sent.push(message); const answer = answers[message.action]; return typeof answer === 'function' ? answer(message) : answer ?? {}; },
+            sendNativeMessage: async (id, message) => { window.sent.push(message); const answer = answers[message.action]; return typeof answer === 'function' ? answer(message) : answer ?? {}; },
+            getURL: (path) => 'about:blank',
+            onMessage: {addListener(listener) { window.listener = listener; }},
+          },
+        };
+        """
+    }
+
+    /// A page with `body`, and the extension's `scripts` in their own world. The view is in a
+    /// window, so it lays out and draws as on screen.
+    func page(_ body: String, scripts: [String], answers: String, stored: String = "{}") async throws -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        let controller = configuration.userContentController
+        controller.addUserScript(WKUserScript(source: Self.stub(answers: answers, stored: stored), injectionTime: .atDocumentEnd,
+                                              forMainFrameOnly: true, in: world))
+        for name in scripts {
+            controller.addUserScript(WKUserScript(source: try Self.script(name), injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world))
+        }
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 600, height: 400), configuration: configuration)
+        let window = NSWindow(contentRect: view.frame, styleMask: [.borderless], backing: .buffered, defer: false)
+        window.contentView = view
+        window.orderBack(nil)
+        let loaded = Loaded()
+        view.navigationDelegate = loaded
+        view.loadHTMLString("""
+            <html><head><meta charset="utf-8"><style>body { margin: 0; font: 40px/60px sans-serif; background: #fff; }</style></head>
+            <body>\(body)</body></html>
+            """, baseURL: URL(string: "https://example.test/"))
+        while !loaded.done { try await Task.sleep(for: .milliseconds(20)) }
+        return view
+    }
+
+    func extensionValue(_ view: WKWebView, _ body: String) async throws -> Any? {
+        try await view.callAsyncJavaScript(body, contentWorld: world)
+    }
+
+    func pageValue(_ view: WKWebView, _ body: String) async throws -> Any? {
+        try await view.callAsyncJavaScript(body, contentWorld: .page)
+    }
+
+    // MARK: Word marks
+
+    /// The page can't read the word marks (which words are in the deck, which are known): the
+    /// lines are out of its reach and the accent isn't left on its root element. They're still
+    /// drawn.
+    @Test func wordMarksAreOutOfThePagesReach() async throws {
+        let view = try await page("<p id=\"p\" style=\"margin: 20px\">猫が食べる</p>", scripts: ["marks.js"], answers: """
+            {marks: (message) => ({marks: message.texts.map(() => [[0, 1, 'km-new']]), accent: '#00ff00'})}
+            """)
+        var asked = false
+        for _ in 0..<100 where !asked {
+            asked = try await extensionValue(view, "return window.sent.some((m) => m.action === 'marks')") as? Bool == true
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        #expect(asked)
+        try await Task.sleep(for: .milliseconds(300))
+        let visibleLines = try await pageValue(view, """
+            return [...document.querySelectorAll('*')].filter((e) => e.style.borderBottomWidth).length
+            """) as? Int
+        #expect(visibleLines == 0, "no line the page can find")
+        let accent = try await pageValue(view, "return getComputedStyle(document.documentElement).getPropertyValue('--hiku-accent')") as? String
+        #expect(accent?.isEmpty == true)
+        // Drawn: green under the word.
+        let image = try await view.takeSnapshot(configuration: nil)
+        #expect(Self.hasGreen(image), "the mark is still drawn")
+    }
+
+    static func hasGreen(_ image: NSImage) -> Bool {
+        guard let tiff = image.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff) else { return false }
+        for x in stride(from: 0, to: bitmap.pixelsWide, by: 1) {
+            for y in stride(from: 0, to: bitmap.pixelsHigh, by: 1) {
+                guard let color = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { continue }
+                if color.greenComponent > 0.8 && color.redComponent < 0.3 && color.blueComponent < 0.3 { return true }
+            }
+        }
+        return false
+    }
+}
+#endif
