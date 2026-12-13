@@ -45,7 +45,14 @@ instead), `external/kanji-processor` (TypeScript tooling).
    build zstd's default table once per import (the bytes written are identical); SwiftPM can't
    replace a file in a package dependency, so zstd stays stock and imports are slightly slower.
 
-The C++ sources are otherwise unchanged.
+4. `src/zip/zip.cpp` refuses an archive with an entry declaring more than 1 GiB, or a deflated
+   entry declaring more than 1032 times its compressed size (deflate's limit), before anything is
+   allocated for it: the reader allocated the declared size first, so a small hostile zip could
+   ask for gigabytes. Not upstream as of `2b6a697` (the fork's `main`, 2026-12-01).
+
+The C++ sources are otherwise unchanged. `scripts/update-hoshidicts.sh` replaces every C++ file, so
+it drops patches 4 and up: after an update, check whether the new commit has its own fix for each
+and re-apply the ones it doesn't (`git diff` of this folder before the update shows them).
 
 ## Updating
 `scripts/update-hoshidicts.sh [<Hachidori version>]` copies the engine of that release (default: the

@@ -109,4 +109,6 @@ else
   echo "== Dictionary format: the engine now reads up to .hoshidicts_$newest; set DictionaryFormat.newest (now $known) to match."
 fi
 echo
+echo "== Local C++ patches (VENDORED.md, Local patches 4 and up) were replaced: re-apply the ones the new commit doesn't fix."
+echo
 echo "Next: swift test in Packages/Dictionary, build the four apps, and open a PR into dev."
