@@ -32,6 +32,11 @@ struct MediaSource: Sendable {
 /// Serves `dictmedia://media/<path>?dictionary=<title>` from the dictionaries.
 final class DictionaryMediaHandler: NSObject, WKURLSchemeHandler {
     let media: MediaSource
+    /// Tasks WebKit stopped while their file was being read (the popup moved on or closed):
+    /// answering one raises an exception that ends the app. Main thread only, as WebKit calls.
+    nonisolated(unsafe) private var stopped = Set<ObjectIdentifier>()
+    /// Tasks being answered (each held until then, so its identity can't be reused meanwhile).
+    nonisolated(unsafe) private var running = Set<ObjectIdentifier>()
 
     init(media: MediaSource) {
         self.media = media
@@ -44,8 +49,12 @@ final class DictionaryMediaHandler: NSObject, WKURLSchemeHandler {
         let path = String((components?.path ?? "").dropFirst())
         let media = media
         let taskBox = UncheckedTask(task)
+        let id = ObjectIdentifier(task)
+        running.insert(id)
         Task { @MainActor in
             let data = await media.load(dictionary, path)
+            self.running.remove(id)
+            guard self.stopped.remove(id) == nil else { return }
             guard let url, let data else {
                 taskBox.task.didFailWithError(URLError(.fileDoesNotExist))
                 return
@@ -57,7 +66,10 @@ final class DictionaryMediaHandler: NSObject, WKURLSchemeHandler {
         }
     }
 
-    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {
+        let id = ObjectIdentifier(task)
+        if running.contains(id) { stopped.insert(id) }
+    }
 
     static func mimeType(_ path: String) -> String {
         switch (path as NSString).pathExtension.lowercased() {
