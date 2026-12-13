@@ -2203,6 +2203,76 @@ final class PlaybackModel {
         return mediaStreams.first { $0.isAudio && $0.ffmpegIndex(in: mediaStreams) == ffIndex }?.index
     }
 
+    // MARK: Audio session (iOS)
+
+    #if os(iOS)
+    /// Playing when a call (or another app's audio) took the sound: plays on after it, if the
+    /// system says so.
+    @ObservationIgnored private var resumesAfterInterruption = false
+
+    /// From `AVAudioSession.interruptionNotification`.
+    func audioInterrupted(_ notification: Notification) {
+        let info = notification.userInfo
+        guard let raw = info?[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: raw) else { return }
+        switch type {
+        case .began:
+            // The app being suspended isn't someone else taking the sound.
+            if let reason = (info?[AVAudioSessionInterruptionReasonKey] as? UInt).flatMap(AVAudioSession.InterruptionReason.init),
+               reason == .appWasSuspended { return }
+            audioInterruptionBegan()
+        case .ended:
+            let options = AVAudioSession.InterruptionOptions(rawValue: info?[AVAudioSessionInterruptionOptionKey] as? UInt ?? 0)
+            Task { await audioInterruptionEnded(shouldResume: options.contains(.shouldResume)) }
+        @unknown default:
+            break
+        }
+    }
+
+    /// A call began: pause. (Picture in picture's AVPlayer pauses by itself.)
+    func audioInterruptionBegan() {
+        guard item != nil, !inPictureInPicture else { return }
+        resumesAfterInterruption = !engine.isPaused
+        if resumesAfterInterruption { engine.setPaused(true) }
+    }
+
+    /// The call ended: play on only if it was playing and the system says to.
+    func audioInterruptionEnded(shouldResume: Bool) async {
+        let resumes = resumesAfterInterruption
+        resumesAfterInterruption = false
+        guard resumes, shouldResume, item != nil, !isClosed, !inPictureInPicture else { return }
+        // The session may have been let go of during the call.
+        NowPlaying.prepareAudioSession()
+        // Ended while away: the paused session had ended, and starts again.
+        await remotePlay()
+    }
+
+    /// From `AVAudioSession.routeChangeNotification`.
+    func audioRouteChanged(_ notification: Notification) {
+        let info = notification.userInfo
+        guard let raw = info?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+              let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+        let previous = info?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+        audioRouteChanged(reason: reason, previousOutputs: previous?.outputs.map(\.portType) ?? [])
+    }
+
+    /// Headphones unplugged (or AirPods gone): pause, as other apps do, rather than carry on
+    /// out loud. (Picture in picture's AVPlayer pauses by itself.)
+    func audioRouteChanged(reason: AVAudioSession.RouteChangeReason, previousOutputs: [AVAudioSession.Port]) {
+        guard Self.pausesForRouteChange(reason: reason, previousOutputs: previousOutputs) else { return }
+        // Nor does a call ending start it again out loud.
+        resumesAfterInterruption = false
+        guard item != nil, !inPictureInPicture, !engine.isPaused else { return }
+        engine.setPaused(true)
+    }
+
+    /// Whether a route change pauses: the headphones (wired or Bluetooth) it played on went away.
+    nonisolated static func pausesForRouteChange(reason: AVAudioSession.RouteChangeReason, previousOutputs: [AVAudioSession.Port]) -> Bool {
+        let headphones: Set<AVAudioSession.Port> = [.headphones, .bluetoothA2DP, .bluetoothLE, .bluetoothHFP]
+        return reason == .oldDeviceUnavailable && previousOutputs.contains(where: headphones.contains)
+    }
+    #endif
+
     // MARK: Background
 
     /// The app left the screen (playback stops; there's no background audio): end the

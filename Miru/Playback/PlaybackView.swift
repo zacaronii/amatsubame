@@ -198,8 +198,13 @@ struct PlaybackView: View {
         #if os(iOS)
         // A TV picked in AirPlay gets the picture (a speaker, the sound). (Posted on a
         // background thread: received on the main one.)
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { _ in
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification).receive(on: RunLoop.main)) { note in
             model.airPlayRouteChanged()
+            model.audioRouteChanged(note)
+        }
+        // A call pauses the video (it plays on after, if the system says so).
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification).receive(on: RunLoop.main)) { note in
+            model.audioInterrupted(note)
         }
         .onChange(of: model.engine.hasStarted) { _, started in if started { model.airPlayRouteChanged() } }
         #if DEBUG
