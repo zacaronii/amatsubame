@@ -64,4 +64,23 @@ import WebKit
         let pages = try await controller.webView.evaluateJavaScript("window.bookReader.pageCount()") as? Int ?? 0
         #expect(pages > 1)
     }
+
+    /// A picture that takes long to arrive (one from the internet, or one that never loads)
+    /// doesn't keep the section hidden: it opens after a short wait, and is laid out again,
+    /// at the same place, once the picture arrives.
+    @Test func aSlowPictureDoesntKeepTheSectionHidden() async throws {
+        let controller = try await section()
+        var ready = false
+        var positions = 0
+        controller.onEvent = { event in
+            if event == .ready { ready = true }
+            if case .position = event { positions += 1 }
+        }
+        try await openWithAHeldPicture(controller, settings: "{layout: 'paged', writingMode: 'horizontal', fontSize: 20}")
+        // Generous: a hidden web view's timers can run late while many tests load pages at once.
+        #expect(try await waitUntilReady({ ready }, seconds: 10), "opened without the picture")
+        let shown = positions
+        try await release(controller)
+        #expect(try await waitUntilReady({ positions > shown }, seconds: 5), "laid out again once it arrived")
+    }
 }

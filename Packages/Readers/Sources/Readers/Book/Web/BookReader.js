@@ -425,15 +425,37 @@
     ensureMasks();
     applySettings(settings);
     await document.fonts?.ready;
-    await Promise.all([...document.images].filter((img) => !img.complete).map((img) => new Promise((done) => {
-      img.addEventListener('load', done, {once: true});
-      img.addEventListener('error', done, {once: true});
-    })));
+    // The pictures set the layout, but one that's slow (from the internet) or never loads
+    // mustn't keep the section hidden: past a short wait it opens without them, and is laid
+    // out again, at the same place, as each late one arrives.
+    const waiting = [...document.images].filter((img) => !img.complete);
+    await Promise.race([
+      Promise.all(waiting.map((img) => new Promise((done) => {
+        img.addEventListener('load', done, {once: true});
+        img.addEventListener('error', done, {once: true});
+      }))),
+      new Promise((done) => setTimeout(done, pictureWait)),
+    ]);
+    for (const img of waiting.filter((img) => !img.complete)) {
+      img.addEventListener('load', lateLayout, {once: true});
+    }
     layout(at);
     // Shown only once laid out and positioned (hidden from document start), so turning
     // into a new section doesn't flash the wrong page or an unstyled one.
     root.style.removeProperty('opacity');
     post({kind: 'ready', vertical: state.vertical});
+  }
+
+  /// How long opening waits for the section's pictures, in milliseconds.
+  const pictureWait = 1500;
+  /// A picture that arrived after the section opened: lay out again where the reader is
+  /// (several arriving together lay out once).
+  let lateTimer;
+  function lateLayout() {
+    clearTimeout(lateTimer);
+    lateTimer = setTimeout(() => {
+      if (state.pages.length) relayout(state.place ?? {xpath: currentXPath(), fraction: null});
+    }, 50);
   }
 
   /// Hanging indents (contents pages, lists) can push text past the top margin (the
