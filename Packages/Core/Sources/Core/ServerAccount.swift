@@ -61,7 +61,23 @@ public struct AccountStore: Sendable {
     }
 
     public func save(_ account: ServerAccount) throws {
-        try database(for: account.kind).writer.write { try account.save($0) }
+        try save(account, installId: nil, movingFrom: nil)
+    }
+
+    /// Saves the account and remembers it as the last of its kind (`KnownAccount`); `movingFrom`
+    /// (the same server at a new address) moves what was stored under that account key along,
+    /// in the same write.
+    public func save(_ account: ServerAccount, installId: String?, movingFrom old: String?) throws {
+        try database(for: account.kind).writer.write { db in
+            if let old { try AccountIdentity.rekey(from: old, to: ReaderMarkStore.accountKey(account), db) }
+            try account.save(db)
+            if account.kind != .anki { try AccountIdentity.note(account, installId: installId, db) }
+        }
+    }
+
+    /// How `account` relates to the last account of its kind (before saving it).
+    public func change(to account: ServerAccount, installId: String?) throws -> AccountChange {
+        try database(for: account.kind).reader.read { try AccountIdentity.change(to: account, installId: installId, $0) }
     }
 
     public func delete(_ kind: ServerKind) throws {

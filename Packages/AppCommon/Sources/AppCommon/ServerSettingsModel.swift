@@ -57,13 +57,24 @@ open class ServerSettingsModel {
         }
     }
 
-    public func saveAccount(_ account: ServerAccount, secrets: [SecretKey: String?] = [:]) throws {
+    public func saveAccount(_ account: ServerAccount, secrets: [SecretKey: String?] = [:], installId: String? = nil) async throws {
         var account = account
         account.isDemo = isDemo
         for (key, value) in secrets {
             try environment.secrets.setSecret(value, for: key)
         }
-        try environment.accounts.save(account)
+        // The same server at a new address (a LAN name and a public one): what's waiting and
+        // stored for the old address moves along. Asked when only the username says so.
+        var movingFrom: String?
+        if kind != .anki, !account.isDemo {
+            switch try environment.accounts.change(to: account, installId: installId) {
+            case .newAddress(let old): movingFrom = old.accountKey
+            case .maybeNewAddress(let old):
+                if await environment.askSameServer(old: old.baseURL, new: account.baseURL) { movingFrom = old.accountKey }
+            case .first, .same, .other: break
+            }
+        }
+        try environment.accounts.save(account, installId: installId, movingFrom: movingFrom)
         // Signed in (again): what waited for this server goes now, not after its backoff.
         environment.syncNow(retryWaiting: true)
     }
@@ -103,7 +114,7 @@ public final class AnkiSettingsModel: ServerSettingsModel {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         await perform {
             let check = try await AnkiConnectClient(baseURL: url, apiKey: key, http: environment.http).testConnection()
-            try saveAccount(
+            try await saveAccount(
                 ServerAccount(kind: .anki, baseURL: url, serverName: "AnkiConnect",
                               serverVersion: String(check.version), lastCheckedAt: .now),
                 secrets: [.ankiAPIKey: key.isEmpty ? nil : key]

@@ -20,11 +20,14 @@ final class KavitaSettingsModel: ServerSettingsModel {
         guard let url = parsedURL() else { return }
         let key = authKey.trimmingCharacters(in: .whitespacesAndNewlines)
         await perform {
-            let check = try await KavitaClient(baseURL: url, authKey: key, http: environment.http).testConnection()
-            try saveAccount(
+            let client = KavitaClient(baseURL: url, authKey: key, http: environment.http)
+            let check = try await client.testConnection()
+            // Admins can read the install's id: it tells a new address of the same Kavita.
+            let installId = try? await client.serverInfo().installId
+            try await saveAccount(
                 ServerAccount(kind: .kavita, baseURL: url, username: check.username,
                               serverName: "Kavita", serverVersion: check.version, lastCheckedAt: .now),
-                secrets: [.kavitaAuthKey: key]
+                secrets: [.kavitaAuthKey: key], installId: installId
             )
             return "Kavita \(check.version) · signed in as \(check.username)"
         }

@@ -49,7 +49,7 @@ final class JellyfinSettingsModel: ServerSettingsModel {
             let client = client(url, token: nil)
             let info = try await client.publicSystemInfo()
             let auth = try await client.authenticate(username: name, password: pw)
-            try saveAccount(
+            try await saveAccount(
                 ServerAccount(kind: .jellyfin, baseURL: url, username: auth.user.name, userId: auth.user.id,
                               serverName: info.serverName, serverVersion: info.version, lastCheckedAt: .now),
                 secrets: [.jellyfinAccessToken: auth.accessToken]

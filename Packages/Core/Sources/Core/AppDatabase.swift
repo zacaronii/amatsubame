@@ -1211,6 +1211,34 @@ public final class AppDatabase: Sendable {
                 """)
         }
 
+        migrator.registerMigration("v77_known_account") { db in
+            // The last account of each kind of server, kept through signing out: a new sign-in is
+            // compared with it (the same server at a new address moves what's stored along).
+            try db.create(table: "knownAccount") { t in
+                t.primaryKey("kind", .text)
+                t.column("accountKey", .text).notNull()
+                t.column("baseURL", .text).notNull()
+                t.column("username", .text)
+                t.column("installId", .text)
+                t.column("updatedAt", .datetime).notNull()
+            }
+            // Read as plain rows: a row that doesn't make an account is left out.
+            for row in try Row.fetchAll(db, sql: "SELECT kind, baseURL, username, userId FROM serverAccount") {
+                guard let kind = ServerKind(rawValue: row["kind"] ?? ""), kind != .anki,
+                      let url = URL(string: row["baseURL"] ?? ""), url.scheme != nil else { continue }
+                try AccountIdentity.note(ServerAccount(kind: kind, baseURL: url, username: row["username"], userId: row["userId"]),
+                                         installId: nil, db)
+            }
+            // Signed out while updating: the account the stored rows were made under.
+            let seeds: [(ServerKind, [String])] = [
+                (.kavita, ["readerMark", "kavitaFeature", "wantToRead", "kavitaCollection", "kavitaReadingList"]),
+                (.jellyfin, ["jellyfinWatchList"]),
+            ]
+            for (kind, tables) in seeds where try KnownAccount.fetchOne(db, key: kind.rawValue) == nil {
+                try AccountIdentity.seed(kind: kind, tables: tables, db)?.insert(db)
+            }
+        }
+
         return migrator
     }
 }
