@@ -176,9 +176,12 @@ public final class BrowserService {
             if try library.dictionaries().isEmpty {
                 for item in bundledDictionaries { _ = try? await install(item) }
             }
-        } else {
+        } else if common.startupError == nil {
             try await syncBundled()
         }
+        // Over the stand-in database a startup error leaves (its own setup couldn't be opened),
+        // nothing is set up: what it remembers installing would be forgotten, and the built-in
+        // dictionaries imported again for good at the next start.
         try? common.lookup.audio.installDefaultSourcesIfNeeded()
         try? common.lookup.audio.moveKeysToKeychain()
         try await common.lookup.reload()
@@ -188,10 +191,11 @@ public final class BrowserService {
         return Self.milliseconds(ContinuousClock.now - start)
     }
 
-    /// The extension's own setup holds only its built-in dictionaries (there's nowhere else to
-    /// add them): set up the ones missing, one at a time, remembering progress, so a process
-    /// stopped mid-way (iOS limits extensions) resumes instead of starting over; remove ones a
-    /// newer build no longer carries. One that stops the process twice is skipped.
+    /// The extension's own setup: its built-in dictionaries, plus, with the App Group, any the
+    /// user adds in the app (which shares the folder). Sets up the built-in ones missing, one at
+    /// a time, remembering progress, so a process stopped mid-way (iOS limits extensions)
+    /// resumes instead of starting over; removes the built-in ones a newer build no longer
+    /// carries. One that stops the process twice is skipped.
     func syncBundled() async throws {
         var installed = defaults.dictionary(forKey: Self.installedKey) as? [String: String] ?? [:]
         var failures = defaults.dictionary(forKey: Self.failuresKey) as? [String: Int] ?? [:]
@@ -201,13 +205,15 @@ public final class BrowserService {
             defaults.set(failures, forKey: Self.failuresKey)
         }
         let names = bundledDictionaries.map(\.lastPathComponent)
-        installed = installed.filter { names.contains($0.key) }
-        let keep = Set(installed.values)
-        for dictionary in try library.dictionaries() where !keep.contains(dictionary.id) {
-            try await library.delete(dictionary.id)
-        }
+        // Only built-in dictionaries this build no longer carries go: with the App Group the
+        // app shares this folder, and dictionaries added there are the user's.
         let present = Set(try library.dictionaries().map(\.id))
-        installed = installed.filter { present.contains($0.value) }
+        for (name, id) in installed where !names.contains(name) && present.contains(id) {
+            try await library.delete(id)
+        }
+        installed = installed.filter { names.contains($0.key) }
+        let remaining = Set(try library.dictionaries().map(\.id))
+        installed = installed.filter { remaining.contains($0.value) }
         defaults.set(installed, forKey: Self.installedKey)
 
         for item in bundledDictionaries where installed[item.lastPathComponent] == nil
@@ -223,9 +229,11 @@ public final class BrowserService {
             }
             defaults.removeObject(forKey: Self.attemptingKey)
         }
-        // Popup order follows the build's order.
+        // Popup order follows the build's order, while they're the only ones (the user orders
+        // their own in the app).
         let ordered = names.compactMap { installed[$0] }
-        if try library.dictionaries().map(\.id) != ordered, !ordered.isEmpty { try await library.reorder(ordered) }
+        let all = try library.dictionaries().map(\.id)
+        if all != ordered, !ordered.isEmpty, Set(all) == Set(ordered) { try await library.reorder(ordered) }
         skipped = names.filter { installed[$0] == nil }.map { ($0 as NSString).deletingPathExtension }
     }
 
