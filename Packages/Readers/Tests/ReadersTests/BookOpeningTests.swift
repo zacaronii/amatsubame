@@ -47,6 +47,31 @@ import WebKit
         return ready()
     }
 
+    /// Waits for the section to open. Without the held picture arriving, opening rests on the
+    /// page's own timer (`pictureWait`, 1.5 s), and a web view outside any window has its timers
+    /// throttled: on CI's slow runners that has taken past 10 s, though the page did open (what
+    /// each test checked next passed). So the wait is long, and a slow one is named in the log,
+    /// to keep "late" apart from "never".
+    func waitUntilOpened(_ ready: () -> Bool, _ test: String = #function) async throws -> Bool {
+        let start = Date.now
+        let opened = try await waitUntilReady(ready, seconds: 45)
+        let took = Date.now.timeIntervalSince(start)
+        if took > 5 { print("BookOpeningTests.\(test): \(opened ? "opened" : "not opened") after \(String(format: "%.1f", took)) s") }
+        return opened
+    }
+
+    /// Scrolls to `y` and returns once the page has had the scroll event (the reader takes its
+    /// scroll anchor there; WebKit sends it at its next rendering update, which a slow runner can
+    /// put after whatever the test does next).
+    func scroll(_ controller: BookWebController, to y: Int) async throws {
+        _ = try await controller.webView.callAsyncJavaScript("""
+            return await new Promise((done) => {
+              window.addEventListener('scroll', () => done(true), {once: true});
+              window.scrollTo(0, y);
+            });
+            """, arguments: ["y": y], contentWorld: .page)
+    }
+
     /// A settings change (a bigger font) while the section's pictures load is applied when it
     /// opens; before, the reader failed on the empty page list and the change was lost.
     @Test func aSettingsChangeWhilePicturesLoadIsKept() async throws {
@@ -58,7 +83,7 @@ import WebKit
         #expect(!ready, "still waiting for the picture")
         _ = try await controller.webView.evaluateJavaScript("window.bookReader.update({layout: 'paged', writingMode: 'horizontal', fontSize: 40}); true")
         try await release(controller)
-        #expect(try await waitUntilReady({ ready }, seconds: 5))
+        #expect(try await waitUntilReady({ ready }, seconds: 15))
         let size = try await controller.webView.evaluateJavaScript(
             "getComputedStyle(document.documentElement).getPropertyValue('--kb-font-size').trim()") as? String
         #expect(size == "40px")
@@ -78,11 +103,10 @@ import WebKit
             if case .position = event { positions += 1 }
         }
         try await openWithAHeldPicture(controller, settings: "{layout: 'paged', writingMode: 'horizontal', fontSize: 20}")
-        // Generous: a hidden web view's timers can run late while many tests load pages at once.
-        #expect(try await waitUntilReady({ ready }, seconds: 10), "opened without the picture")
+        #expect(try await waitUntilOpened({ ready }), "opened without the picture")
         let shown = positions
         try await release(controller)
-        #expect(try await waitUntilReady({ positions > shown }, seconds: 5), "laid out again once it arrived")
+        #expect(try await waitUntilReady({ positions > shown }, seconds: 15), "laid out again once it arrived")
     }
 
     /// A section whose text is in <div>s (no paragraph to name), with a picture at its start.
@@ -122,13 +146,13 @@ import WebKit
             if case let .position(_, _, _, _, characters, _, _, _, _, relaid) = event { positions.append((characters, relaid)) }
         }
         try await openWithAHeldPicture(controller, settings: "{layout: 'paged', writingMode: 'horizontal', fontSize: 20}")
-        #expect(try await waitUntilReady({ ready }, seconds: 10))
+        #expect(try await waitUntilOpened({ ready }))
         _ = try await controller.webView.evaluateJavaScript("for (let i = 0; i < 4; i++) window.bookReader.next(); true")
         let place = try #require(positions.last).characters
         #expect(place > 0, "turned into the section")
         let count = positions.count
         try await arrive(controller)
-        #expect(try await waitUntilReady({ positions.count > count }, seconds: 5), "laid out again")
+        #expect(try await waitUntilReady({ positions.count > count }, seconds: 15), "laid out again")
         // The page shown holds the same character (its new start may be a little before it).
         let shown = try #require(positions.last).characters
         let onePage = positions[1].characters - positions[0].characters
@@ -149,11 +173,15 @@ import WebKit
             if case let .position(_, _, _, _, _, _, _, _, _, relaid) = event, !relaid { recorded += 1 }
         }
         try await openWithAHeldPicture(controller, settings: "{layout: 'scroll', writingMode: 'horizontal', fontSize: 20}")
-        #expect(try await waitUntilReady({ ready }, seconds: 10))
-        _ = try await controller.webView.evaluateJavaScript("window.scrollTo(0, 300); true")
-        try await Task.sleep(for: .milliseconds(500))
-        _ = try await controller.webView.evaluateJavaScript("window.scrollTo(0, 600); true")
-        if !midScroll { try await Task.sleep(for: .milliseconds(500)) }
+        #expect(try await waitUntilOpened({ ready }))
+        // Settled at 300 (its report recorded), then at 600 mid-scroll or settled too: each waited
+        // for by its event and report, not a fixed time a slow runner can overrun.
+        var settled = recorded
+        try await scroll(controller, to: 300)
+        #expect(try await waitUntilReady({ recorded > settled }, seconds: 15), "the scroll to 300 settled")
+        settled = recorded
+        try await scroll(controller, to: 600)
+        if !midScroll { #expect(try await waitUntilReady({ recorded > settled }, seconds: 15), "the scroll to 600 settled") }
         let top = { try await controller.webView.evaluateJavaScript("document.getElementById('m').getBoundingClientRect().top") as? Double ?? -1 }
         let before = try await top()
         let reports = recorded
@@ -175,13 +203,13 @@ import WebKit
             if case let .position(_, _, _, _, _, _, _, atEnd, _, relaid) = event { ends.append((atEnd, relaid)) }
         }
         try await openWithAHeldPicture(controller, settings: "{layout: 'paged', writingMode: 'horizontal', fontSize: 20}")
-        #expect(try await waitUntilReady({ ready }, seconds: 10))
+        #expect(try await waitUntilOpened({ ready }))
         _ = try await controller.webView.evaluateJavaScript("""
             (() => { while (window.bookReader.page() < window.bookReader.pageCount() - 1) window.bookReader.next(); return true; })()
             """)
         #expect(ends.last?.atEnd == false, "a picture is still to come")
         try await arrive(controller)
-        #expect(try await waitUntilReady({ ends.last?.relaid == true }, seconds: 5))
+        #expect(try await waitUntilReady({ ends.last?.relaid == true }, seconds: 15))
         _ = try await controller.webView.evaluateJavaScript("""
             (() => { while (window.bookReader.page() < window.bookReader.pageCount() - 1) window.bookReader.next(); return true; })()
             """)
@@ -231,7 +259,7 @@ import WebKit
         controller.onEvent = { if $0 == .ready { ready = true } }
         let url = try #require(BookSchemeHandler.url(chapterId: 1, path: "本 1.xhtml"))
         controller.load(url, settings: ["layout": "paged", "writingMode": "horizontal"], at: "'start'")
-        #expect(try await waitUntilReady({ ready }, seconds: 10), "opened without the picture")
+        #expect(try await waitUntilOpened({ ready }), "opened without the picture")
         withExtendedLifetime(server) {}
     }
 }
