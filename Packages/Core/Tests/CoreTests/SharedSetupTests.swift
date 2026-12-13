@@ -45,6 +45,35 @@ import Testing
         #expect(try AccountStore(database: destination).account(.kavita)?.baseURL.host() == "mine.local")
     }
 
+    @Test func copyingTakesHandMarkedWordsAndCharacterNames() throws {
+        let sourceFolder = temporary("source"), destinationFolder = temporary("destination")
+        let source = try AppDatabase.onDisk(directory: sourceFolder.appending(path: "db"))
+        let destination = try AppDatabase.onDisk(directory: destinationFolder.appending(path: "db"))
+        let now = Date()
+        try source.writer.write { db in
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('猫', 'known', ?)", arguments: [now])
+            try db.execute(sql: "INSERT INTO characterCast (mediaKey, title, fetchedAt, characters) VALUES ('m', 'Cast', ?, ?)",
+                           arguments: [now, Data()])
+            try db.execute(sql: "INSERT INTO characterNameMatch (seriesKey, mediaKey, source, title, matchedAt) VALUES ('s', 'm', 'anilist', 'Cast', ?)",
+                           arguments: [now])
+            try db.execute(sql: "INSERT INTO characterNameOpenSeries (app, seriesKey, openedAt) VALUES ('yomu', 's', ?)", arguments: [now])
+            try db.execute(sql: "INSERT INTO characterNameSettings (id, enabled) VALUES (1, 0)")
+        }
+        try destination.writer.write { db in
+            try db.execute(sql: "INSERT INTO wordStatus (headword, status, updatedAt) VALUES ('犬', 'ignored', ?)", arguments: [now])
+        }
+
+        try SharedSetup.copy(from: (source, sourceFolder.appending(path: "dicts")),
+                             to: (destination, destinationFolder.appending(path: "dicts")))
+
+        func strings(_ sql: String) throws -> [String] { try destination.reader.read { try String.fetchAll($0, sql: sql) } }
+        #expect(try strings("SELECT headword FROM wordStatus") == ["猫"])
+        #expect(try strings("SELECT mediaKey FROM characterCast") == ["m"])
+        #expect(try strings("SELECT seriesKey FROM characterNameMatch") == ["s"])
+        #expect(try strings("SELECT app FROM characterNameOpenSeries") == ["yomu"])
+        #expect(try strings("SELECT enabled FROM characterNameSettings") == ["0"])
+    }
+
     @Test func emptyMeansNoDictionariesAndNoAnki() throws {
         let database = try AppDatabase.inMemory()
         #expect(try SharedSetup.isEmpty(database))

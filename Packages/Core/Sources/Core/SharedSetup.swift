@@ -14,10 +14,12 @@ public struct SharedSetup: Sendable {
     /// Darwin notification posted after any change to the shared setup.
     public static let changedNotification = "com.amatsubame.setupChanged"
 
-    /// Tables that make up a setup (the AnkiConnect row of `serverAccount` too).
-    /// After the tables they refer to (rows are inserted in this order).
+    /// Tables that make up a setup (the AnkiConnect row of `serverAccount` too): every table
+    /// the setup's stores write, so switching sharing leaves nothing behind (words marked by
+    /// hand, the names dictionary). After the tables they refer to (rows are inserted in this order).
     public static let tables = ["dictionary", "dictionarySource", "dictionarySettings", "audioSource", "ankiSettings", "minedWord",
-                                "lookupCount", "popupSettings", "hachidoriSettings"]
+                                "lookupCount", "popupSettings", "hachidoriSettings", "wordStatus",
+                                "characterCast", "characterNameMatch", "characterNameOpenSeries", "characterNameSettings"]
     public static let sharedServerKinds: Set<ServerKind> = [.anki]
     /// Changes other running apps must reload for (the rest is read fresh on each use).
     public static let reloadTables = ["dictionary", "dictionarySettings", "hachidoriSettings", "wordStatus"]
