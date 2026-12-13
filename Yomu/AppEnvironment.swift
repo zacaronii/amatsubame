@@ -311,10 +311,11 @@ final class AppEnvironment {
             sendsProgress: false, sendsMarks: env["UITEST_SENDS_MARKS"] != nil, sendsCards: sendsCards,
             http: standInPage.map { HTTPClient(transport: UITestKavitaTransport(page: URL(filePath: $0))) }
         )
-        if standInPage != nil { UITestKavitaTransport.prepare(environment.database, models: ocrModels) }
         if let kavitaURL {
             try? environment.accounts.save(ServerAccount(kind: .kavita, baseURL: kavitaURL, serverName: "Kavita"))
         }
+        // After the account: saving it moves the reader to its server's rows (ReaderNamespace).
+        if standInPage != nil { UITestKavitaTransport.prepare(environment.database, models: ocrModels) }
         // UITEST_READER_TAPS="inverted", "off" or "doubletap": the manga reader's tap settings.
         if let taps = env["UITEST_READER_TAPS"] {
             var settings = MangaReaderSettings.default
