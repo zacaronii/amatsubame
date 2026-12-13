@@ -1226,6 +1226,8 @@ public final class AppDatabase: Sendable {
                 t.column("username", .text)
                 t.column("installId", .text)
                 t.column("updatedAt", .datetime).notNull()
+                t.column("answeredOther", .boolean).notNull().defaults(to: false)
+                t.column("signedOutAt", .datetime)
                 t.primaryKey(["kind", "addressKey"])
             }
             // Read as plain rows: a row that doesn't make an account is left out.

@@ -16,6 +16,14 @@ public struct KnownAccount: Codable, Equatable, Sendable, FetchableRecord, Persi
     /// Kavita's install id, when the account could read it (admins only).
     public var installId: String?
     public var updatedAt: Date
+    /// "Another Server" was the answer for this address.
+    public var answeredOther = false
+    /// Signed out here since: what was answered for it is asked again here.
+    public var signedOutAt: Date?
+
+    /// Whether signing in here again asks again: signed out, after an answer (it went by
+    /// another address's key, or was another server). Its own key is nothing to ask about.
+    var asksAgain: Bool { signedOutAt != nil && (answeredOther || identityKey != addressKey) }
 }
 
 /// How a new sign-in relates to the addresses known for its kind of server.
@@ -37,13 +45,18 @@ public enum AccountIdentity {
     public static func change(to account: ServerAccount, installId: String?, _ db: Database) throws -> AccountChange {
         let known = try KnownAccount.filter(Column("kind") == account.kind.rawValue).order(Column("updatedAt").desc).fetchAll(db)
         guard !known.isEmpty else { return .first }
-        if let here = known.first(where: { $0.addressKey == ReaderMarkStore.addressKey(account) }) { return .known(here) }
-        guard let username = account.username else { return .other }
-        // The same username elsewhere, unless the install ids say it's another server.
-        let candidates = known.filter { $0.username == username && !($0.installId != nil && installId != nil && $0.installId != installId) }
+        let address = ReaderMarkStore.addressKey(account)
+        let here = known.first { $0.addressKey == address }
+        if let here, !here.asksAgain { return .known(here) }
+        guard let username = account.username else { return here.map { .known($0) } ?? .other }
+        // The same username elsewhere (not this address itself), unless the install ids say it's
+        // another server.
+        let candidates = known.filter {
+            $0.addressKey != address && $0.username == username && !($0.installId != nil && installId != nil && $0.installId != installId)
+        }
         if let installId, let match = candidates.first(where: { $0.installId == installId }) { return .newAddress(match) }
         if let latest = candidates.first { return .maybeNewAddress(latest) }
-        return .other
+        return here.map { .known($0) } ?? .other
     }
 
     /// The identity a sign-in takes as `known`: its key, unless that's the address's own.
@@ -53,16 +66,21 @@ public enum AccountIdentity {
 
     /// Remembers the account's address with the identity it goes by there (kept when signing
     /// out elsewhere; "another server" is remembered too, so it isn't asked about again).
-    public static func note(_ account: ServerAccount, installId: String?, now: Date = Date(), _ db: Database) throws {
+    /// `answeredOther`: "Another Server" was the answer (nil: as it was).
+    public static func note(_ account: ServerAccount, installId: String?, answeredOther: Bool? = nil, now: Date = Date(), _ db: Database) throws {
         let address = ReaderMarkStore.addressKey(account)
         let known = try KnownAccount.fetchOne(db, key: ["kind": account.kind.rawValue, "addressKey": address])
-        try KnownAccount(kind: account.kind, addressKey: address, identityKey: ReaderMarkStore.accountKey(account), baseURL: account.baseURL,
-                         username: account.username, installId: installId ?? known?.installId, updatedAt: now).save(db)
+        let identity = ReaderMarkStore.accountKey(account)
+        try KnownAccount(kind: account.kind, addressKey: address, identityKey: identity, baseURL: account.baseURL,
+                         username: account.username, installId: installId ?? known?.installId, updatedAt: now,
+                         answeredOther: answeredOther ?? (identity == address && known?.answeredOther == true),
+                         signedOutAt: nil).save(db)
     }
 
-    /// Forgets the account's address (signing out there): signing in there again asks again.
-    static func forget(_ account: ServerAccount, _ db: Database) throws {
-        _ = try KnownAccount.deleteOne(db, key: ["kind": account.kind.rawValue, "addressKey": ReaderMarkStore.addressKey(account)])
+    /// Signing out at the account's address: kept, marked so its answer is asked again there.
+    static func signedOut(_ account: ServerAccount, now: Date = Date(), _ db: Database) throws {
+        try db.execute(sql: "UPDATE knownAccount SET signedOutAt = ? WHERE kind = ? AND addressKey = ?",
+                       arguments: [now, account.kind.rawValue, ReaderMarkStore.addressKey(account)])
     }
 
     /// Before the first sign-in after updating (signed out then): the account the stored rows

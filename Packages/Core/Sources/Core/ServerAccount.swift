@@ -67,15 +67,18 @@ public struct AccountStore: Sendable {
     }
 
     public func save(_ account: ServerAccount) throws {
-        try save(account, installId: nil)
+        try save(account, installId: nil, answeredOther: nil)
     }
 
     /// Saves the account and remembers it as the last of its kind (`KnownAccount`; not a demo
     /// account, so trying the demo doesn't make the own server's next new address unknown).
-    public func save(_ account: ServerAccount, installId: String?) throws {
+    /// `answeredOther`: "Another Server" was the answer (nil: as it was).
+    public func save(_ account: ServerAccount, installId: String?, answeredOther: Bool? = nil) throws {
         try database(for: account.kind).writer.write { db in
             try account.save(db)
-            if account.kind != .anki, !account.isDemo { try AccountIdentity.note(account, installId: installId, db) }
+            if account.kind != .anki, !account.isDemo {
+                try AccountIdentity.note(account, installId: installId, answeredOther: answeredOther, db)
+            }
         }
     }
 
@@ -84,12 +87,11 @@ public struct AccountStore: Sendable {
         try database(for: account.kind).reader.read { try AccountIdentity.change(to: account, installId: installId, $0) }
     }
 
-    /// Signs out: the account goes, and what was answered for its address ("the same server
-    /// as…" or not) is forgotten, so signing in there again asks again (the way back from a wrong
-    /// answer). Other addresses stay known.
+    /// Signs out: the account goes; its address stays known (a new address can still be the
+    /// same server), marked so that what was answered for it is asked again there.
     public func delete(_ kind: ServerKind) throws {
         try database(for: kind).writer.write { db in
-            if let account = try ServerAccount.fetchOne(db, key: kind.rawValue) { try AccountIdentity.forget(account, db) }
+            if let account = try ServerAccount.fetchOne(db, key: kind.rawValue) { try AccountIdentity.signedOut(account, db) }
             _ = try ServerAccount.deleteOne(db, key: kind.rawValue)
         }
     }

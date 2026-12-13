@@ -63,23 +63,26 @@ open class ServerSettingsModel {
         // The same server at a new address (a LAN name and a public one) keeps the account key
         // it had, so what's stored and waiting under it stays its own. Asked first, when only
         // the username says so: nothing is written until it's answered.
+        var answeredOther: Bool?
         if kind != .anki, !account.isDemo {
             switch try environment.accounts.change(to: account, installId: installId) {
             case .known(let known), .newAddress(let known):
                 account.identityKey = AccountIdentity.identity(of: account, as: known)
             case .maybeNewAddress(let known):
                 switch await askSameServer(old: known.baseURL, new: account.baseURL) {
-                case .same: account.identityKey = AccountIdentity.identity(of: account, as: known)
-                case .other: break
+                case .same:
+                    account.identityKey = AccountIdentity.identity(of: account, as: known)
+                    answeredOther = false
+                case .other: answeredOther = true
                 case .cancel: throw SignInCancelled()
                 }
-            case .first, .other: break
+            case .first, .other: answeredOther = false
             }
         }
         for (key, value) in secrets {
             try environment.secrets.setSecret(value, for: key)
         }
-        try environment.accounts.save(account, installId: installId)
+        try environment.accounts.save(account, installId: installId, answeredOther: answeredOther)
         // Signed in (again): what waited for this server goes now, not after its backoff.
         environment.syncNow(retryWaiting: true)
     }

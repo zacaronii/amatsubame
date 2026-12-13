@@ -19,6 +19,7 @@ import Testing
     func signIn(_ accounts: AccountStore, _ url: String, _ user: String, installId: String? = nil, demo: Bool = false,
                 answer: Answer? = nil, sourceLocation: SourceLocation = #_sourceLocation) throws -> String {
         var new = account(url, user, demo: demo)
+        var answeredOther: Bool?
         if !demo {
             switch try accounts.change(to: new, installId: installId) {
             case .known(let known), .newAddress(let known):
@@ -27,11 +28,13 @@ import Testing
             case .maybeNewAddress(let known):
                 #expect(answer != nil, "asked about \(known.baseURL)", sourceLocation: sourceLocation)
                 if answer == .same { new.identityKey = AccountIdentity.identity(of: new, as: known) }
+                answeredOther = answer == .other
             case .first, .other:
                 #expect(answer == nil, "not asked", sourceLocation: sourceLocation)
+                answeredOther = false
             }
         }
-        try accounts.save(new, installId: installId)
+        try accounts.save(new, installId: installId, answeredOther: answeredOther)
         return ReaderMarkStore.accountKey(new)
     }
 
@@ -123,6 +126,62 @@ import Testing
         try accounts.delete(.kavita)
         #expect(try signIn(accounts, b, "ann", answer: .same) == keyA, "asked again after signing out at B")
         #expect(try outbox.claimDueJobs(kinds: [.kavitaProgress]).count == 1)
+    }
+
+    /// Signing out at A, then in at B: A is still known, so B is asked about, and Same Server
+    /// sends what waited under A.
+    @Test func signingOutFirstKeepsTheLink() throws {
+        let (accounts, database) = try store()
+        let outbox = OutboxStore(database: database)
+        try signIn(accounts, a, "ann")
+        _ = try outbox.enqueue(["page": 4], kind: .kavitaProgress, coalesceKey: "kavita.chapter.7")
+        try accounts.delete(.kavita)
+        #expect(try signIn(accounts, b, "ann", answer: .same) == keyA)
+        #expect(try outbox.claimDueJobs(kinds: [.kavitaProgress]).count == 1)
+    }
+
+    /// Signing out and in at the same address that goes by its own key: nothing to ask.
+    @Test func signingOutAndInAtTheSameAddress() throws {
+        let (accounts, _) = try store()
+        try signIn(accounts, a, "ann")
+        try accounts.delete(.kavita)
+        #expect(try signIn(accounts, a, "ann") == keyA)
+    }
+
+    /// B went by A's key: signed out at B and back, it's asked about A again (not about B itself),
+    /// and Cancel would leave the old answer.
+    @Test func anAnsweredAddressIsAskedAgainAfterSigningOut() throws {
+        let (accounts, database) = try store()
+        try signIn(accounts, a, "ann")
+        try signIn(accounts, b, "ann", answer: .same)
+        try accounts.delete(.kavita)
+        guard case .maybeNewAddress(let about) = try accounts.change(to: account(b, "ann"), installId: nil) else {
+            Issue.record("asked again"); return
+        }
+        #expect(about.baseURL.absoluteString == a)
+        // Cancelled: nothing saved, B still goes by A's key when answered later.
+        let row = try database.reader.read { try KnownAccount.fetchOne($0, key: ["kind": "kavita", "addressKey": ReaderMarkStore.addressKey(account(b, "ann"))]) }
+        #expect(row?.identityKey == keyA)
+        #expect(try signIn(accounts, b, "ann", answer: .same) == keyA)
+    }
+
+    /// The row seeded at the update (signed out then) works the same: a new address is asked
+    /// about it, and after signing in and out there too.
+    @Test func aSeededRowKeepsTheLink() throws {
+        let (accounts, database) = try store()
+        try database.writer.write { db in
+            try db.execute(sql: "INSERT INTO wantToRead (account, seriesId, state, updatedAt) VALUES (?, 3, 'synced', ?)", arguments: [keyA, Date()])
+            try AccountIdentity.seed(kind: .kavita, tables: ["wantToRead"], db)?.insert(db)
+        }
+        #expect(try signIn(accounts, b, "ann", answer: .same) == keyA)
+        let (fresh, freshDatabase) = try store()
+        try freshDatabase.writer.write { db in
+            try db.execute(sql: "INSERT INTO wantToRead (account, seriesId, state, updatedAt) VALUES (?, 3, 'synced', ?)", arguments: [keyA, Date()])
+            try AccountIdentity.seed(kind: .kavita, tables: ["wantToRead"], db)?.insert(db)
+        }
+        try signIn(fresh, a, "ann")
+        try fresh.delete(.kavita)
+        #expect(try signIn(fresh, b, "ann", answer: .same) == keyA)
     }
 
     /// Signed out while updating: the last account comes from the account keys stored rows carry,
