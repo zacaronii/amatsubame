@@ -30,6 +30,13 @@ public struct AudiobookshelfUpNextPayload: Codable, Equatable, Sendable {
         return (try? oldest.decodePayload(AudiobookshelfUpNextPayload.self))?.base
     }
 
+    /// The refused changes of `libraryId`'s list to drop when a new change is queued: the new
+    /// list already holds them, and sent again later, an older list would undo what came since.
+    public static func superseded(libraryId: String, jobs: [OutboxJob]) -> [Int64] {
+        let key = AudiobookshelfUpNextPayload(libraryId: libraryId, items: []).coalesceKey
+        return jobs.filter { $0.kind == .audiobookshelfUpNext && $0.coalesceKey == key && $0.state == .failed }.compactMap(\.id)
+    }
+
     /// What the playlist should hold, from what it holds now (`server`): this device's list, less
     /// what another device removed since `base`, plus what another device added (at the end), less
     /// what was removed here. Without a base, this device's list.
@@ -98,24 +105,17 @@ public struct AudiobookshelfUpNextHandler: OutboxHandler {
         }
         // Other devices' changes since the last list both sides agreed on stay (the whole list
         // would undo them). Jobs go one at a time, so that list is current whenever one runs.
+        // Once sent, the agreed list is this device's own list, not the merged one: the device
+        // doesn't hold what others added until it refreshes, and taking it as agreed would make
+        // the next change here remove it from the server.
         let wanted = payload.merged(with: playlist?.items ?? [], base: try? store.agreed(libraryId: library))
         var accepted: [UpNextItem]?
         defer { if let accepted { try? store.setAgreed(accepted, libraryId: library) } }
-        func named(_ items: [AudiobookshelfPlaylist.Item]) -> [UpNextItem] {
-            items.compactMap { item in
-                guard let episodeId = item.episodeId else { return nil }
-                let known = payload.items.first { $0.itemId == item.libraryItemId && $0.episodeId == episodeId }
-                    ?? playlist?.items.first(where: { $0 == item }).map {
-                        UpNextItem(itemId: $0.libraryItemId, episodeId: episodeId, title: $0.title ?? "", showTitle: $0.showTitle ?? "")
-                    }
-                return known ?? UpNextItem(itemId: item.libraryItemId, episodeId: episodeId, title: "", showTitle: "")
-            }
-        }
         guard let playlist else {
-            guard !wanted.isEmpty else { accepted = []; return }
+            guard !wanted.isEmpty else { accepted = payload.items; return }
             let made = try await client.createPlaylist(libraryId: library, name: Self.playlistName, items: wanted)
             try? store.setPlaylistId(made.id, libraryId: library)
-            accepted = named(wanted)
+            accepted = payload.items
             return
         }
         try? store.setPlaylistId(playlist.id, libraryId: library)
@@ -126,11 +126,11 @@ public struct AudiobookshelfUpNextHandler: OutboxHandler {
         if !removing.isEmpty {
             try await client.removeFromPlaylist(id: playlist.id, items: removing)
             // Emptied: Audiobookshelf deleted it.
-            if wanted.isEmpty { try? store.setPlaylistId(nil, libraryId: library); accepted = []; return }
+            if wanted.isEmpty { try? store.setPlaylistId(nil, libraryId: library); accepted = payload.items; return }
         }
         let after = current.filter { wanted.contains($0) } + adding
         if after != wanted { try await client.reorderPlaylist(id: playlist.id, items: wanted) }
-        accepted = named(wanted)
+        accepted = payload.items
     }
 
     static func classify(_ error: Error) -> Error {

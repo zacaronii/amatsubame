@@ -379,6 +379,14 @@ public struct OutboxStore: Sendable {
         let now = now()
         try database.writer.write { db in
             guard var job = try OutboxJob.fetchOne(db, key: id) else { throw OutboxError.jobNotFound }
+            // Kiku's Up Next sends whole lists: one refused for good while a newer list waits is
+            // dropped (sent later, its old list would undo what was added since).
+            if job.kind == .audiobookshelfUpNext, let key = job.coalesceKey,
+               try OutboxJob.filter(Column("coalesceKey") == key && Column("account") == job.account && Column("id") > id
+                                    && Column("state") == OutboxJobState.pending).fetchCount(db) > 0 {
+                try job.delete(db)
+                return
+            }
             job.attempts += 1
             job.lastError = error
             job.waitingFor = nil

@@ -141,6 +141,23 @@ struct Card: Codable, Equatable {
         #expect(try store.claimDueJobs(kinds: [.ankiNote]).map(\.job.id) == [id])
     }
 
+    /// An Up Next list refused for good while a newer one waits is dropped (sent later, it would
+    /// undo the newer one); other kinds keep a failed job for the user.
+    @Test func aRefusedUpNextListGivesWayToANewerOne() throws {
+        let old = try store.enqueue(Progress(chapterId: 1, page: 1), kind: .audiobookshelfUpNext, coalesceKey: "abs-upnext:lib")
+        _ = try store.claimDueJobs(kinds: [.audiobookshelfUpNext])
+        let newer = try store.enqueue(Progress(chapterId: 1, page: 2), kind: .audiobookshelfUpNext, coalesceKey: "abs-upnext:lib")
+        try store.markFailed(old, error: "refused")
+        #expect(try store.jobs(states: [.failed]).isEmpty)
+        #expect(try store.jobs(states: [.pending]).map(\.id) == [newer])
+
+        let card = try store.enqueue(Progress(chapterId: 2, page: 1), kind: .kavitaProgress, coalesceKey: "k")
+        _ = try store.claimDueJobs(kinds: [.kavitaProgress])
+        try store.enqueue(Progress(chapterId: 2, page: 2), kind: .kavitaProgress, coalesceKey: "k")
+        try store.markFailed(card, error: "refused")
+        #expect(try store.jobs(states: [.failed]).map(\.id) == [card])
+    }
+
     @Test func claimOnlyReturnsRequestedKinds() throws {
         try store.enqueue(Card(expression: "a"), kind: .ankiNote)
         try store.enqueue(Progress(chapterId: 1, page: 1), kind: .kavitaProgress, coalesceKey: "k")

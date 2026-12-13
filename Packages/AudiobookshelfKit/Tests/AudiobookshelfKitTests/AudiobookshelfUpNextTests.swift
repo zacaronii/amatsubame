@@ -173,6 +173,34 @@ import Testing
         #expect(server.items(id) == ["z", "x", "y"])
     }
 
+    /// Device 2 adds e2; device 1 adds e1 (the server then has both, device 1's list only e1),
+    /// then e3 before a refresh: e2 stays. The agreed list after a send is the device's own.
+    @Test func whatAnotherDeviceAddedSurvivesTheNextChangeHere() async throws {
+        let (server, one, _) = try setUp()
+        let secrets = InMemorySecretStore()
+        try secrets.setSecret("tok", for: .audiobookshelfToken)
+        let client = AudiobookshelfClient(baseURL: base, tokens: AudiobookshelfTokens(secrets: secrets),
+                                          http: HTTPClient(transport: StubTransport { try server.handle($0) }))
+        let two = AudiobookshelfUpNextHandler(store: UpNextStore(database: try AppDatabase.inMemory()), makeClient: { client })
+        try await send(two, ["e2"], base: [])
+        try await send(one, ["e1"], base: [])
+        try await send(one, ["e1", "e3"], base: ["e1"])
+        let id = try #require(server.playlists.withLock { $0.keys.first })
+        #expect(Set(server.items(id) ?? []) == ["e1", "e2", "e3"])
+    }
+
+    /// Add a (refused), add b: the refused change goes when b is queued, so it can't be sent
+    /// later with its older list and take b out.
+    @Test func aRefusedChangeIsDroppedWhenANewOneIsQueued() throws {
+        func job(_ id: Int64, _ state: OutboxJobState, library: String = "lib") throws -> OutboxJob {
+            let payload = AudiobookshelfUpNextPayload(libraryId: library, items: [item("a")], base: [])
+            return OutboxJob(id: id, kind: .audiobookshelfUpNext, coalesceKey: payload.coalesceKey, payload: try JSONEncoder().encode(payload),
+                             state: state, attempts: 1, lastError: nil, nextAttemptAt: date, createdAt: date, updatedAt: date)
+        }
+        let jobs = [try job(1, .failed), try job(2, .pending), try job(3, .failed, library: "other")]
+        #expect(AudiobookshelfUpNextPayload.superseded(libraryId: "lib", jobs: jobs) == [1])
+    }
+
     @Test func aQueueChangedOnlyHereIsTheList() async throws {
         let (server, handler, store) = try setUp()
         try await send(handler, ["a", "b"])

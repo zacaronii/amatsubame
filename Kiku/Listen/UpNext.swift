@@ -132,6 +132,11 @@ extension KikuEnvironment {
         let base = AudiobookshelfUpNextPayload.base(libraryId: libraryId,
                                                     jobs: (try? common.outbox.jobs(states: [.pending, .inFlight, .failed])) ?? [],
                                                     current: upNext[libraryId] ?? [])
+        // A refused change of this list goes: this list already holds it, and sent again later,
+        // its older list would undo what was added since.
+        for id in AudiobookshelfUpNextPayload.superseded(libraryId: libraryId, jobs: (try? common.outbox.jobs(states: [.failed])) ?? []) {
+            _ = try? common.outbox.cancel(id)
+        }
         reloadUpNext()
         let payload = AudiobookshelfUpNextPayload(libraryId: libraryId, items: list, base: base)
         try? common.outbox.enqueue(payload, kind: .audiobookshelfUpNext, coalesceKey: payload.coalesceKey)

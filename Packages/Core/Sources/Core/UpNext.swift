@@ -110,7 +110,8 @@ public struct UpNextStore: Sendable {
         }
     }
 
-    /// The last list this device and the server agreed on (taken from it, or sent and accepted),
+    /// The last list this device and the server agreed on (taken from it, or this device's own
+    /// list once a send of it was accepted),
     /// the base a change is merged from. Nil before the first.
     public func agreed(libraryId: String) throws -> [UpNextItem]? {
         try database.reader.read { db in
