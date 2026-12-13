@@ -46,12 +46,17 @@ public final class DictionaryLibrary: Sendable {
     public let scanner = WordScanner()
     /// hoshidicts' low-memory import mode; slower but safer on phones.
     let lowMemoryImport: Bool
+    /// False over a stand-in database (the real one couldn't be opened): nothing in the folder
+    /// is removed as unused then.
+    let cleansUp: Bool
 
-    public init(database: AppDatabase, directory: URL, engine: DictionaryEngine = DictionaryEngine(), lowMemoryImport: Bool = false) {
+    public init(database: AppDatabase, directory: URL, engine: DictionaryEngine = DictionaryEngine(), lowMemoryImport: Bool = false,
+                cleansUp: Bool = true) {
         self.database = database
         self.directory = directory
         self.engine = engine
         self.lowMemoryImport = lowMemoryImport
+        self.cleansUp = cleansUp
     }
 
     public func folder(for record: DictionaryRecord) -> URL {
@@ -258,10 +263,12 @@ public final class DictionaryLibrary: Sendable {
     /// Leftovers of imports that never finished (the process was stopped mid-import), and
     /// folders no dictionary uses (an update stopped before its old folder was removed).
     /// Only ones untouched for an hour, as another app sharing the folder may be installing.
+    /// Nothing when the dictionaries can't be read: every folder would look unused.
     public func removeUnfinishedImports(olderThan age: TimeInterval = 3600) {
+        guard cleansUp, let records = try? dictionaries() else { return }
         let fileManager = FileManager.default
         let names = (try? fileManager.contentsOfDirectory(atPath: directory.path(percentEncoded: false))) ?? []
-        let used = Set((try? dictionaries())?.map(\.folderName) ?? [])
+        let used = Set(records.map(\.folderName))
         for name in names where name.hasPrefix(".import-") || !name.hasPrefix(".") && !used.contains(name) {
             let url = directory.appending(path: name)
             let modified = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast

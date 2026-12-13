@@ -21,6 +21,19 @@ struct RecordingHandler: OutboxHandler {
         )
     }
 
+    /// After a startup error the environment runs over a stand-in database: the dictionaries'
+    /// folders must not be taken for leftovers.
+    @Test func aStartupErrorLeavesTheDictionariesAlone() throws {
+        let temp = FileManager.default.temporaryDirectory.appending(path: "common-\(UUID().uuidString)")
+        let folder = temp.appending(path: "Dictionaries/some-dictionary")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let common = CommonEnvironment(database: try AppDatabase.inMemory(), secrets: InMemorySecretStore(),
+                                       mediaDirectory: temp.appending(path: "Media"), dictionaryDirectory: temp.appending(path: "Dictionaries"),
+                                       startupError: "Couldn't open the database")
+        common.dictionaries.removeUnfinishedImports(olderThan: 0)
+        #expect(FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)))
+    }
+
     @Test func appHandlersAndCardsAreRegistered() async throws {
         let common = try environment(sendsCards: true, handlers: [RecordingHandler()])
         try common.outbox.enqueue(Data("{}".utf8), kind: .kavitaProgress)
