@@ -52,6 +52,9 @@ public final class CommonEnvironment {
 
     /// Set when the on-disk database couldn't be opened and the app fell back to memory.
     public let startupError: String?
+    /// The shared setup (App Group) is there but couldn't be opened: this app runs on its own
+    /// setup, and Settings says so.
+    public private(set) var sharedSetupProblem: String?
     public private(set) var outboxSummary = OutboxSummary.empty
     public private(set) var serverAccounts: [ServerKind: ServerAccount] = [:]
     /// The saved accounts have been read (until then `serverAccounts` is empty, not unset).
@@ -103,7 +106,16 @@ public final class CommonEnvironment {
         var setupDatabase = database, setupDictionaries = dictionaryDirectory
         var routedSecrets: any SecretStore = secrets
         var sharedAccountsDatabase: AppDatabase?
-        if let sharedSetup, let sharedDatabase = try? sharedSetup.openDatabase() {
+        var sharedDatabase: AppDatabase?
+        if let sharedSetup {
+            do {
+                sharedDatabase = try sharedSetup.openDatabase()
+            } catch {
+                // Shown in Settings: the app works on its own setup meanwhile.
+                sharedSetupProblem = "Couldn't open the shared setup: \(error.localizedDescription). This app uses its own setup for now."
+            }
+        }
+        if let sharedSetup, let sharedDatabase {
             let sharedSecrets = sharedSecrets
                 ?? KeychainSecretStore(service: SetupTestData.sharedKeychainService, accessGroup: SharedSetup.groupIdentifier)
             let sharing = SetupSharing(shared: sharedSetup, sharedDatabase: sharedDatabase, own: (database, dictionaryDirectory),

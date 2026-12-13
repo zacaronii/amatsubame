@@ -21,6 +21,20 @@ struct RecordingHandler: OutboxHandler {
         )
     }
 
+    /// The shared setup is there but can't be opened: the app runs on its own setup and says so.
+    @Test func aSharedSetupThatCantOpenIsShown() throws {
+        let temp = FileManager.default.temporaryDirectory.appending(path: "common-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        // A file where the setup's folder should be.
+        let blocked = temp.appending(path: "Shared")
+        try Data().write(to: blocked)
+        let common = CommonEnvironment(database: try AppDatabase.inMemory(), secrets: InMemorySecretStore(),
+                                       mediaDirectory: temp.appending(path: "Media"), dictionaryDirectory: temp.appending(path: "Dictionaries"),
+                                       sharedSetup: SharedSetup(root: blocked))
+        #expect(common.sharedSetupProblem?.hasPrefix("Couldn't open the shared setup") == true)
+        #expect(common.setupMode == nil)
+    }
+
     @Test func appHandlersAndCardsAreRegistered() async throws {
         let common = try environment(sendsCards: true, handlers: [RecordingHandler()])
         try common.outbox.enqueue(Data("{}".utf8), kind: .kavitaProgress)
