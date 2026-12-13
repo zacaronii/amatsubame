@@ -92,11 +92,23 @@ final class VolumeDownloader {
         wake = continuation
         continuation.yield()
         for await _ in signals {
-            while let next = try? store.nextQueued(kind: .kavitaChapter) {
+            // Downloads that came back still queued without a connection problem (their state
+            // couldn't be saved): passed over until the next wake, not taken again at once.
+            var unmoved: Set<Int64> = []
+            while let next = nextQueued(passingOver: unmoved), let id = next.id {
                 await tagged { await process(next) }
-                if connectionTrouble { await waitToRetry() }
+                if connectionTrouble {
+                    await waitToRetry()
+                } else if (try? store.download(id: id))??.state == .queued {
+                    unmoved.insert(id)
+                }
             }
         }
+    }
+
+    private func nextQueued(passingOver ids: Set<Int64>) -> DownloadRecord? {
+        guard !ids.isEmpty else { return try? store.nextQueued(kind: .kavitaChapter) }
+        return (try? store.all(kind: .kavitaChapter))?.first { $0.state == .queued && $0.id.map(ids.contains) == false }
     }
 
     /// After a connection problem: try again when the device comes back online, when the
@@ -150,12 +162,15 @@ final class VolumeDownloader {
 
     /// Removes the volume from the device (pages or book) and forgets the download.
     func delete(_ record: DownloadRecord) async {
-        guard let id = record.id, let chapterId = Int(record.itemKey) else { return }
+        guard let id = record.id else { return }
         stopped.insert(id)
-        if Self.extra(record)?.isEpub == true {
-            await books.remove(chapterId: chapterId)
-        } else {
-            try? pageCache.remove(chapterId: chapterId)
+        // Without its details (or chapter number) a download can't say whether it's a book or a
+        // manga: both are cleared. Without a chapter number there's nothing on the device to clear,
+        // but the row still goes, as its error message says to delete it.
+        if let chapterId = Int(record.itemKey) {
+            let extra = Self.extra(record)
+            if extra?.isEpub != false { await books.remove(chapterId: chapterId) }
+            if extra?.isEpub != true { try? pageCache.remove(chapterId: chapterId) }
         }
         try? store.remove(id)
     }
@@ -189,7 +204,11 @@ final class VolumeDownloader {
     }
 
     private func process(_ record: DownloadRecord) async {
-        guard let id = record.id, let chapterId = Int(record.itemKey), let extra = Self.extra(record) else { return }
+        guard let id = record.id else { return }
+        guard let chapterId = Int(record.itemKey), let extra = Self.extra(record) else {
+            try? store.setState(id, .failed, error: "This download\u{2019}s details are missing. Delete it and download it again.")
+            return
+        }
         stopped.remove(id)
         // Wait for a network the user allows (Wi-Fi unless cellular is on).
         while !reachability.isOnline || (reachability.isExpensive && !DownloadSettings.load(database).allowsCellular) {
@@ -232,10 +251,14 @@ final class VolumeDownloader {
     /// Every page and the page sizes, pinned so the cache never evicts them.
     private func downloadPages(id: Int64, chapterId: Int, count: Int) async throws {
         _ = try await pages.dimensions(chapterId: chapterId)
+        // Paused or deleted during each fetch: nothing pinned after it. A deleted volume's pages
+        // were removed; pinning the one that came in meanwhile would keep it for good, in no list.
+        if stopped.contains(id) { return }
         try pageCache.setPinned(chapterId: chapterId, true)
         for page in 0..<count {
             if stopped.contains(id) { return }
             _ = try await pages.pageData(chapterId: chapterId, page: page)
+            if stopped.contains(id) { return }
             // Pin as we go, so a long volume can't push its own first pages out.
             try pageCache.setPinned(chapterId: chapterId, true)
             let bytes = Int64(try pageCache.bytes(chapterId: chapterId))

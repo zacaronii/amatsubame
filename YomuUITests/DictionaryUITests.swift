@@ -40,7 +40,8 @@ final class DictionaryUITests: XCTestCase {
         let results = app.webViews.firstMatch
         XCTAssertTrue(results.waitForExistence(timeout: 20))
         // iOS 27's WebKit reads the whole trace ("causative « potential or passive « …") as one text.
-        XCTAssertTrue(results.staticTexts.matching(NSPredicate(format: "label CONTAINS 'causative'")).firstMatch.waitForExistence(timeout: 20),
+        // Long: on CI's slow runners the results page has taken over 20 s to render (it passed on retry).
+        XCTAssertTrue(results.staticTexts.matching(NSPredicate(format: "label CONTAINS 'causative'")).firstMatch.waitForExistence(timeout: 45),
                       "deinflection trace shown")
         XCTAssertTrue(results.staticTexts.matching(NSPredicate(format: "label CONTAINS 'べる'")).firstMatch.exists, "headword 食べる shown")
         XCTAssertTrue(results.staticTexts["[2]"].exists, "pitch accent shown")
