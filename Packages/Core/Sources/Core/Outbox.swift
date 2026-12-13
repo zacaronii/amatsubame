@@ -189,6 +189,11 @@ public struct OutboxStore: Sendable {
     public static let minimumWait: TimeInterval = 1
 
     /// Delay before the next attempt after `attempts` failures: 30s, 60s, 120s… capped at 6h.
+    /// How long a job can be in flight before it's taken for one a process left behind (it
+    /// ended mid-send). Hiku and its extension share an outbox: until then, the other process
+    /// may still be sending it.
+    public static let staleInFlight: TimeInterval = 5 * 60
+
     public static func backoff(afterAttempts attempts: Int) -> TimeInterval {
         let exponent = Double(max(attempts - 1, 0))
         return min(30 * pow(2, exponent), maxBackoff)
@@ -270,8 +275,10 @@ public struct OutboxStore: Sendable {
         let now = now()
         return try database.writer.write { db in
             // A job of another account is held and passed over: it doesn't stop this account's.
+            let stale = now.addingTimeInterval(-Self.staleInFlight)
             let jobs = try OutboxJob
-                .filter(Column("state") == OutboxJobState.pending)
+                .filter(Column("state") == OutboxJobState.pending
+                    || (Column("state") == OutboxJobState.inFlight && Column("updatedAt") < stale))
                 .filter(Column("nextAttemptAt") <= now)
                 .filter(kinds.map(\.rawValue).contains(Column("kind")))
                 .order(Column("createdAt"), Column("id"))
@@ -350,6 +357,8 @@ public struct OutboxStore: Sendable {
         let now = now()
         try database.writer.write { db in
             guard var job = try OutboxJob.fetchOne(db, key: id) else { throw OutboxError.jobNotFound }
+            // Taken back by another process (and maybe sent) since: not this send's to change.
+            guard job.state == .inFlight else { return }
             job.attempts += 1
             job.lastError = error
             job.waitingFor = nil
@@ -367,6 +376,8 @@ public struct OutboxStore: Sendable {
         let now = now()
         try database.writer.write { db in
             guard var job = try OutboxJob.fetchOne(db, key: id) else { throw OutboxError.jobNotFound }
+            // Taken back by another process (and maybe sent) since: not this send's to change.
+            guard job.state == .inFlight else { return }
             job.waitingFor = reason
             job.updatedAt = now
             job.nextAttemptAt = now.addingTimeInterval(delay)
@@ -379,6 +390,8 @@ public struct OutboxStore: Sendable {
         let now = now()
         try database.writer.write { db in
             guard var job = try OutboxJob.fetchOne(db, key: id) else { throw OutboxError.jobNotFound }
+            // Taken back by another process (and maybe sent) since: not this send's to change.
+            guard job.state == .inFlight else { return }
             job.attempts += 1
             job.lastError = error
             job.waitingFor = nil
@@ -463,9 +476,10 @@ public struct OutboxStore: Sendable {
     /// Crash recovery: anything left in flight from a previous run goes back to pending.
     @discardableResult
     public func resetInFlight() throws -> Int {
-        try database.writer.write { db in
+        let stale = now().addingTimeInterval(-Self.staleInFlight)
+        return try database.writer.write { db in
             var count = 0
-            for var job in try OutboxJob.filter(Column("state") == OutboxJobState.inFlight).fetchAll(db) {
+            for var job in try OutboxJob.filter(Column("state") == OutboxJobState.inFlight && Column("updatedAt") < stale).fetchAll(db) {
                 try returnToPending(&job, db)
                 count += 1
             }

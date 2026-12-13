@@ -132,13 +132,43 @@ struct Card: Codable, Equatable {
         #expect(try store.claimDueJobs(kinds: [.ankiNote]).map(\.job.id) == [id])
     }
 
-    @Test func inFlightJobsResetOnLaunch() throws {
+    /// A job left in flight by a process that ended goes back to the queue at launch, but
+    /// only once it's been in flight a while: Hiku and its extension share an outbox, and the
+    /// other one may be sending it right now.
+    @Test func inFlightJobsResetOnLaunchOnceStale() throws {
         let id = try store.enqueue(Card(expression: "a"), kind: .ankiNote)
         _ = try store.claimDueJobs(kinds: [.ankiNote])
         #expect(try store.claimDueJobs(kinds: [.ankiNote]).isEmpty)
 
+        clock.advance(60)
+        #expect(try store.resetInFlight() == 0, "another process may be sending it")
+        #expect(try store.claimDueJobs(kinds: [.ankiNote]).isEmpty)
+        clock.advance(OutboxStore.staleInFlight)
         #expect(try store.resetInFlight() == 1)
         #expect(try store.claimDueJobs(kinds: [.ankiNote]).map(\.job.id) == [id])
+    }
+
+    /// A stale job is claimed again without waiting for a launch.
+    @Test func aStaleInFlightJobIsClaimedAgain() throws {
+        let id = try store.enqueue(Card(expression: "a"), kind: .ankiNote)
+        _ = try store.claimDueJobs(kinds: [.ankiNote])
+        clock.advance(OutboxStore.staleInFlight + 1)
+        #expect(try store.claimDueJobs(kinds: [.ankiNote]).map(\.job.id) == [id])
+    }
+
+    /// The outcome of a send only lands on a job still in flight: once another process has
+    /// taken it back (and maybe sent it), a late failure or retry doesn't touch it.
+    @Test func aLateOutcomeDoesntTouchAJobTakenBack() throws {
+        let id = try store.enqueue(Card(expression: "a"), kind: .ankiNote)
+        _ = try store.claimDueJobs(kinds: [.ankiNote])
+        clock.advance(OutboxStore.staleInFlight + 1)
+        _ = try store.claimDueJobs(kinds: [.ankiNote])
+        try store.markSent(id)
+        try store.markFailed(id, error: "Already in Anki.")
+        try store.markRetry(id, error: "timed out")
+        try store.markWaiting(id, for: "later", after: 60)
+        let job = try #require(try store.jobs(states: [.sent, .failed, .pending]).first { $0.id == id })
+        #expect(job.state == .sent && job.lastError == nil)
     }
 
     @Test func claimOnlyReturnsRequestedKinds() throws {
