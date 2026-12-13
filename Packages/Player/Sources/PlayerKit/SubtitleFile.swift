@@ -73,12 +73,13 @@ public enum SubtitleFile {
     }
 
     static func srtTime(_ seconds: Double) -> String {
-        let millis = Int((max(seconds, 0) * 1000).rounded())
+        // NaN slips through max(_, 0), and Int() of it (or of infinity) stops the app.
+        let millis = Int(((seconds.isFinite ? min(max(seconds, 0), 360_000_000) : 0) * 1000).rounded())
         return String(format: "%02d:%02d:%02d,%03d", millis / 3_600_000, millis / 60_000 % 60, millis / 1000 % 60, millis % 1000)
     }
 
     static func assTime(_ seconds: Double) -> String {
-        let centis = Int((max(seconds, 0) * 100).rounded())
+        let centis = Int(((seconds.isFinite ? min(max(seconds, 0), 360_000_000) : 0) * 100).rounded())
         return String(format: "%d:%02d:%02d.%02d", centis / 360_000, centis / 6000 % 60, centis / 100 % 60, centis % 100)
     }
 }
