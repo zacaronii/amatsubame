@@ -89,8 +89,12 @@ enum BookWebEvent: Equatable {
     /// the reader moved: shown, never recorded.
     case position(page: Int, pages: Int, xpath: String, vertical: Bool, characters: Int, sectionCharacters: Int, moved: Bool,
                   atEnd: Bool = false, section: Int? = nil, relaid: Bool = false)
-    /// Paging went past the start or end of the section.
-    case edge(forward: Bool)
+    /// Paging went past the start or end of the section. `section`: the spine index the page was
+    /// loaded as (nil from a page loaded without one).
+    case edge(forward: Bool, section: Int? = nil)
+    /// A turn the page didn't take (its section isn't laid out yet, or it's being replaced): a
+    /// section that never gets ready can still be left (`BookReaderModel.leaveStuckSection`).
+    case heldTurn(forward: Bool)
     /// A character was tapped: its block's text, the character's offset, and where it is.
     case tap(text: String, offset: Int, rect: CGRect)
     /// A tap that hit no text, in page coordinates.
@@ -182,6 +186,8 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
     /// Loads a section and positions it once laid out. `at` is a JS value: 'start', 'end', {xpath}, {fragment}.
     func load(_ url: URL, settings: [String: Any], at position: String) {
         pendingOpen = (settings, position, url)
+        // The page being left doesn't turn (or report an edge) while the new one loads.
+        run("window.bookReader?.hold()")
         webView.load(URLRequest(url: url))
     }
 
@@ -249,7 +255,22 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: any Error) {
         if finishWaiting(false) { return }
+        if Self.wasReplaced(error) { return }
+        failedOpening()
         onEvent(.failed(error.localizedDescription))
+    }
+
+    /// A load stopped by the next one (another section asked for meanwhile): not a failure.
+    nonisolated static func wasReplaced(_ error: any Error) -> Bool {
+        let error = error as NSError
+        return error.domain == NSURLErrorDomain && error.code == NSURLErrorCancelled
+            || error.domain == "WebKitErrorDomain" && error.code == 102   // frame load interrupted
+    }
+
+    /// A section that didn't load: the page still showing (held while it loaded) turns again.
+    private func failedOpening() {
+        pendingOpen = nil
+        run("window.bookReader?.hold(false)")
     }
 
     /// The page's process ended: a load being waited for has failed; a page shown is loaded again
@@ -263,6 +284,8 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         if finishWaiting(false) { return }
+        if Self.wasReplaced(error) { return }
+        failedOpening()
         onEvent(.failed(error.localizedDescription))
     }
 
@@ -296,8 +319,10 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
                               sectionCharacters: Int(number("total")), moved: body["moved"] as? Bool ?? false,
                               atEnd: body["atEnd"] as? Bool ?? false, section: (body["section"] as? NSNumber)?.intValue,
                               relaid: body["relaid"] as? Bool ?? false))
+        case "heldTurn":
+            onEvent(.heldTurn(forward: body["direction"] as? String == "next"))
         case "edge":
-            onEvent(.edge(forward: body["direction"] as? String == "next"))
+            onEvent(.edge(forward: body["direction"] as? String == "next", section: (body["section"] as? NSNumber)?.intValue))
         case "tap":
             guard let text = body["text"] as? String, let offset = body["offset"] as? Int else { return }
             let rect = body["rect"] as? [String: Any]
