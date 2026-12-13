@@ -121,7 +121,7 @@ final class EpisodeDownloader {
     /// is nil for one you asked for.
     func download(_ entry: EpisodeEntry, reason: DownloadReason? = nil) async {
         guard let client = makeClient() else {
-            lastError = "Sign in to Audiobookshelf to download."
+            lastError = Self.signInMessage
             return
         }
         // From the store too: `records` is empty until the saved downloads have loaded.
@@ -304,12 +304,12 @@ final class EpisodeDownloader {
         }
     }
 
-    /// A download that failed when the transfer service went away: started again on launch.
     /// A download that failed for want of a sign-in: started again on launch.
     private static func wantedSignIn(_ record: DownloadRecord) -> Bool {
         record.state == .failed && (record.error == signInMessage || record.error == AudioDownloadDelegate.signInExpiredMessage)
     }
 
+    /// A download that failed when the transfer service went away: started again on launch.
     private static func wasDisconnected(_ record: DownloadRecord) -> Bool {
         record.state == .failed
             && record.error?.range(of: AudioDownloadDelegate.disconnectedMessage, options: .caseInsensitive) != nil
