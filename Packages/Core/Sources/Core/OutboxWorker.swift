@@ -140,13 +140,13 @@ public actor OutboxWorker {
             mediaStorage.remove(files)
             report.sent += 1
         } catch let wait as OutboxWait {
-            try? store.markWaiting(id, for: wait.message, after: wait.retryAfter)
+            try? store.markWaiting(id, for: wait.message, after: wait.retryAfter, claimedAt: claimed.job.updatedAt)
             report.waiting += 1
         } catch let failure as OutboxPermanentFailure {
-            try? store.markFailed(id, error: failure.message)
+            try? store.markFailed(id, error: failure.message, claimedAt: claimed.job.updatedAt)
             report.failed += 1
         } catch {
-            try? store.markRetry(id, error: error.localizedDescription)
+            try? store.markRetry(id, error: error.localizedDescription, claimedAt: claimed.job.updatedAt)
             report.retried += 1
         }
     }

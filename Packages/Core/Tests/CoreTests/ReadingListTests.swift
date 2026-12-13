@@ -302,7 +302,6 @@ import Testing
         let t0 = Date(timeIntervalSince1970: 1_800_000_000)
         let (store, outbox, id) = try placeSetup(localAt: t0.addingTimeInterval(-600), localPage: 19)
         let job = try outbox.enqueue(Progress(chapterId: 1, page: 19), kind: .kavitaProgress, coalesceKey: "kavita.chapter.1")
-        _ = try outbox.claimDueJobs(kinds: [.kavitaProgress])
         try outbox.markFailed(job, error: "refused")
         #expect(try entry(store, id, 1).pagesRead == 3, "dates decide")
     }

@@ -132,43 +132,82 @@ struct Card: Codable, Equatable {
         #expect(try store.claimDueJobs(kinds: [.ankiNote]).map(\.job.id) == [id])
     }
 
-    /// A job left in flight by a process that ended goes back to the queue at launch, but
-    /// only once it's been in flight a while: Hiku and its extension share an outbox, and the
-    /// other one may be sending it right now.
-    @Test func inFlightJobsResetOnLaunchOnceStale() throws {
+    @Test func inFlightJobsResetOnLaunch() throws {
         let id = try store.enqueue(Card(expression: "a"), kind: .ankiNote)
         _ = try store.claimDueJobs(kinds: [.ankiNote])
         #expect(try store.claimDueJobs(kinds: [.ankiNote]).isEmpty)
 
-        clock.advance(60)
-        #expect(try store.resetInFlight() == 0, "another process may be sending it")
-        #expect(try store.claimDueJobs(kinds: [.ankiNote]).isEmpty)
-        clock.advance(OutboxStore.staleInFlight)
         #expect(try store.resetInFlight() == 1)
         #expect(try store.claimDueJobs(kinds: [.ankiNote]).map(\.job.id) == [id])
     }
 
-    /// A stale job is claimed again without waiting for a launch.
-    @Test func aStaleInFlightJobIsClaimedAgain() throws {
+    /// An outbox several processes use (Hiku and its extension).
+    func sharedStore() throws -> OutboxStore {
+        let clock = clock
+        return OutboxStore(database: try AppDatabase(DatabaseQueue(), isShared: true), now: { clock.now })
+    }
+
+    /// In a shared outbox a job left in flight goes back only once it's been in flight a while:
+    /// the other process may be sending it right now. Claiming takes it back too, without a launch.
+    @Test func aSharedOutboxTakesBackOnlyStaleJobs() throws {
+        let store = try sharedStore()
         let id = try store.enqueue(Card(expression: "a"), kind: .ankiNote)
         _ = try store.claimDueJobs(kinds: [.ankiNote])
-        clock.advance(OutboxStore.staleInFlight + 1)
+        clock.advance(60)
+        #expect(try store.resetInFlight() == 0, "another process may be sending it")
+        #expect(try store.claimDueJobs(kinds: [.ankiNote]).isEmpty)
+        clock.advance(OutboxStore.staleInFlight)
         #expect(try store.claimDueJobs(kinds: [.ankiNote]).map(\.job.id) == [id])
     }
 
-    /// The outcome of a send only lands on a job still in flight: once another process has
-    /// taken it back (and maybe sent it), a late failure or retry doesn't touch it.
-    @Test func aLateOutcomeDoesntTouchAJobTakenBack() throws {
+    /// A send cut off in another process has a time to be tried again, so the worker wakes for it.
+    @Test func aCutOffSendHasATimeToWakeFor() throws {
+        let store = try sharedStore()
+        try store.enqueue(Card(expression: "a"), kind: .ankiNote)
+        let claimed = try #require(try store.claimDueJobs(kinds: [.ankiNote]).first)
+        #expect(try store.nextAttemptDate(kinds: [.ankiNote]) == claimed.job.updatedAt.addingTimeInterval(OutboxStore.staleInFlight))
+    }
+
+    /// Taken back, an old job never overtakes a later one with its key, even one already sent:
+    /// it goes away (page 10 cut off, page 50 sent, page 10 must not follow).
+    @Test func aStaleJobDoesntOvertakeALaterOne() throws {
+        for shared in [true, false] {
+            let store = shared ? try sharedStore() : self.store
+            let old = try store.enqueue(Progress(chapterId: 1, page: 10), kind: .kavitaProgress, coalesceKey: "c1")
+            _ = try store.claimDueJobs(kinds: [.kavitaProgress])
+            clock.advance(60)
+            let later = try store.enqueue(Progress(chapterId: 1, page: 50), kind: .kavitaProgress, coalesceKey: "c1")
+            #expect(try store.claimDueJobs(kinds: [.kavitaProgress]).map(\.job.id) == [later])
+            try store.markSent(later)
+            clock.advance(OutboxStore.staleInFlight)
+            if !shared { try store.resetInFlight() }
+            #expect(try store.claimDueJobs(kinds: [.kavitaProgress]).isEmpty)
+            #expect(try store.jobs(states: [.pending, .inFlight]).allSatisfy { $0.id != old }, "shared: \(shared)")
+        }
+    }
+
+    /// A send's outcome lands only on its own claim: once the job was taken back and claimed
+    /// again (by another process), a late failure from the first doesn't touch it.
+    @Test func aLateOutcomeChangesOnlyItsOwnClaim() throws {
+        let store = try sharedStore()
+        let id = try store.enqueue(Card(expression: "a"), kind: .ankiNote)
+        let first = try #require(try store.claimDueJobs(kinds: [.ankiNote]).first)
+        clock.advance(OutboxStore.staleInFlight + 1)
+        let second = try #require(try store.claimDueJobs(kinds: [.ankiNote]).first)
+        try store.markFailed(id, error: "Already in Anki.", claimedAt: first.job.updatedAt)
+        try store.markWaiting(id, for: "later", after: 60, claimedAt: first.job.updatedAt)
+        #expect(try store.jobs(states: [.inFlight]).map(\.id) == [id], "the second claim is still sending it")
+        try store.markRetry(id, error: "timed out", claimedAt: second.job.updatedAt)
+        #expect(try store.jobs(states: [.pending]).first { $0.id == id }?.lastError == "timed out")
+    }
+
+    /// The clock set back: a claim "in the future" is taken back, not waited out.
+    @Test func aClockSetBackDoesntStrandAJob() throws {
+        let store = try sharedStore()
         let id = try store.enqueue(Card(expression: "a"), kind: .ankiNote)
         _ = try store.claimDueJobs(kinds: [.ankiNote])
-        clock.advance(OutboxStore.staleInFlight + 1)
-        _ = try store.claimDueJobs(kinds: [.ankiNote])
-        try store.markSent(id)
-        try store.markFailed(id, error: "Already in Anki.")
-        try store.markRetry(id, error: "timed out")
-        try store.markWaiting(id, for: "later", after: 60)
-        let job = try #require(try store.jobs(states: [.sent, .failed, .pending]).first { $0.id == id })
-        #expect(job.state == .sent && job.lastError == nil)
+        clock.advance(-3600)
+        #expect(try store.claimDueJobs(kinds: [.ankiNote]).map(\.job.id) == [id])
     }
 
     @Test func claimOnlyReturnsRequestedKinds() throws {

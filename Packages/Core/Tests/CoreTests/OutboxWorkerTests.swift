@@ -209,15 +209,12 @@ struct HangingHandler: OutboxHandler {
     }
 
     @Test func recoverResetsInFlight() async throws {
-        let clock = TestClock()
-        let store = OutboxStore(database: try AppDatabase.inMemory(), now: { clock.now })
         try store.enqueue(Card(expression: "a"), kind: .ankiNote)
         _ = try store.claimDueJobs(kinds: [.ankiNote])
         let handler = RecordingHandler(kind: .ankiNote) { _ in }
         let worker = OutboxWorker(store: store, mediaStorage: media, handlers: [handler])
 
-        #expect(await worker.drain().sent == 0, "another process may be sending it")
-        clock.advance(OutboxStore.staleInFlight + 1)
+        #expect(await worker.drain().sent == 0)
         try await worker.recover()
         #expect(await worker.drain().sent == 1)
     }
