@@ -1,3 +1,4 @@
+import Core
 import Foundation
 @testable import Readers
 import Testing
@@ -28,6 +29,39 @@ import WebKit
         var events: [BookWebEvent] = []
         controller.onEvent = { events.append($0) }
         controller.webViewWebContentProcessDidTerminate(controller.webView)
-        #expect(events == [.processEnded])
+        #expect(events == [.processEnded(opening: nil)])
+    }
+
+    /// Mid-load (paging back into a section, opening at its end): the place it was to open at
+    /// comes with the report, not the last section's.
+    @Test func midLoadThePlaceItWasToOpenAtComesAlong() throws {
+        let (controller, url) = try controller()
+        var events: [BookWebEvent] = []
+        controller.onEvent = { events.append($0) }
+        controller.load(url, settings: [:], at: "'end'")
+        controller.webViewWebContentProcessDidTerminate(controller.webView)
+        #expect(events == [.processEnded(opening: "'end'")])
+    }
+
+    /// A section that keeps ending the page isn't loaded again and again: the second end within
+    /// 30 s stops, with Retry; the facing page likewise; another section, or later, goes on.
+    @Test func aSectionThatKeepsEndingItStops() throws {
+        let database = try AppDatabase.inMemory()
+        let chapter = ReaderChapter(chapterId: 359, volumeId: 359, seriesId: 34, libraryId: 4, pages: 3, title: "1", seriesTitle: "そら")
+        let model = BookReaderModel(
+            chapter: chapter, nextChapter: nil,
+            repository: BookRepository(directory: FileManager.default.temporaryDirectory.appending(path: UUID().uuidString)) { _ in Data() },
+            settingsStore: BookReaderSettingsStore(database: database), progressStore: ReadingProgressStore(database: database),
+            outbox: OutboxStore(database: database), lookup: nil, serverProgress: { _ in throw URLError(.notConnectedToInternet) }, syncNow: {}
+        )
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        #expect(model.noteProcessEnd(companion: false, now: start))
+        #expect(!model.noteProcessEnd(companion: false, now: start.addingTimeInterval(10)), "again within 30 s: stop")
+        #expect(model.noteProcessEnd(companion: false, now: start.addingTimeInterval(60)), "later: goes on")
+        #expect(model.noteProcessEnd(companion: true, now: start.addingTimeInterval(61)), "the facing page counts its own")
+        model.handle(.processEnded(opening: nil))
+        model.handle(.processEnded(opening: nil))
+        model.handle(.processEnded(opening: nil))
+        guard case .failed = model.state else { Issue.record("stopped with a message: \(model.state)"); return }
     }
 }
