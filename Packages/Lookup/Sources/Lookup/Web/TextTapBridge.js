@@ -12,10 +12,20 @@
   // a site's own elements), so a tap's block is the nearest element that isn't inline; the
   // apps' own pages (the popup, Yomu's books) keep the list above.
   const inlineDisplay = /^(inline|contents|ruby)/;
+  // Inline tags that styling turns into boxes (floated, or in a flex or grid row): the
+  // sentence runs on past them.
+  const inlineTags = new Set(['SPAN', 'B', 'STRONG', 'EM', 'I', 'A', 'MARK', 'SMALL', 'FONT', 'RUBY']);
+  function boxedInline(element, style) {
+    if (!inlineTags.has(element.tagName)) return false;
+    if (style.float !== 'none') return true;
+    const parent = element.parentElement && getComputedStyle(element.parentElement).display;
+    return /(^|-)(flex|grid)$/.test(parent ?? '');
+  }
   function blockOf(node) {
     if (!window.lookupBridgePost) return node.parentElement.closest(blockSelector) ?? document.body;
     for (let element = node.parentElement; element && element !== document.body; element = element.parentElement) {
-      if (!inlineDisplay.test(getComputedStyle(element).display)) return element;
+      const style = getComputedStyle(element);
+      if (!inlineDisplay.test(style.display) && !boxedInline(element, style)) return element;
     }
     return document.body;
   }

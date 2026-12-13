@@ -91,5 +91,35 @@ import WebKit
         try await Task.sleep(for: .milliseconds(350))
         #expect((try await view.evaluateJavaScript("window.posted") as? [Any])?.isEmpty == true)
     }
+
+    /// What a tap on the character `index` of `#t`'s first text sends, on a web page with `body`.
+    func sentence(_ body: String, character index: Int = 0) async throws -> String? {
+        let loaded = Loaded()
+        let html = """
+            <html><head><meta charset="utf-8"><style>body { margin: 0; font: 40px/60px sans-serif; }</style></head>
+            <body>\(body)<script>window.posted = []; window.lookupBridgePost = (message) => window.posted.push(message);</script>
+            <script>\(LookupPage.tapBridgeScript)</script></body></html>
+            """
+        let view = WKWebView(frame: CGRect(x: 0, y: 0, width: 600, height: 400))
+        view.navigationDelegate = loaded
+        view.loadHTMLString(html, baseURL: nil)
+        while !loaded.done { try await Task.sleep(for: .milliseconds(20)) }
+        _ = try await view.evaluateJavaScript("""
+            (() => { const r = document.createRange(); const t = document.getElementById('t').firstChild;
+              r.setStart(t, \(index)); r.setEnd(t, \(index) + 1); const b = r.getBoundingClientRect();
+              window.lookupBridge.tapAt(b.left + b.width / 2, b.top + b.height / 2); return true; })()
+            """)
+        return (try await view.evaluateJavaScript("window.posted") as? [[String: Any]])?.first?["text"] as? String
+    }
+
+    /// Styling makes a floated word, or a word in a flex or grid row, a box of its own; the
+    /// sentence still runs on past it.
+    @Test func floatedAndFlexWordsStayInTheirSentence() async throws {
+        #expect(try await sentence(#"<p><span id="t" style="float:left">食</span>べるのが好き。</p>"#) == "食べるのが好き。")
+        #expect(try await sentence(#"<div style="display:flex">私は<b id="t">食</b>べる。</div>"#) == "私は食べる。")
+        #expect(try await sentence(#"<p style="display:flex"><span id="t">私は食</span><span>べる。</span></p>"#, character: 2) == "私は食べる。")
+        // A real box in a flex row is still its own.
+        #expect(try await sentence(#"<div style="display:flex"><div id="t">左の箱</div><div>右の箱</div></div>"#) == "左の箱")
+    }
 }
 #endif
