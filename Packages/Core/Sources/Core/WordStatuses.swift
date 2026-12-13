@@ -103,6 +103,15 @@ public struct WordStatusStore: Sendable {
         }
     }
 
+    /// Settings ▸ Hachidori was saved. Turned on, or pointed at another host while on: everything
+    /// marked here goes to it, joining what it has (otherwise the new host's list, maybe empty,
+    /// would take the place of the marks already sent to the old one). Turned off: nothing waits.
+    public func hostSettingsChanged(from old: HachidoriSettings, to new: HachidoriSettings) throws {
+        func host(_ settings: HachidoriSettings) -> String { settings.address.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+        if new.enabled, !old.enabled || host(old) != host(new) { try sendAllToHost() }
+        if !new.enabled, old.enabled { try forgetHost() }
+    }
+
     /// Hachidori was turned on: everything marked here goes to it, joining what it has.
     public func sendAllToHost() throws {
         try database.writer.write { db in
