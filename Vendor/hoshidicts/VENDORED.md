@@ -49,6 +49,11 @@ instead), `external/kanji-processor` (TypeScript tooling).
    entry declaring more than 1032 times its compressed size (deflate's limit), before anything is
    allocated for it: the reader allocated the declared size first, so a small hostile zip could
    ask for gigabytes. Not upstream as of `2b6a697` (the fork's `main`, 2026-12-01).
+5. `src/importer.cpp` declares the worker pool after the vectors and files its tasks use, so a write
+   that throws (a full disk) waits for the tasks before freeing what they read; and it closes every
+   file it writes (`blobs.bin`, `index.json`, `dict.zstd`, the scan index, media, the format marker)
+   explicitly, so an error writing the last bytes fails the import instead of being ignored in a
+   destructor. Not upstream as of `2b6a697`.
 
 The C++ sources are otherwise unchanged. `scripts/update-hoshidicts.sh` replaces every C++ file, so
 it drops patches 4 and up: after an update, check whether the new commit has its own fix for each

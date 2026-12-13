@@ -1,4 +1,5 @@
 import Core
+import Darwin
 import Dictionary
 import DictionaryTestSupport
 import Foundation
@@ -36,5 +37,50 @@ import Testing
         // 4.5 MB could hold 4 GB by the ratio, but no dictionary file is that large.
         let url = try zip { $0.addDeflated("term_bank_1.json", Data(count: 4_500_000), uncompressedSize: 0xFFFF_FFF0) }
         #expect(try await importError(url).contains("larger than"))
+    }
+
+    /// A dictionary whose compiled blobs.bin is a couple of MB: glossaries zstd can't shrink.
+    func bulkyDictionary() throws -> URL {
+        var builder = TestDictionaryBuilder(title: "Bulky")
+        var seed: UInt64 = 42
+        func noise() -> String {
+            String((0..<1024).map { _ in
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                return Character(UnicodeScalar(UInt8(33 + (seed >> 33) % 90)))
+            })
+        }
+        builder.terms = (0..<2500).map { .init("語\($0)", "ご\($0)", glossary: [noise()]) }
+        return try builder.write()
+    }
+
+    @Test func aFileThatCantBeFinishedFailsTheImport() async throws {
+        // The disk filling up as blobs.bin is closed: its last bytes are written then, so the
+        // limit is one byte short of its size. A file-size limit stands in for a full disk.
+        let zip = try bulkyDictionary()
+        let reference = try makeLibrary()
+        let record = try await reference.importDictionary(at: zip).dictionary
+        let blobs = reference.folder(for: record).appending(path: "blobs.bin")
+        let size = try #require(try blobs.resourceValues(forKeys: [.fileSizeKey]).fileSize)
+        #expect(size > 1_000_000)
+
+        let library = try makeLibrary()
+        signal(SIGXFSZ, SIG_IGN)
+        var old = rlimit()
+        getrlimit(RLIMIT_FSIZE, &old)
+        var limited = old
+        limited.rlim_cur = rlim_t(size - 1)
+        setrlimit(RLIMIT_FSIZE, &limited)
+        let outcome = await Result { try await library.importDictionary(at: zip) as DictionaryImportOutcome }
+        setrlimit(RLIMIT_FSIZE, &old)
+        signal(SIGXFSZ, SIG_DFL)
+
+        #expect(throws: DictionaryError.self) { try outcome.get() }
+        #expect(try library.dictionaries().isEmpty, "nothing half-written is installed")
+    }
+}
+
+extension Result where Failure == any Error {
+    init(catching body: () async throws -> Success) async {
+        do { self = .success(try await body()) } catch { self = .failure(error) }
     }
 }

@@ -896,6 +896,7 @@ void write_scan_index(const std::filesystem::path& dict_path, const LongKeyIndex
   std::ofstream file(dict_path / scan_index::file_name, std::ios::binary);
   setup_stream_exceptions(file);
   file.write(out.data(), static_cast<std::streamsize>(out.size()));
+  file.close();
 }
 
 void write_meta(std::ofstream& file, std::vector<std::pair<uint64_t, uint64_t>>& offsets,
@@ -1060,6 +1061,8 @@ size_t write_media(const std::filesystem::path& path, const DictionarySource& so
   }
 
   media_idx.write(index_buf.data(), static_cast<std::streamsize>(index_buf.size()));
+  media.close();
+  media_idx.close();
   return media_count;
 }
 }
@@ -1125,18 +1128,21 @@ ImportResult dictionary_importer::import(const std::string& source_path, const s
       std::ofstream dict_file(dict_path / "dict.zstd", std::ios::binary);
       setup_stream_exceptions(dict_file);
       dict_file.write(zstd_dict.data(), static_cast<std::streamsize>(zstd_dict.size()));
+      dict_file.close();
     }
-
-    // The trainer has joined its own threads by now, so the pool plus this
-    // thread is the whole budget.
-    const size_t pool_threads = max_import_threads(low_ram);
-    WorkerPool pool(pool_threads);
 
     std::ofstream blobs(dict_path / "blobs.bin", std::ios::binary);
     setup_stream_exceptions(blobs);
     std::vector<std::pair<uint64_t, uint64_t>> offsets;
     uint64_t write_offset = 0;
     LongKeyIndex long_keys;
+    std::vector<std::pair<uint64_t, uint64_t>> hash_entries;
+
+    // The trainer has joined its own threads by now, so the pool plus this
+    // thread is the whole budget. Declared after everything its tasks use, so
+    // that when a write throws it is destroyed (its tasks finished) first.
+    const size_t pool_threads = max_import_threads(low_ram);
+    WorkerPool pool(pool_threads);
     write_terms(blobs, offsets, source, files.term_banks, write_offset, result, low_ram, cdict.get(), pool,
                 long_keys);
     write_scan_index(dict_path, long_keys);
@@ -1166,7 +1172,6 @@ ImportResult dictionary_importer::import(const std::string& source_path, const s
     std::future<size_t> media_thread = pool.submit(
         [&dict_path, &source, &files]() { return write_media(dict_path, source, files.media_files); });
 
-    std::vector<std::pair<uint64_t, uint64_t>> hash_entries;
     auto offset_buf = build_offset_index(offsets, write_offset, hash_entries, low_ram, pool,
                                          media_on_pool ? pool.size() - 1 : std::max<size_t>(1, pool.size()));
     std::vector<std::pair<uint64_t, uint64_t>>().swap(offsets);
@@ -1186,6 +1191,9 @@ ImportResult dictionary_importer::import(const std::string& source_path, const s
                                  [&pool](std::function<void()> task) { return pool.submit(std::move(task)); });
     }
     hash_thread.get();
+    // Closed here, not in its destructor, which would ignore an error (a full
+    // disk as the last bytes are written).
+    blobs.close();
 
     result.summary.counts.media.total = media_thread.get();
     result.warnings = source.warnings();
@@ -1202,8 +1210,11 @@ ImportResult dictionary_importer::import(const std::string& source_path, const s
     std::ofstream index_file(dict_path / "index.json", std::ios::binary);
     setup_stream_exceptions(index_file);
     index_file.write(summary_json.data(), static_cast<std::streamsize>(summary_json.size()));
+    index_file.close();
 
     std::ofstream sui(dict_path / (zstd_dict.empty() ? ".hoshidicts_5" : ".hoshidicts_6"), std::ios::binary);
+    setup_stream_exceptions(sui);
+    sui.close();
     result.success = true;
   } catch (const std::exception& e) {
     result.success = false;
