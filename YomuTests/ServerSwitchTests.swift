@@ -1,3 +1,4 @@
+@testable import AppCommon
 import Core
 import Foundation
 import Testing
@@ -60,5 +61,32 @@ import Testing
         #expect(try place(environment) == nil)
         try await environment.follow(account("https://home.example", "ann"))
         #expect(try place(environment) == 4)
+    }
+
+    /// Books on the device from before, and the first sign-in: Cancel on "Are these books from
+    /// this server?" leaves everything as it was (not signed in, nothing set aside); No sets
+    /// them aside; Yes keeps them as the server's.
+    @Test func theBooksFromBeforeAreAskedAbout() async throws {
+        for answer in [ServerSettingsModel.SameServerAnswer.cancel, .other, .same] {
+            let (environment, _) = try environment()
+            try environment.readingProgress.save(LocalReadingProgress(chapterId: 7, seriesId: 1, volumeId: 1, libraryId: 1, page: 4, pages: 20, updatedAt: Date()))
+            let model = KavitaSettingsModel(environment: environment.common)
+            model.questionPresenters = 1
+            let saving = Task { try await model.saveAccount(account("https://home.example", "ann")) }
+            for _ in 0..<200 where model.sameServerQuestion == nil { try await Task.sleep(for: .milliseconds(10)) }
+            #expect(model.sameServerQuestion?.kind == .booksFrom)
+            model.answerSameServer(answer)
+            let saved = await saving.result
+            if answer == .cancel {
+                #expect((try? saved.get()) == nil, "cancelled")
+                #expect(try environment.common.accounts.account(.kavita) == nil, "not signed in")
+                #expect(try await environment.database.reader.read { try ReaderNamespace.active($0).serverKey } == nil, "still unclaimed")
+                #expect(try place(environment) == 4, "nothing set aside")
+                continue
+            }
+            let account = try #require(try environment.common.accounts.account(.kavita))
+            try await environment.follow(account)
+            #expect(try place(environment) == (answer == .same ? 4 : nil))
+        }
     }
 }

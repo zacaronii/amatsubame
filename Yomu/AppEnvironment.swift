@@ -22,6 +22,9 @@ final class AppEnvironment {
     /// the first server's is the folder itself, others' `Servers/<key>`.
     let storageBase: URL
     let storageRoot: StorageRoot
+    /// Changes when Yomu switches to another Kavita server or account: a reader still open
+    /// (another server's book, whose place can't be kept) closes.
+    private(set) var serverGeneration = 0
     let pages: MangaPageRepository
     let kavitaLibrary: KavitaLibraryRepository
     /// Bookmarks and highlights (kept on Kavita).
@@ -422,6 +425,9 @@ final class AppEnvironment {
         }
         guard let next else { return }
         storageRoot.set(next.folder.isEmpty ? storageBase : storageBase.appending(path: next.folder))
+        serverGeneration = next.generation
+        readingSession = nil
+        downloader.serverSwitched()
     }
 
     /// Turning "Read Text on Downloaded Pages" back on picks up volumes still waiting for it.

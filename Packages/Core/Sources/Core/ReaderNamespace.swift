@@ -115,6 +115,9 @@ public enum ReaderNamespace {
             }
         }
         if identity != oldProgress { try move(.progress, out: oldProgress, in: identity, db) }
+        // A download under way when its server was set aside stopped writing there: back, it
+        // goes in the queue again (not left showing as downloading).
+        try db.execute(sql: "UPDATE download SET state = 'queued' WHERE kind = 'kavitaChapter' AND state = 'downloading'")
         let next = Active(progressKey: identity, serverKey: newServer, folder: folder, generation: current.generation + 1)
         try write(next, db)
         return next

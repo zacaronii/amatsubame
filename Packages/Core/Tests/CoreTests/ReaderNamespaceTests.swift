@@ -215,4 +215,36 @@ import Testing
         try pages.store(Data("new".utf8), for: PageCacheKey(chapterId: 8, page: 0))
         #expect(try await database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM pageCache") } == 1)
     }
+
+    /// A download under way when its server was set aside comes back queued, not stuck as
+    /// downloading (its writes after the switch were dropped).
+    @Test func aDownloadUnderWayComesBackQueued() throws {
+        let database = try database()
+        try database.writer.write { (db: Database) throws in
+            try ReaderNamespace.claim(home, label: "home.example", db)
+            try db.execute(sql: "INSERT INTO download (kind, itemKey, seriesTitle, title, state, createdAt) VALUES ('kavitaChapter', '7', 'S', 'Vol', 'downloading', ?)", arguments: [Date()])
+            try ReaderNamespace.switchTo(other, label: "friend.example", db)
+            try ReaderNamespace.switchTo(home, label: "home.example", db)
+            #expect(try String.fetchOne(db, sql: "SELECT state FROM download WHERE itemKey = '7'") == "queued")
+        }
+    }
+
+    /// A switch is one transaction: one that can't finish (here an archive table missing) changes
+    /// nothing, the active rows and state are as before; there's nothing to settle at the next start.
+    @Test func aSwitchThatFailsChangesNothing() throws {
+        let database = try database()
+        try database.writer.write { (db: Database) throws in
+            try ReaderNamespace.claim(home, label: "home.example", db)
+            try fill(db, chapter: 7, page: 4)
+        }
+        let before = try database.reader.read { try snapshot($0) }
+        let active = try database.reader.read { try ReaderNamespace.active($0) }
+        try database.writer.write { try $0.execute(sql: "ALTER TABLE archive_pinnedItem RENAME TO archive_pinnedItem_gone") }
+        #expect(throws: (any Error).self) {
+            try database.writer.write { db in try ReaderNamespace.switchTo(other, label: "friend.example", db) }
+        }
+        try database.writer.write { try $0.execute(sql: "ALTER TABLE archive_pinnedItem_gone RENAME TO archive_pinnedItem") }
+        #expect(try database.reader.read { try snapshot($0) } == before)
+        #expect(try database.reader.read { try ReaderNamespace.active($0) } == active)
+    }
 }

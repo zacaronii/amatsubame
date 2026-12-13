@@ -128,6 +128,12 @@ final class VolumeDownloader {
         }
     }
 
+    /// After a switch to another Kavita server: its queue is a different one, worked from now.
+    func serverSwitched() {
+        wake?.yield()
+        wakeText?.yield()
+    }
+
     func pause(_ record: DownloadRecord) {
         guard let id = record.id else { return }
         stopped.insert(id)
