@@ -79,7 +79,8 @@ final class PlayerEnvironment {
                     JellyfinPlayedHandler(makeClient: makeClient, didSend: { itemId in
                         Task { @MainActor in NotificationCenter.default.post(name: .playbackDidClose, object: itemId) }
                     }),
-                    JellyfinSubtitleHandler(makeClient: makeClient, didUpload: { itemId in
+                    JellyfinSubtitleHandler(makeClient: makeClient, didUpload: { upload in
+                        let itemId = upload.itemId
                         try? subtitles.markUploaded(itemId: itemId, at: Date())
                         Task { @MainActor in
                             NotificationCenter.default.post(name: .localSubtitleUploaded, object: itemId)
