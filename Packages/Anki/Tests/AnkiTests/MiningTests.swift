@@ -303,6 +303,55 @@ import Testing
         #expect(try words.contains(expression: "必死", reading: "ひっし"))
     }
 
+    /// Anki checks duplicates by the first field only. A word with the same spelling as a
+    /// note in the deck but another reading (辛い からい / つらい) is sent again with
+    /// allowDuplicate, and only a note with this reading marks it as in Anki.
+    func duplicateHandler(existingReading: String, words: MinedWordStore, stub: inout StubTransport?) throws -> AnkiNoteHandler {
+        let fields = try fixture("model-field-names.json"), duplicate = try fixture("error-duplicate.json")
+        let added = try fixture("add-note.json")
+        let info = Data(#"{"result":[{"noteId":7,"modelName":"Lapis","fields":{"Expression":{"value":"辛い","order":0},"ExpressionReading":{"value":"\#(existingReading)","order":2}}}],"error":null}"#.utf8)
+        let transport = StubTransport { request in
+            let body = try request.jsonBody()
+            switch body["action"] as? String {
+            case "modelFieldNames": return (200, fields)
+            case "findNotes": return (200, Data(#"{"result":[7],"error":null}"#.utf8))
+            case "notesInfo": return (200, info)
+            case "addNote":
+                let options = ((body["params"] as? [String: Any])?["note"] as? [String: Any])?["options"] as? [String: Any]
+                return (200, options?["allowDuplicate"] as? Bool == true ? added : duplicate)
+            default: return (200, Data(#"{"result":null,"error":null}"#.utf8))
+            }
+        }
+        stub = transport
+        let client = AnkiConnectClient(baseURL: base, http: HTTPClient(transport: transport))
+        return AnkiNoteHandler(makeClient: { client }, settings: { .default }, fetchAudio: { _, _ in nil }, minedWords: words)
+    }
+
+    let tsurai = MinedCard(expression: "辛い", reading: "つらい", content: [.sentence: "<b>辛い</b>"],
+                           deck: "Japanese::Mining", noteType: "Lapis", tags: ["amatsubame"])
+
+    @Test func aWordWithAnotherReadingIsAddedBesideTheOne() async throws {
+        let words = MinedWordStore(database: try AppDatabase.inMemory())
+        var stub: StubTransport?
+        let handler = try duplicateHandler(existingReading: "からい", words: words, stub: &stub)
+        try await handler.send(try job(tsurai), media: [])
+        let actions = try stub?.requests.map { try $0.jsonBody()["action"] as? String } ?? []
+        #expect(actions == ["modelFieldNames", "addNote", "findNotes", "notesInfo", "addNote"])
+        let query = try (stub?.requests[2].jsonBody()["params"] as? [String: Any])?["query"] as? String
+        #expect(query == #""deck:Japanese::Mining" "Expression:辛い""#)
+        #expect(try words.contains(expression: "辛い", reading: "つらい"))
+    }
+
+    @Test func aWordWithTheSameReadingIsStillADuplicate() async throws {
+        let words = MinedWordStore(database: try AppDatabase.inMemory())
+        var stub: StubTransport?
+        let handler = try duplicateHandler(existingReading: "つらい", words: words, stub: &stub)
+        await #expect(throws: OutboxPermanentFailure.self) { try await handler.send(try job(tsurai), media: []) }
+        let adds = try stub?.requests.filter { try $0.jsonBody()["action"] as? String == "addNote" }.count
+        #expect(adds == 1)
+        #expect(try words.contains(expression: "辛い", reading: "つらい"))
+    }
+
     @Test func rejectedNoteIsPermanent() async throws {
         var stub: StubTransport?
         let handler = try handler(try fixture("error-model-not-found.json"),
