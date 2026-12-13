@@ -37,6 +37,20 @@ import Testing
         #expect(!source.updates)
     }
 
+    @Test func aNewVersionTheEngineRefusesKeepsTheInstalledOne() async throws {
+        let library = try makeLibrary()
+        let old = try await library.installCompiled(try compiledFolder(revision: "1"), kinds: .init(terms: 1)).dictionary
+        let broken = try compiledFolder(revision: "2", gloss: "new")
+        try FileManager.default.removeItem(at: broken.appending(path: "blobs.bin"))
+
+        await #expect(throws: DictionaryError.self) {
+            try await library.installCompiled(broken, kinds: .init(terms: 1), replacing: old.id)
+        }
+        #expect(try library.dictionaries().map(\.revision) == ["1"])
+        #expect(FileManager.default.fileExists(atPath: library.folder(for: old).path(percentEncoded: false)))
+        #expect(await library.engine.lookup("食べた").first?.glossaries.first?.json == #"["to eat"]"#)
+    }
+
     @Test func theSameRevisionIsAlreadyInstalledANewerOneReplaces() async throws {
         let library = try makeLibrary()
         let first = try await library.installCompiled(try compiledFolder(revision: "1"), kinds: .init(terms: 1)).dictionary

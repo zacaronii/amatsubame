@@ -65,8 +65,10 @@ void linear::build_to_file(const std::vector<std::pair<uint64_t, uint64_t>>& has
       pos = (pos + 1) % ptr_->capacity;
     }
   }
-  memory::unmap(out);
   ptr_->capacity = 0;
+  if (!memory::unmap(out)) {
+    throw std::runtime_error("failed to write hash table");
+  }
 }
 
 bool linear::load(BlobFile file) {

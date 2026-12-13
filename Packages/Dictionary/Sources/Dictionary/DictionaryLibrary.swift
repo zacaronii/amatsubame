@@ -9,6 +9,9 @@ public struct DictionaryImportOutcome: Equatable, Sendable {
     /// True when an older revision with the same title was replaced.
     public var replacedPrevious: Bool
     public var seconds: Double
+    /// What the import had to leave out (entries too long to store, files it couldn't read),
+    /// to show beside the result; nil when nothing was.
+    public var warning: String?
 }
 
 /// A Yomitan dictionary's `index.json`: what it is and, for self-updating ones, where its
@@ -49,14 +52,28 @@ public final class DictionaryLibrary: Sendable {
     /// False over a stand-in database (the real one couldn't be opened): nothing in the folder
     /// is removed as unused then.
     let cleansUp: Bool
+    /// Bytes free on the volume holding a folder (tests pass their own).
+    let freeSpace: @Sendable (URL) -> Int64?
 
     public init(database: AppDatabase, directory: URL, engine: DictionaryEngine = DictionaryEngine(), lowMemoryImport: Bool = false,
-                cleansUp: Bool = true) {
+                cleansUp: Bool = true, freeSpace: @escaping @Sendable (URL) -> Int64? = DictionaryLibrary.volumeFreeSpace) {
         self.database = database
         self.directory = directory
         self.engine = engine
         self.lowMemoryImport = lowMemoryImport
         self.cleansUp = cleansUp
+        self.freeSpace = freeSpace
+    }
+
+    public static func volumeFreeSpace(_ folder: URL) -> Int64? {
+        try? folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey]).volumeAvailableCapacityForImportantUsage
+    }
+
+    /// The least an import of a zip needs: compiled dictionaries measured 2.6 (Jitendex) to 13
+    /// (a pitch dictionary) times their zip, so this only turns away imports that can't fit;
+    /// one that runs out of room later still fails cleanly.
+    public static func spaceNeeded(forZipOfSize size: Int64) -> Int64 {
+        size * 2 + 50_000_000
     }
 
     public func folder(for record: DictionaryRecord) -> URL {
@@ -106,12 +123,19 @@ public final class DictionaryLibrary: Sendable {
     /// it in place (keeping its id, order and enabled state); the same revision again is
     /// rejected. `replacing`: the dictionary this updates (its title may have changed, as
     /// Jitendex's does with each version); otherwise one with the same title.
-    /// `catalogId`: its entry in the recommended set.
+    /// `catalogId`: its entry in the recommended set. `keepsCompleteVersion` (automatic updates):
+    /// a new version with files the importer couldn't read doesn't replace an installed one
+    /// (`unreadableFiles`); an import the user starts goes through, with its `warning`.
     @discardableResult
-    public func importDictionary(at zip: URL, replacing: String? = nil, catalogId: String? = nil) async throws -> DictionaryImportOutcome {
+    public func importDictionary(at zip: URL, replacing: String? = nil, catalogId: String? = nil,
+                                 keepsCompleteVersion: Bool = false) async throws -> DictionaryImportOutcome {
         let started = Date()
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+        let zipSize = Int64((try? zip.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+        if let free = freeSpace(directory), free < Self.spaceNeeded(forZipOfSize: zipSize) {
+            throw DictionaryError.notEnoughSpace(neededBytes: Self.spaceNeeded(forZipOfSize: zipSize))
+        }
         let staging = directory.appending(path: ".import-\(UUID().uuidString)", directoryHint: .isDirectory)
         try fileManager.createDirectory(at: staging, withIntermediateDirectories: true)
         defer { try? fileManager.removeItem(at: staging) }
@@ -124,7 +148,7 @@ public final class DictionaryLibrary: Sendable {
             throw DictionaryError.importFailed("The importer produced no dictionary folder.")
         }
         return try await install(imported, summary: summary, started: started, copy: false,
-                                 replacing: replacing, catalogId: catalogId)
+                                 replacing: replacing, catalogId: catalogId, keepsCompleteVersion: keepsCompleteVersion)
     }
 
     /// Converts a zip on the Mac into a prebuilt package (`<name>.hoshidict`: the hoshidicts
@@ -191,21 +215,27 @@ public final class DictionaryLibrary: Sendable {
     /// Moves (or copies) an imported hoshidicts folder into place and records it; a newer
     /// revision of an installed dictionary replaces it in place.
     private func install(_ imported: URL, summary: ImportSummary, started: Date, copy: Bool,
-                         replacing: String? = nil, catalogId: String? = nil, updatesItself: Bool = true) async throws -> DictionaryImportOutcome {
+                         replacing: String? = nil, catalogId: String? = nil, updatesItself: Bool = true,
+                         keepsCompleteVersion: Bool = false) async throws -> DictionaryImportOutcome {
         let fileManager = FileManager.default
         try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
         let index = Self.readIndex(in: imported) ?? DictionaryIndex()
-        let (existing, sameTitle) = try await database.reader.read { db in
-            (try replacing.flatMap { try DictionaryRecord.fetchOne(db, key: $0) }
-                ?? DictionaryRecord.filter(Column("title") == summary.title).fetchOne(db),
+        let (replaced, titled) = try await database.reader.read { db in
+            (try replacing.flatMap { try DictionaryRecord.fetchOne(db, key: $0) },
              try DictionaryRecord.filter(Column("title") == summary.title).fetchOne(db))
         }
+        // The dictionary an update was for was deleted meanwhile: it isn't installed again.
+        if replacing != nil, replaced == nil { throw DictionaryError.notFound }
+        let existing = replaced ?? titled, sameTitle = titled
         if let existing, existing.revision == index.revision {
             throw DictionaryError.alreadyInstalled(title: summary.title, revision: existing.revision)
         }
         // Another dictionary already has the new title (installed separately).
         if let sameTitle, sameTitle.id != existing?.id {
             throw DictionaryError.alreadyInstalled(title: summary.title, revision: sameTitle.revision)
+        }
+        if keepsCompleteVersion, existing != nil, let unreadable = summary.unreadableBanks, unreadable > 0 {
+            throw DictionaryError.unreadableFiles(unreadable)
         }
 
         // An update keeps the id and goes in a new folder beside the old one, which the engine
@@ -217,6 +247,15 @@ public final class DictionaryLibrary: Sendable {
             try fileManager.copyItem(at: imported, to: destination)
         } else {
             try fileManager.moveItem(at: imported, to: destination)
+        }
+        // One the engine can't open (cut short, damaged) never replaces the working version.
+        let candidate = EngineDictionary(title: summary.title, folder: destination, hasTerms: summary.terms > 0,
+                                         hasFrequencies: summary.frequencies > 0, hasPitches: summary.pitches > 0,
+                                         hasKanji: summary.kanji > 0)
+        guard DictionaryEngine.canLoad(candidate) else {
+            try? fileManager.removeItem(at: destination)
+            throw DictionaryError.importFailed(existing == nil ? "The imported dictionary couldn't be opened."
+                : "The new version couldn't be opened, so the installed one is kept.")
         }
         var values = URLResourceValues()
         values.isExcludedFromBackup = true
@@ -234,30 +273,39 @@ public final class DictionaryLibrary: Sendable {
             enabled: existing?.enabled ?? true, sortOrder: existing?.sortOrder ?? nextOrder, importedAt: Date(),
             folder: existing == nil ? nil : folderName
         )
-        try await database.writer.write { db in
-            let previousSource = try DictionarySource.fetchOne(db, key: id)
-            if let existing {
-                try record.update(db)
-                // Settings that name the dictionary by title follow it to its new one.
-                if existing.title != record.title {
-                    try db.execute(sql: "UPDATE dictionarySettings SET frequencySortTitle = ? WHERE frequencySortTitle = ?",
-                                   arguments: [record.title, existing.title])
+        do {
+            try await database.writer.write { db in
+                let previousSource = try DictionarySource.fetchOne(db, key: id)
+                if let existing {
+                    // Throws when the dictionary was deleted since it was read above.
+                    try record.update(db)
+                    // Settings that name the dictionary by title follow it to its new one.
+                    if existing.title != record.title {
+                        try db.execute(sql: "UPDATE dictionarySettings SET frequencySortTitle = ? WHERE frequencySortTitle = ?",
+                                       arguments: [record.title, existing.title])
+                    }
+                } else {
+                    try record.insert(db)
                 }
-            } else {
-                try record.insert(db)
+                // The revision is the installed zip's; the update address is its own index's. A copy
+                // (`updatesItself` false) keeps the addresses but no catalog entry, so it isn't updated.
+                try DictionarySource(
+                    dictionaryId: id, catalogId: updatesItself ? catalogId ?? previousSource?.catalogId : nil,
+                    indexUrl: index.indexUrl ?? previousSource?.indexUrl, downloadUrl: index.downloadUrl ?? previousSource?.downloadUrl,
+                    isUpdatable: updatesItself && index.isUpdatable == true, checkedAt: previousSource?.checkedAt
+                ).save(db)
             }
-            // The revision is the installed zip's; the update address is its own index's. A copy
-            // (`updatesItself` false) keeps the addresses but no catalog entry, so it isn't updated.
-            try DictionarySource(
-                dictionaryId: id, catalogId: updatesItself ? catalogId ?? previousSource?.catalogId : nil,
-                indexUrl: index.indexUrl ?? previousSource?.indexUrl, downloadUrl: index.downloadUrl ?? previousSource?.downloadUrl,
-                isUpdatable: updatesItself && index.isUpdatable == true, checkedAt: previousSource?.checkedAt
-            ).save(db)
+        } catch {
+            try? fileManager.removeItem(at: destination)
+            if case RecordError.recordNotFound = error { throw DictionaryError.notFound }
+            throw error
         }
         try await reloadEngine()
         if let existing { try? fileManager.removeItem(at: folder(for: existing)) }
+        let warning = summary.warning
+        if let warning { AppLog.error(.dictionaries, "\(record.title): \(warning)") }
         return DictionaryImportOutcome(dictionary: record, replacedPrevious: existing != nil,
-                                       seconds: Date().timeIntervalSince(started))
+                                       seconds: Date().timeIntervalSince(started), warning: warning)
     }
 
     /// Leftovers of imports that never finished (the process was stopped mid-import), and
@@ -285,6 +333,20 @@ public final class DictionaryLibrary: Sendable {
         var pitches: Int
         var kanji: Int
         var media: Int
+        /// Optional: prebuilt packages from before they were counted have neither.
+        var skippedEntries: Int? = nil
+        var unreadableBanks: Int? = nil
+
+        var warning: String? {
+            var parts: [String] = []
+            if let skipped = skippedEntries, skipped > 0 {
+                parts.append(skipped == 1 ? "1 entry too long to store" : "\(skipped) entries too long to store")
+            }
+            if let banks = unreadableBanks, banks > 0 {
+                parts.append(banks == 1 ? "1 file it couldn't read" : "\(banks) files it couldn't read")
+            }
+            return parts.isEmpty ? nil : "Left out \(parts.joined(separator: " and "))."
+        }
     }
 
     private static func runImport(zip: URL, into staging: URL, lowMemory: Bool) throws -> ImportSummary {
@@ -304,7 +366,9 @@ public final class DictionaryLibrary: Sendable {
             frequencies: Int(hd_import_result_freq_count(result)),
             pitches: Int(hd_import_result_pitch_count(result)),
             kanji: Int(hd_import_result_kanji_count(result)),
-            media: Int(hd_import_result_media_count(result))
+            media: Int(hd_import_result_media_count(result)),
+            skippedEntries: Int(hd_import_result_skipped_entries(result)),
+            unreadableBanks: Int(hd_import_result_unreadable_banks(result))
         )
     }
 
@@ -440,8 +504,16 @@ public final class DictionaryLibrary: Sendable {
         return order.map { (record, $0) }
     }
 
-    /// Loads the enabled dictionaries, in order, into the engine.
+    private let reloadGeneration = Mutex(0)
+
+    /// Loads the enabled dictionaries, in order, into the engine. Each reload is numbered before
+    /// it reads them, so when two overlap (a delete during an update) the engine and scanner keep
+    /// the newer one's whatever order they arrive in.
     public func reloadEngine() async throws {
+        let generation = reloadGeneration.withLock { value in
+            value += 1
+            return value
+        }
         let enabled = try dictionaries().filter(\.enabled)
         let sort = try frequencySort(enabled: enabled)
         let loaded = enabled.map {
@@ -449,9 +521,10 @@ public final class DictionaryLibrary: Sendable {
                              hasFrequencies: $0.hasFrequencies, hasPitches: $0.hasPitches, hasKanji: $0.hasKanji)
         }
         // A dictionary the engine rejects is left out of word marks too.
-        let rejected = await engine.configure(loaded, frequencySortTitle: sort?.record.title, frequencyOrder: sort?.order ?? .ascending)
+        guard let rejected = await engine.configure(loaded, frequencySortTitle: sort?.record.title,
+                                                    frequencyOrder: sort?.order ?? .ascending, generation: generation) else { return }
         await scanner.configure(loaded.filter { !rejected.contains($0.title) },
                                 frequencySortTitle: sort.flatMap { rejected.contains($0.record.title) ? nil : $0.record.title },
-                                frequencyOrder: sort?.order ?? .ascending)
+                                frequencyOrder: sort?.order ?? .ascending, generation: generation)
     }
 }

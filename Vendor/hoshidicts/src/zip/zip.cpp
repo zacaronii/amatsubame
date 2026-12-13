@@ -22,6 +22,14 @@ T read_at(const uint8_t* base, size_t offset) {
 
 constexpr uint32_t ZIP64_SENTINEL = 0xFFFFFFFF;
 
+// Local patch (Vendor/hoshidicts/VENDORED.md): an entry is read whole into
+// memory at its declared size, so sizes are checked before anything is
+// allocated. Deflate inflates at most about 1032 to 1, and no dictionary file
+// comes near 1 GiB (banks are split into files of a few MB to tens of MB),
+// while a phone couldn't hold more anyway.
+constexpr uint64_t MAX_DEFLATE_RATIO = 1032;
+constexpr uint64_t MAX_ENTRY_SIZE = uint64_t{1} << 30;
+
 // Reads smaller than half of this come from a window of the file this large.
 constexpr size_t WINDOW_SIZE = 4 * 1024 * 1024;
 // The end of central directory record, its comment of 64 KiB at most, and the
@@ -295,6 +303,11 @@ bool Zip::parse_central_directory() {
     // Zip64 size may not.
     if (e.uncompressed_size > SIZE_MAX || e.compressed_size > SIZE_MAX) {
       error = "archive entry is too large to read on this platform";
+      return false;
+    }
+    if (e.uncompressed_size > MAX_ENTRY_SIZE ||
+        (e.compression_method == 8 && e.uncompressed_size / MAX_DEFLATE_RATIO > e.compressed_size)) {
+      error = "archive entry is larger than a dictionary file can be";
       return false;
     }
     if (e.compression_method != 0 && e.uncompressed_size > 0) {
