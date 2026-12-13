@@ -71,8 +71,9 @@ final class WatchLibraryModel {
     /// The stored keys couldn't be read (the Keychain before the first unlock, started in the
     /// background): nothing is made or saved over them until they can be.
     @ObservationIgnored private var keysUnreadable = false
-    /// A `prepareAccess` under way: the next caller waits for it instead of making a second key.
-    @ObservationIgnored private var preparing: Task<WatchAccess?, Never>?
+    /// A `prepareAccess` under way, and the account it runs for: the next caller waits for it
+    /// instead of making a second key.
+    @ObservationIgnored private var preparing: (task: Task<WatchAccess?, Never>, identity: String?)?
 
     init(environment: KikuEnvironment) {
         self.environment = environment
@@ -418,12 +419,23 @@ final class WatchLibraryModel {
     /// request and the account change can ask at once).
     @discardableResult
     func prepareAccess(now: Date = .now) async -> WatchAccess? {
-        if let preparing { return await preparing.value }
+        if let preparing {
+            let result = await preparing.task.value
+            // Run for another account than the one signed in now: its answer isn't this one's.
+            if currentIdentity() == preparing.identity { return result }
+            // That run is over (its starter may not have woken yet to say so): not joined again.
+            if self.preparing?.task == preparing.task { self.preparing = nil }
+            return await prepareAccess(now: now)
+        }
         let task = Task { await self.prepareAccessNow(now: now) }
-        preparing = task
+        preparing = (task, currentIdentity())
         let access = await task.value
-        if preparing == task { preparing = nil }
+        if preparing?.task == task { preparing = nil }
         return access
+    }
+
+    private func currentIdentity() -> String? {
+        (try? environment.common.accounts.account(.audiobookshelf)).flatMap { $0 }.map(ReaderMarkStore.accountKey)
     }
 
     private func prepareAccessNow(now: Date) async -> WatchAccess? {
@@ -435,6 +447,7 @@ final class WatchLibraryModel {
         // Keys there but unreadable for now: none made over them, the token serves meanwhile.
         guard keysUnreadable ? loadKeys() : true else {
             guard let token = try? await client.bearerToken() else { return access }
+            guard currentIdentity() == ReaderMarkStore.accountKey(account) else { return nil }
             access = WatchAccess(server: account.baseURL, token: token, isAPIKey: false)
             return access
         }
@@ -452,6 +465,8 @@ final class WatchLibraryModel {
             }
         }
         guard let token = try? await client.bearerToken() else { return access }
+        // Signed out or into another account meanwhile: this token isn't the watch's any more.
+        guard currentIdentity() == identity else { return nil }
         // Signed in with an API key of your own: that one doesn't run out either.
         let phone = WatchAccess(server: account.baseURL, token: token, isAPIKey: false)
         access = WatchAccess(server: account.baseURL, token: token, isAPIKey: phone.expiry == nil)

@@ -298,6 +298,22 @@ import Testing
         #expect(creates == 1 && one?.token == two?.token)
     }
 
+    /// Another user signs in while the first one's key is being made: a caller that joined that
+    /// run doesn't take its answer, and the second user ends up with a key of their own.
+    @Test func aSecondUserGetsTheirOwnKey() async throws {
+        server.with { $0.createDelay = .milliseconds(150) }
+        let environment = try environment()
+        let library = environment.watchLibrary
+        let first = Task { await library.prepareAccess(now: now) }
+        for _ in 0..<100 where server.with({ $0.log.contains("POST /api/api-keys") }) == false { try await Task.sleep(for: .milliseconds(5)) }
+        try signIn(environment, at: address, user: "u2")
+        let second = try #require(await library.prepareAccess(now: now))
+        _ = await first.value
+        #expect(second.token == "key-2", "a key of their own, not the first user's")
+        #expect(server.with { $0.keys["k1"] } == nil, "the first user's key revoked")
+        #expect(library.accessToDeliver(watchHas: nil)?.token == "key-2")
+    }
+
     /// Signed out while a key was being made: it isn't kept or handed over, it's revoked.
     @Test func aKeyMadeWhileSigningOutIsRevoked() async throws {
         server.with { $0.createDelay = .milliseconds(150) }
