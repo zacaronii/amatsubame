@@ -64,4 +64,25 @@ import Testing
         #expect(parts.transcripts.count == 0)
         #expect(try parts.store.download(kind: .audiobookshelfEpisode, itemKey: try entry().id)?.state == .done)
     }
+
+    /// Started offline with a sign-in that ran out meanwhile: Audiobookshelf refuses the transfer
+    /// once online (401). It starts again with a renewed sign-in rather than failing for good.
+    @Test func aTransferRefusedForAnExpiredSignInStartsAgain() async throws {
+        let parts = try parts()
+        let record = try saved(parts.store, state: .downloading)
+        parts.downloader.handle(.failed(try #require(record.id), message: "Audiobookshelf sign-in expired.", resumeData: nil))
+        #expect(try parts.store.download(id: try #require(record.id))?.state == .queued)
+    }
+
+    /// Failed for want of a sign-in (none then, or refused): tried again at the next launch,
+    /// once the sign-in may be back, instead of staying failed.
+    @Test func aDownloadThatFailedForWantOfASignInIsTriedAgainAtLaunch() async throws {
+        let parts = try parts()
+        let refused = try saved(parts.store, state: .failed, error: "Sign in to Audiobookshelf to download.")
+        let running = Task { await parts.downloader.start() }
+        defer { running.cancel() }
+        func error() throws -> String? { try parts.store.download(id: try #require(refused.id))?.error }
+        for _ in 0..<500 where try error() == "Sign in to Audiobookshelf to download." { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(try error() != "Sign in to Audiobookshelf to download.", "started again (and failed on the unreachable test address)")
+    }
 }
