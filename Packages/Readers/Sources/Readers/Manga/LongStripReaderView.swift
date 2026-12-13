@@ -37,7 +37,7 @@ struct LongStripReaderView: View {
                 if last >= endId {
                     model.reachedEnd()
                 } else {
-                    model.pagesShown(first: first, lastVisible: last)
+                    model.pagesShown(first: first, lastVisible: last, settles: true)
                 }
             }
             // In the coordinates `scrollTo(y:)` takes, 0 at the top: the content offset plus the
@@ -55,6 +55,7 @@ struct LongStripReaderView: View {
             .onScrollPhaseChange { old, phase in
                 switch phase {
                 case .tracking, .interacting, .decelerating:
+                    model.readerMoved()
                     model.autoScroll.handScrollBegan()
                 case .idle where [.tracking, .interacting, .decelerating].contains(old):
                     model.autoScroll.handScrolled()
@@ -76,6 +77,7 @@ struct LongStripReaderView: View {
         .onAppear { position.scrollTo(id: model.currentPage, anchor: .top) }
         .onChange(of: model.jumpTarget) { _, target in
             guard target != nil, let page = model.consumeJump() else { return }
+            model.readerMoved()
             position.scrollTo(id: page, anchor: .top)
         }
     }
@@ -83,6 +85,7 @@ struct LongStripReaderView: View {
     /// While auto-scroll moves: down at the chosen speed, a frame at a time, until the end.
     private func autoScroll() async {
         guard model.autoScroll.isMoving else { return }
+        model.readerMoved()
         let clock = ContinuousClock()
         var last = clock.now
         while !Task.isCancelled, model.autoScroll.isMoving {
