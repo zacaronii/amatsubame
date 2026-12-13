@@ -29,11 +29,19 @@ public actor WordScanner {
     private var handles: QueryHandles?
     private var frequencySortTitle: String?
     private var frequencyOrder = FrequencyOrder.ascending
+    /// The newest `DictionaryLibrary.reloadEngine` applied (0: none).
+    private var appliedGeneration = 0
 
     public init() {}
 
-    /// Loads the term (and frequency, for ordering) dictionaries the engine uses.
-    public func configure(_ dictionaries: [EngineDictionary], frequencySortTitle: String?, frequencyOrder: FrequencyOrder = .ascending) {
+    /// Loads the term (and frequency, for ordering) dictionaries the engine uses. With a
+    /// `generation`, an older reload arriving after a newer one changes nothing.
+    public func configure(_ dictionaries: [EngineDictionary], frequencySortTitle: String?, frequencyOrder: FrequencyOrder = .ascending,
+                          generation: Int? = nil) {
+        if let generation {
+            guard generation > appliedGeneration else { return }
+            appliedGeneration = generation
+        }
         let query = hd_query_new()!
         for dictionary in dictionaries {
             let path = dictionary.folder.path(percentEncoded: false)

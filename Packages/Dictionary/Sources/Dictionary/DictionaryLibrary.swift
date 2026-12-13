@@ -497,8 +497,16 @@ public final class DictionaryLibrary: Sendable {
         return order.map { (record, $0) }
     }
 
-    /// Loads the enabled dictionaries, in order, into the engine.
+    private let reloadGeneration = Mutex(0)
+
+    /// Loads the enabled dictionaries, in order, into the engine. Each reload is numbered before
+    /// it reads them, so when two overlap (a delete during an update) the engine and scanner keep
+    /// the newer one's whatever order they arrive in.
     public func reloadEngine() async throws {
+        let generation = reloadGeneration.withLock { value in
+            value += 1
+            return value
+        }
         let enabled = try dictionaries().filter(\.enabled)
         let sort = try frequencySort(enabled: enabled)
         let loaded = enabled.map {
@@ -506,9 +514,10 @@ public final class DictionaryLibrary: Sendable {
                              hasFrequencies: $0.hasFrequencies, hasPitches: $0.hasPitches, hasKanji: $0.hasKanji)
         }
         // A dictionary the engine rejects is left out of word marks too.
-        let rejected = await engine.configure(loaded, frequencySortTitle: sort?.record.title, frequencyOrder: sort?.order ?? .ascending)
+        guard let rejected = await engine.configure(loaded, frequencySortTitle: sort?.record.title,
+                                                    frequencyOrder: sort?.order ?? .ascending, generation: generation) else { return }
         await scanner.configure(loaded.filter { !rejected.contains($0.title) },
                                 frequencySortTitle: sort.flatMap { rejected.contains($0.record.title) ? nil : $0.record.title },
-                                frequencyOrder: sort?.order ?? .ascending)
+                                frequencyOrder: sort?.order ?? .ascending, generation: generation)
     }
 }

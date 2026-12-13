@@ -53,6 +53,8 @@ public actor DictionaryEngine {
     private var frequencySortTitle: String?
     private var frequencyOrder = FrequencyOrder.ascending
     public private(set) var dictionaries: [EngineDictionary] = []
+    /// The newest `DictionaryLibrary.reloadEngine` applied (0: none).
+    private var appliedGeneration = 0
 
     private var query: OpaquePointer { handles.query }
     private var lookupHandle: OpaquePointer { handles.lookup }
@@ -68,6 +70,17 @@ public actor DictionaryEngine {
     @discardableResult
     public func configure(_ dictionaries: [EngineDictionary], frequencySortTitle: String?,
                           frequencyOrder: FrequencyOrder = .ascending) -> [String] {
+        configure(dictionaries, frequencySortTitle: frequencySortTitle, frequencyOrder: frequencyOrder, generation: nil) ?? []
+    }
+
+    /// As above, unless a reload newer than `generation` was applied already (two reloads can
+    /// reach the actor out of order): then nothing changes and it returns nil.
+    func configure(_ dictionaries: [EngineDictionary], frequencySortTitle: String?, frequencyOrder: FrequencyOrder,
+                   generation: Int?) -> [String]? {
+        if let generation {
+            guard generation > appliedGeneration else { return nil }
+            appliedGeneration = generation
+        }
         let newQuery = hd_query_new()!
         var loaded: [EngineDictionary] = []
         var rejected: [String] = []
