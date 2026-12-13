@@ -4,11 +4,13 @@ It runs on PyTorch, which is only imported when it's loaded. The model's own hea
 file cuts the audio, keeps all of the text and gives every word a place in the episode."""
 from __future__ import annotations
 
+import difflib
 import gc
 import importlib.util
 import logging
 import math
 import os
+import re
 import sys
 import threading
 import unicodedata
@@ -40,6 +42,17 @@ MOST_TOKENS = 256
 # Seconds a character gets when the model couldn't time it (`placed`).
 PER_CHARACTER = 0.2
 OPENING = set('「『（([［〈《【“')
+
+# The model ends nearly every piece with a 。, also in the middle of a sentence (`leads_on`, `goes_on`).
+# Seconds heard again on each side of a cut.
+AROUND = 5.0
+# What a sentence goes on after…
+LEADS_ON = re.compile('(て|で|と|の|に|を|が|は|も|や|ど|ば|たら|なら|たり|なんか|まあ|もう|こう|いう|みたいな|[こそあど]んな|やっぱり?)$')
+# …but not these (nor から and し): what's said often stops there.
+STOPS_TOO = re.compile('(けど|けれども?|ので)$')
+ENDS = '。!?！？'
+# Letters on each side of a cut to find it by in what was heard again.
+NEAR = 14
 
 
 def has_pytorch():
@@ -123,6 +136,34 @@ def placed(parts, timed, start, end):
             low += step * length
         first = last
     return [(part, *time) for part, time in zip(parts, times)]
+
+
+def leads_on(text):
+    """Whether a piece's text ends in a 。 after a word that a sentence seldom ends with."""
+    text = text.strip()
+    said = text.rstrip('。')
+    return said != text and bool(LEADS_ON.search(said)) and not STOPS_TOO.search(said)
+
+
+def goes_on(before, after, heard):
+    """Whether `heard`, the model's text of the sound around a cut, has no sentence end where `before` and
+    `after`, the texts of the pieces on each side, meet. False too when that place isn't found in it."""
+    def letters(text):
+        places = [place for place, character in enumerate(text) if character.isalnum() or character in 'ーっ']
+        return ''.join(text[place] for place in places), places
+    before, after = letters(before)[0][-NEAR:], letters(after)[0][:NEAR]
+    plain, places = letters(heard)
+    if not before or not after:
+        return False
+    same = {}
+    for mine, its, length in difflib.SequenceMatcher(None, before + after, plain, autojunk=False).get_matching_blocks():
+        same.update((mine + step, its + step) for step in range(length))
+    left = max((place for place in same if place < len(before)), default=None)
+    right = min((place for place in same if place >= len(before)), default=None)
+    if (left is None or right is None or len(before) - left > 4 or right - len(before) > 3
+            or len(same) < 0.5 * len(before + after)):
+        return False
+    return not any(character in ENDS for character in heard[places[same[left]] + 1:places[same[right]]])
 
 
 def compression_ratio(text):
@@ -232,7 +273,34 @@ class CohereTranscriber:
                     done += piece['end'] - piece['start']
                 progress(done)
             order = [half for piece in stuck for half in halves(audio, piece)]
-        return [segment for _, segment in sorted(segments, key=lambda one: one[0])]
+        segments.sort(key=lambda one: one[0])
+        self.join(audio, segments, lambda: progress(done))
+        return [segment for _, segment in segments]
+
+    def join(self, audio, segments, progress):
+        """Takes out the 。 at the end of a piece where the sentence goes on in the next one: its last word
+        leads on, and the model, hearing both sides of the cut as one, ends no sentence there. Nothing
+        else changes. `segments`: [(start, Segment)] in order."""
+        seconds = len(audio) / cuts.RATE
+        joins = []
+        for (_, segment), (cut, following) in zip(segments, segments[1:]):
+            before, after = (''.join(word.text for word in one.words) for one in (segment, following))
+            if after.strip() and leads_on(before):
+                joins.append(({'start': max(cut - AROUND, 0.0), 'end': min(cut + AROUND, seconds)}, segment.words[-1], before, after))
+        joins.sort(key=lambda join: join[0]['start'] - join[0]['end'])  # the longest first, as the pieces
+        for at in range(0, len(joins), BATCH_SIZE):
+            batch = joins[at:at + BATCH_SIZE]
+            try:
+                texts = [text for text, *_ in self.read([sound(audio, around) for around, *_ in batch])]
+            except Exception as error:
+                if isinstance(error, MemoryError) or 'out of memory' in str(error).lower():
+                    raise  # the worker waits and tries the job again
+                log.warning('%d cuts couldn’t be heard again, so their 。 stay: %s', len(batch), error)
+                continue
+            for (_, word, before, after), heard in zip(batch, texts):
+                if goes_on(before, after, heard):
+                    word.text = ''.join(word.text.rsplit('。', 1))
+            progress()
 
     def read(self, sounds):
         """For each of `sounds`: its text, that in `units`, the words the model timed, and how sure it

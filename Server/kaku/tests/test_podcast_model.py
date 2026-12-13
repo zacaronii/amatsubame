@@ -8,12 +8,14 @@ from test_ui_settings import change, setup
 
 from conftest import NOW, FakeAudiobookshelf, FakeJellyfin, FakeTranscriber
 from kaku import cohere, cuts, fetch
-from kaku.cohere import COHERE, COHERE_FOLDER, CohereTranscriber, placed, units
+from kaku.cohere import COHERE, COHERE_FOLDER, CohereTranscriber, goes_on, leads_on, placed, units
 from kaku.config import Config
 from kaku.db import BACKLOG
 from kaku.main import build
 from kaku.pipeline import ModelNotReady
+from kaku.split import Word
 from kaku.transcript import Segment, sentences
+from kaku.worker import is_kakus_trouble
 
 
 @pytest.fixture(autouse=True)
@@ -115,6 +117,94 @@ def test_the_two_halves_meet_where_it_is_quietest(monkeypatch):
     monkeypatch.setattr(cuts, 'listen', listen)
     one, other = cohere.halves(np.zeros(60 * cuts.RATE, dtype='float32'), {'start': 30.0, 'end': 44.0})
     assert one['start'] == 30 and one['end'] == other['start'] == pytest.approx(36.5, abs=0.1) and other['end'] == 44
+
+
+# The 。 at a cut
+
+@pytest.mark.parametrize('text, leads', [
+    ('犬が庭で。', True), ('その。', True), ('こんな。', True), ('走って。 ', True),
+    ('走ったから。', False), ('走ったけど。', False), ('走ったけれども。', False), ('走ったし。', False), ('走ったので。', False),
+    ('犬が走った。', False), ('走ります。', False), ('庭で', False), ('庭で?', False), ('。', False), ('', False)])
+def test_only_a_word_that_leads_on_may_lose_its_mark(text, leads):
+    assert leads_on(text) is leads
+
+
+def test_whether_the_sentence_goes_on_is_read_where_the_pieces_meet():
+    before, after = '朝になった。犬が庭で。', '走り回った。昼になった。'
+    assert goes_on(before, after, 'なった。犬が庭で走り回った。昼に')
+    assert goes_on(before, after, 'なった。犬が、庭で、走り回った')
+    assert not goes_on(before, after, 'なった。犬が庭で。走り回った。昼に')
+    assert not goes_on(before, after, 'なった犬が庭で?走り回った')
+    for nothing in ('', '。', 'まったく違う話をしている', '朝になった。犬が庭で', '走り回った。昼になった'):
+        assert not goes_on(before, after, nothing), 'the place has to be found'
+
+
+def joined(heard, *texts, seconds=40):
+    """The pieces' texts after `join`, and what was heard again. `texts`: (start, text); `heard`: what `read` answers."""
+    transcriber, asked, steps = CohereTranscriber(), [], []
+
+    def read(sounds):
+        asked.append([len(sound) / cuts.RATE for sound in sounds])
+        answer = heard(len(asked)) if callable(heard) else heard
+        return [(answer, [], [], 0.9) for _ in sounds]
+    transcriber.read = read
+    segments = [(start, Segment(words=[Word(part, start + at, start + at + 0.5) for at, part in enumerate(text.split('|')) if part],
+                                gated=False)) for start, text in texts]
+    times = [(word.start, word.end) for _, segment in segments for word in segment.words]
+    transcriber.join(np.zeros(seconds * cuts.RATE, dtype='float32'), segments, lambda: steps.append(1))
+    assert times == [(word.start, word.end) for _, segment in segments for word in segment.words]
+    return ['|'.join(word.text for word in segment.words) for _, segment in segments], asked
+
+
+def test_a_mark_in_the_middle_of_a_sentence_goes():
+    assert joined('犬が庭で走り回った', (0, '朝だ。|犬が|庭で。'), (14, '走り|回った。')) == (['朝だ。|犬が|庭で', '走り|回った。'], [[10]])
+
+
+def test_every_other_mark_stays():
+    def same(heard, *texts):
+        after, asked = joined(heard, *texts)
+        assert after == [text for _, text in texts]
+        return asked
+    assert same('犬が庭で。走り回った', (0, '犬が|庭で。'), (14, '走り|回った。')) == [[10]], 'the model ends it there again'
+    assert same('犬が走った。昼になった', (0, '犬が|走った。'), (14, '昼に|なった。')) == [], 'a true end isn’t even heard again'
+    assert same('走ったから昼になった', (0, '走った|から。'), (14, '昼に|なった。')) == []
+    assert same('犬が庭で走り回った', (0, '犬が|庭で?'), (14, '走り|回った。')) == []
+    assert same('犬が庭で走り回った', (0, '犬が|庭で。')) == [], 'the last piece has nothing after it'
+    assert same('犬が庭で走り回った', (0, ''), (12, '犬が|庭で。'), (24, ''), (36, '走り|回った。')) == [], 'nor one before a silent piece'
+
+
+def test_the_first_and_the_last_cut_are_heard_as_far_as_there_is_sound():
+    after, asked = joined('犬が庭で走り回って昼になった', (0, '犬が|庭で。'), (3, '走り|回って。'), (18, '昼に|なって。'), (38, '夜。'))
+    assert asked == [[10, 8, 7]], 'the longest first'
+    assert after[:2] == ['犬が|庭で', '走り|回って']
+
+
+def test_the_marks_stay_when_the_sound_cant_be_heard_again():
+    texts = [(14 * at, '犬が|庭で。') if at % 2 == 0 else (14 * at, '走り|回った。') for at in range(20)]
+
+    def heard(time):
+        if time == 1:
+            raise RuntimeError('no such kernel')
+        return '犬が庭で走り回った'
+    after, asked = joined(heard, *texts, seconds=280)
+    assert [len(sounds) for sounds in asked] == [8, 2]
+    assert [text for text in after if text.startswith('犬')] == ['犬が|庭で。'] * 8 + ['犬が|庭で'] * 2
+    assert len(after) == 20
+
+
+def test_out_of_memory_while_hearing_again_is_kakus_trouble():
+    def heard(time):
+        raise RuntimeError('CUDA out of memory. Tried to allocate 1 GiB')
+    with pytest.raises(RuntimeError) as raised:
+        joined(heard, (0, '犬が|庭で。'), (14, '走り|回った。'))
+    assert is_kakus_trouble(raised.value)
+
+
+def test_the_line_goes_on_over_the_cut(transcriber, monkeypatch):
+    said = {15: ('犬が庭で。', ['犬が', '庭で。'], [('犬が', 13.5, 14.0), ('庭で。', 14.0, 14.5)], 0.9),
+            9: ('走った。', ['走った。'], [('走った。', 0.2, 1.0)], 0.8), 6: ('', [], [], 0.0), 10: ('犬が庭で走った', [], [], 0.9)}
+    monkeypatch.setattr(transcriber, 'read', lambda sounds: [said[len(sound) // 16000] for sound in sounds])
+    assert [line['text'] for line in sentences(transcriber.transcribe('audio.wav'))] == ['犬が庭で走った。']
 
 
 def test_it_takes_no_prompt():
