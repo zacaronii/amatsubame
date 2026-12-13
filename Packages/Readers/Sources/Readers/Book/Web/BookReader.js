@@ -498,6 +498,12 @@
 
   /// Applies new settings and keeps the reader on the same text.
   function update(settings) {
+    // Not laid out yet (open is still waiting for fonts or pictures): there's no page to keep,
+    // and open lays the section out with these settings once it's ready.
+    if (!state.pages.length) {
+      applySettings(settings);
+      return;
+    }
     // The place last read (`state.place`): after a resize it's still the character the reader
     // was on, while this page may start a little before it.
     const place = state.place ?? {xpath: currentXPath(), fraction: null};
