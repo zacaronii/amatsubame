@@ -71,4 +71,33 @@ import WebKit
         try await Task.sleep(for: .milliseconds(100))
         #expect(!events.contains { if case .edge = $0 { true } else { false } })
     }
+
+    /// A page replaced while it was still opening: it posts no ready, and a ready from another
+    /// section than the one now loading is dropped, so the new section stays "loading".
+    @Test func aReplacedPagesLateReadyIsntTheNewSections() async throws {
+        let controller = try await section()
+        var events: [BookWebEvent] = []
+        controller.onEvent = { events.append($0) }
+        _ = try await js(controller, """
+            (() => {
+              const img = document.createElement('img');
+              img.id = 'held';
+              Object.defineProperty(img, 'complete', {get: () => false});
+              document.body.appendChild(img);
+              window.bookReader.open({layout: 'paged', writingMode: 'horizontal', section: 3}, 'start');
+              return true;
+            })()
+            """)
+        try await Task.sleep(for: .milliseconds(50))
+        _ = try await js(controller, "window.bookReader.hold(); document.getElementById('held').dispatchEvent(new Event('load')); true")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(!events.contains(.ready), "a held page posts no ready")
+
+        controller.expectedSection = 4
+        _ = try await js(controller, "window.webkit.messageHandlers.book.postMessage({kind: 'ready', vertical: false, section: 3}); true")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(!events.contains(.ready), "another section's ready")
+        _ = try await js(controller, "window.webkit.messageHandlers.book.postMessage({kind: 'ready', vertical: false, section: 4}); true")
+        #expect(try await waitUntil({ events.contains(.ready) }, seconds: 2))
+    }
 }
