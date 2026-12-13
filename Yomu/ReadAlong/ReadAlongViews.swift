@@ -328,9 +328,16 @@ private struct ReadAlongRow: View {
                 return
             }
             preparing = 0.1
-            let runs = try await BookTextCollector.runs(chapterId: chapter.id, repository: environment.books) { fraction in
+            let text = try await BookTextCollector.text(chapterId: chapter.id, repository: environment.books) { fraction in
                 preparing = 0.1 + fraction * 0.7
             }
+            // Part of the book couldn't be read: a match made without it would miss that part
+            // for good, so none is saved (the last one, if any, stays).
+            guard text.complete else {
+                message = "Part of the book couldn't be read, so nothing was matched. \(pair.cues == nil ? "Get it ready" : "Match") again to try once more."
+                return
+            }
+            let runs = text.runs
             let words = document.sentences.flatMap { sentence in
                 sentence.words.isEmpty ? [TimedWord(text: sentence.text, start: sentence.start, end: sentence.end)]
                     : sentence.words.map { TimedWord(text: $0.text, start: $0.start, end: $0.end) }

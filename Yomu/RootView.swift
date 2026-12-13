@@ -96,13 +96,9 @@ struct RootView: View {
                 // The library's toolbar (back, title, menus) would act on the hidden tabs.
                 .toolbar(environment.readingSession == nil ? .automatic : .hidden, for: .windowToolbar)
             if let session = environment.readingSession {
+                // Escape closes it too (`ReaderContainer`), the same way as its Close button.
                 ReaderContainer(session: session) { environment.readingSession = nil }
                     .background(.black)
-                    .onKeyPress(.escape) {
-                        NotificationCenter.default.post(name: .readerDidClose, object: nil)
-                        environment.readingSession = nil
-                        return .handled
-                    }
                     .transition(.opacity)
             }
         }

@@ -174,8 +174,13 @@ public actor BookRepository {
 
     /// Removes cached books, keeping downloads.
     public func clear() {
+        clear(keeping: nil)
+    }
+
+    /// Removes cached books, keeping downloads and `open`, the book the reader has open.
+    public func clear(keeping open: Int?) {
         let folders = (try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
-        for folder in folders where !Self.isPinned(folder) {
+        for folder in folders where !Self.isPinned(folder) && (open == nil || Int(folder.lastPathComponent) != open) {
             try? FileManager.default.removeItem(at: folder)
         }
     }

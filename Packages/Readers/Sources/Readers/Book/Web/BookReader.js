@@ -316,26 +316,41 @@
     state.place = {xpath, fraction: total ? before / total : null};
     post({kind: 'position', page: state.page, pages: state.pages.length, xpath, vertical: state.vertical,
           moved: state.moved || state.settings.layout === 'scroll' && (scrolledByUser || autoSpeed > 0),
-          characters: before, total, atEnd: atEnd(), section: state.settings.section});
+          characters: before, total, atEnd: atEnd(), section: state.settings.section, relaid: relaying});
   }
 
   /// The section's end is on screen: its last page (or spread) when paging, scrolled to within a
   /// line of the end when scrolling (the scroll layout is one long page).
   function atEnd() {
+    if (latePictures > 0) return false;
     if (state.settings.layout === 'scroll') return autoRoom() < 40;
     return state.page >= state.pages.length - step();
   }
 
+  /// Turns are taken only once the section has pages: opening waits for its fonts and pictures
+  /// first, however long that takes, and a turn meanwhile would go past its edge (skipping the
+  /// section, or marking the book read in the last one). `held`: Swift is loading another
+  /// section in this page's place, so this one doesn't turn any more either.
+  let held = false;
+  const turnable = () => !held && state.pages.length > 0;
+  /// `hold(false)`: the load failed, and this page is the one showing again.
+  function hold(on = true) {
+    held = on !== false;
+    if (held) autoScroll(0);
+  }
+
   function next() {
+    if (!turnable()) { post({kind: 'heldTurn', direction: 'next'}); return; }
     state.moved = true;
     if (state.page + step() < state.pages.length) showPage(state.page + step());
-    else post({kind: 'edge', direction: 'next'});
+    else post({kind: 'edge', direction: 'next', section: state.settings.section});
   }
 
   function previous() {
+    if (!turnable()) { post({kind: 'heldTurn', direction: 'previous'}); return; }
     state.moved = true;
     if (state.page > 0) showPage(spreadStart(Math.max(state.page - step(), 0)));
-    else post({kind: 'edge', direction: 'previous'});
+    else post({kind: 'edge', direction: 'previous', section: state.settings.section});
   }
 
   /// The facing page: shows page `index` of this section, or a blank page past its end (a
@@ -422,18 +437,132 @@
   /// `at`: 'start', 'end', {xpath}, {fragment}, or {xpath, fraction}: the place as a fraction of
   /// the section's characters (exact in paged layouts), the xpath for scrolling.
   async function open(settings, at) {
+    // Opening starts once the document is parsed (Swift is told 'loaded'), not once everything
+    // has loaded: a picture that never arrives would hold that forever. The book's stylesheets
+    // set the writing direction, so they come first (each picture and stylesheet for at most
+    // `pictureWait`), then its fonts, then its pictures.
+    const deadline = Date.now() + pictureWait;
+    const loaded = (element) => new Promise((done) => {
+      element.addEventListener('load', done, {once: true});
+      element.addEventListener('error', done, {once: true});
+    });
+    const until = (promises) => Promise.race([Promise.all(promises),
+      new Promise((done) => setTimeout(done, Math.max(0, deadline - Date.now())))]);
+    await until([...document.querySelectorAll('link[rel~="stylesheet"]')].filter((link) => !link.sheet).map(loaded));
     ensureMasks();
     applySettings(settings);
-    await document.fonts?.ready;
-    await Promise.all([...document.images].filter((img) => !img.complete).map((img) => new Promise((done) => {
-      img.addEventListener('load', done, {once: true});
-      img.addEventListener('error', done, {once: true});
-    })));
+    // `document.fonts.ready` waits for the whole document to load: instead, lay out once (which
+    // asks for the fonts the text uses) and wait for those.
+    void document.body.getBoundingClientRect();
+    await until([...(document.fonts ?? [])].filter((face) => face.status === 'loading').map((face) => face.loaded.catch(() => {})));
+    // The pictures set the layout, but one that's slow (from the internet) or never loads
+    // mustn't keep the section hidden: past a short wait it opens without them, and is laid
+    // out again, at the same place, as each late one arrives.
+    const waiting = [...document.images].filter((img) => !img.complete);
+    await until(waiting.map(loaded));
+    const late = waiting.filter((img) => !img.complete);
+    latePictures = late.length;
+    for (const img of late) {
+      const arrived = () => {
+        img.removeEventListener('load', arrived);
+        img.removeEventListener('error', arrived);
+        latePictures = Math.max(0, latePictures - 1);
+        lateLayout();
+      };
+      img.addEventListener('load', arrived);
+      img.addEventListener('error', arrived);
+    }
+    // Given up on after a while (a lazy picture far along may never load): the end counts again.
+    if (latePictures) setTimeout(() => { latePictures = 0; }, lateGiveUp);
     layout(at);
     // Shown only once laid out and positioned (hidden from document start), so turning
     // into a new section doesn't flash the wrong page or an unstyled one.
     root.style.removeProperty('opacity');
-    post({kind: 'ready', vertical: state.vertical});
+    // Being replaced by another section meanwhile: this page's ready isn't the new one's.
+    if (held) return;
+    post({kind: 'ready', vertical: state.vertical, section: state.settings.section});
+  }
+
+  /// How long opening waits for the section's pictures, in milliseconds.
+  const pictureWait = 1500;
+  /// Pictures still to come after the section opened. Until they're in (or given up on, after
+  /// `lateGiveUp` ms), the last page isn't the section's end: one could push text onto another
+  /// page, and a last section would be marked read too early.
+  let latePictures = 0;
+  const lateGiveUp = 10000;
+  /// A picture that arrived after the section opened. Paging: lay out again on the text the
+  /// reader is on (the place's character count, so a book with nothing but <div>s keeps it too;
+  /// several arriving together lay out once). Scrolling: nothing to paginate, the text on screen
+  /// is kept where it was. Either way it's the page moving, not the reader: what it reports is
+  /// marked `relaid`, which Swift shows but never records.
+  let lateTimer;
+  function lateLayout() {
+    if (state.settings.layout !== 'paged') {
+      keepScrollAnchor();
+      return;
+    }
+    clearTimeout(lateTimer);
+    lateTimer = setTimeout(() => {
+      if (!state.pages.length) return;
+      relaying = true;
+      try { relayout(state.place ?? {xpath: currentXPath(), fraction: null}); } finally { relaying = false; }
+    }, 50);
+  }
+
+  /// True while the page lays itself out again (not the reader moving): reports say `relaid`.
+  let relaying = false;
+
+  // The Scroll layout's anchor: the first character on screen and how far it was from the
+  // screen's start edge, taken at every scroll (the reader's or auto-scroll's). A picture
+  // arriving above it pushes the text along; scrolling by as much puts it back.
+  // `anchorScrollUntil`: scrolls until then are the page's (keeping the anchor, or WebKit's own
+  // scroll anchoring as the picture pushes the text), not the reader's.
+  let scrollAnchor = null, anchorScrollUntil = 0;
+
+  /// Where a character is along the reading axis, from the screen's start edge (nil: not laid out).
+  function anchorPosition(node, offset) {
+    const range = document.createRange();
+    const end = Math.min(offset + 1, node.length);
+    range.setStart(node, Math.max(0, end - 1));
+    range.setEnd(node, end);
+    const rect = range.getBoundingClientRect();
+    if (!rect.width && !rect.height) return null;
+    return state.vertical ? window.innerWidth - rect.right : rect.top;
+  }
+
+  /// The first text on screen: probed from the start edge's corner (a few lines in, in case the
+  /// first point is between lines or on a picture).
+  function firstVisibleText() {
+    const probes = [];
+    for (let along = 4; along < Math.min(contentLength(), 160); along += 12) {
+      for (let across = 8; across < 200; across += 48) {
+        probes.push(state.vertical ? [window.innerWidth - pad('right') - along, pad('top') + across]
+                                   : [pad('left') + across, pad('top') + along]);
+      }
+    }
+    for (const [x, y] of probes) {
+      const range = document.caretRangeFromPoint?.(x, y);
+      const node = range?.startContainer;
+      if (node?.nodeType !== Node.TEXT_NODE || !node.textContent.trim() || node.parentElement?.closest('rt, rp, .kb-mask')) continue;
+      const at = anchorPosition(node, range.startOffset);
+      if (at != null) return {node, offset: range.startOffset, at};
+    }
+    return null;
+  }
+
+  function takeScrollAnchor() {
+    if (state.settings.layout !== 'paged') scrollAnchor = firstVisibleText();
+  }
+
+  function keepScrollAnchor() {
+    // The scrolls this causes are the page's: not the reader's, and not reported as theirs.
+    anchorScrollUntil = performance.now() + 200;
+    const anchor = scrollAnchor;
+    if (!anchor?.node.isConnected) return;
+    const at = anchorPosition(anchor.node, anchor.offset);
+    if (at == null || Math.abs(at - anchor.at) < 1) return;
+    const delta = at - anchor.at;
+    if (state.vertical) window.scrollBy(-delta, 0); else window.scrollBy(0, delta);
   }
 
   /// Hanging indents (contents pages, lists) can push text past the top margin (the
@@ -492,12 +621,19 @@
       if (at === 'end') window.scrollTo(state.vertical ? -document.body.scrollWidth : 0, state.vertical ? 0 : document.body.scrollHeight);
       else if (at?.xpath) scrollTo(resolveXPath(at.xpath));
       else if (at?.fragment) scrollTo(document.getElementById(at.fragment));
+      takeScrollAnchor();
       report();
     }
   }
 
   /// Applies new settings and keeps the reader on the same text.
   function update(settings) {
+    // Not laid out yet (open is still waiting for fonts or pictures): there's no page to keep,
+    // and open lays the section out with these settings once it's ready.
+    if (!state.pages.length) {
+      applySettings(settings);
+      return;
+    }
     // The place last read (`state.place`): after a resize it's still the character the reader
     // was on, while this page may start a little before it.
     const place = state.place ?? {xpath: currentXPath(), fraction: null};
@@ -511,8 +647,10 @@
   /// its character, and taking that start as the place would move back a little more on
   /// every resize (folding and unfolding). A page turn sets a new place.
   function relayout(place) {
-    layout(place?.xpath ? place : 'start');
-    if (place?.xpath) state.place = place;
+    // A place with no element to name (text in <div>s) still has its character count.
+    const usable = place?.xpath || place?.fraction != null;
+    layout(usable ? place : 'start');
+    if (usable) state.place = place;
     placeLookupMark();
     placeReadAlongMark();
     placeUserMarks();
@@ -595,13 +733,21 @@
   // fingerScrolled: since the last scroll settled, so read-along can tell your scrolling from its own.
   let scrollTimer = null, scrolledByUser = false, fingerScrolled = false;
   ['touchmove', 'wheel', 'keydown'].forEach((type) => document.addEventListener(type, () => { scrolledByUser = fingerScrolled = true; }, {passive: true}));
+  // `readerScrolled`: since the last report, some scroll wasn't the page keeping its anchor.
+  let readerScrolled = false;
   window.addEventListener('scroll', () => {
     if (state.settings.layout === 'paged') return;
+    if (performance.now() >= anchorScrollUntil) {
+      readerScrolled = true;
+      takeScrollAnchor();
+    }
     clearTimeout(scrollTimer);
     scrollTimer = setTimeout(() => {
       if (fingerScrolled) post({kind: 'userScroll'});
       fingerScrolled = false;
-      report();
+      relaying = !readerScrolled;
+      readerScrolled = false;
+      try { report(); } finally { relaying = false; }
     }, 300);
   });
 
@@ -634,8 +780,9 @@
         dwellSpent += seconds;
         if (scrolledThisSection || dwellSpent >= dwell) {
           autoScroll(0);
+          if (!turnable()) return;
           report();
-          post({kind: 'edge', direction: 'next'});
+          post({kind: 'edge', direction: 'next', section: state.settings.section});
           return;
         }
       } else {
@@ -1182,11 +1329,13 @@
     return {xpath: currentXPath(), text: text.slice(0, 40)};
   }
 
-  window.bookReader = {open, update, repaint, next, previous, follow, currentXPath, resolveXPath, xpathTo, audit,
+  window.bookReader = {open, hold, update, repaint, next, previous, follow, currentXPath, resolveXPath, xpathTo, audit,
     highlight, clearHighlight,
     wordRuns, markWords, unmarkWords,
     marks: {show: showUserMarks, sentenceAt, markAt, pageStart},
     found: {show: (run, offset, length) => showReadAlong(run, offset, length, true, true), clear: clearReadAlong},
     readAlong: {show: showReadAlong, clear: clearReadAlong, split: () => readAlongSplit, advance: advanceReadAlong, lastTap: () => lastTap, xpathOfRun, firstVisiblePlace},
     pageCount: () => state.pages.length, page: () => state.page, autoScroll, textMetrics};
+  // The document is parsed (these scripts run at its end): the section can start opening.
+  post({kind: 'loaded', url: location.href});
 })();

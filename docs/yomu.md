@@ -7,6 +7,7 @@ Target and scheme `Yomu` (folder `Yomu/`, tests `YomuTests` and `YomuUITests`), 
 - OCR UI tests also need `TEST_RUNNER_UITEST_OCR_MODELS=<folder containing compiled/>` plus `TEST_RUNNER_UITEST_DICTIONARY_ZIPS`, `TEST_RUNNER_UITEST_LIBRARY` and `TEST_RUNNER_UITEST_SERIES` (a Japanese series).
 - Debug-only test hooks for the manga reader: `UITEST_READER_TAPS` (tap zones), `UITEST_READER_OPENS_AT_END` (open on the last page), `UITEST_WIDE_PAGES=<0-based pages>` (treat those pages as wide, for Split Wide Pages; the test account has no wide page), `UITEST_CROP=<fraction>` (Crop Borders crops that much off every side; the test account's pages have no margins).
 - Book UI tests (`BookUITests`): add `TEST_RUNNER_UITEST_BOOK_LIBRARY` and `TEST_RUNNER_UITEST_BOOK_SERIES` (a library and an EPUB series in it) to the Kavita env; `TEST_RUNNER_UITEST_DICTIONARY_ZIPS` enables the lookup test.
+- A book's own scripts don't run in the book reader (`allowsContentJavaScript = false` in `BookWebController`); the reader's user scripts and `evaluateJavaScript` still do. Test: `BookScriptsTests`.
 - Book reader JS can be checked outside the app with a small WKWebView harness that injects `book.css`, `TextTapBridge.js` and `BookReader.js` into an unpacked chapter (off-screen views don't run animation frames, so don't rely on rAF).
 - Reader debug launch options: `READER_DOWNLOAD_CHAPTERS=<chapterId>:<seriesId>,…` queues those downloads (from the library cache); `READER_REMOVE_DOWNLOADS=<chapterId>,…` or `=automatic` removes them (cleanup after live checks).
 - Page turning:
