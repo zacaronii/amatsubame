@@ -138,6 +138,78 @@ func fixture(_ name: String) throws -> Data { try Fixture.data(name, in: .module
         #expect(try secrets.secret(for: .audiobookshelfRefreshToken) == "REDACTED-refresh")
     }
 
+    /// The refresh answer's user has a field Kiku doesn't read that's null (listening progress):
+    /// the new pair is kept all the same (the server has already switched to it).
+    @Test func aRefreshAnswerIsReadForItsTokensOnly() async throws {
+        let answer = #"{"user":{"id":"u1","username":"ann","mediaProgress":[{"id":null,"progress":null}],"accessToken":"new-access","refreshToken":"new-refresh"}}"#
+        let transport = StubTransport { request in
+            switch request.url?.path() {
+            case "/auth/refresh": (200, Data(answer.utf8))
+            case "/api/libraries": request.value(forHTTPHeaderField: "Authorization") == "Bearer new-access"
+                ? (200, try fixture("libraries.json")) : (401, Data())
+            default: (404, Data())
+            }
+        }
+        let (client, secrets) = try client(transport, token: "old", refresh: "r1")
+        #expect(try await client.libraries().count == 3)
+        #expect(try secrets.secret(for: .audiobookshelfRefreshToken) == "new-refresh")
+    }
+
+    /// A 403 is no access (or a proxy's answer): not renewed. And a 403 on the refresh itself
+    /// (a proxy in front) leaves the sign-in alone; only a 401 there ends it.
+    @Test func aForbiddenAnswerIsntAnExpiredToken() async throws {
+        let forbidden = StubTransport { _ in (403, Data()) }
+        let (client, secrets) = try client(forbidden, token: "old", refresh: "r1")
+        await #expect(throws: ConnectionError.unauthorized) { try await client.libraries() }
+        #expect(forbidden.requests.map { $0.url!.path() } == ["/api/libraries"])
+        #expect(try secrets.secret(for: .audiobookshelfToken) == "old")
+
+        let proxied = StubTransport { request in request.url?.path() == "/auth/refresh" ? (403, Data()) : (401, Data()) }
+        let (other, otherSecrets) = try self.client(proxied, token: "old", refresh: "r1")
+        await #expect(throws: ConnectionError.self) { try await other.libraries() }
+        #expect(try otherSecrets.secret(for: .audiobookshelfToken) == "old")
+        #expect(try otherSecrets.secret(for: .audiobookshelfRefreshToken) == "r1")
+    }
+
+    /// Signed out, or signed in again, while a refresh was on its way: its answer doesn't put the
+    /// old session back over that.
+    @Test func aRefreshOverTakenBySigningOutOrInDoesntWrite() async throws {
+        let secrets = InMemorySecretStore()
+        try secrets.setSecret("old", for: .audiobookshelfToken)
+        try secrets.setSecret("r1", for: .audiobookshelfRefreshToken)
+        let transport = StubTransport { request in
+            switch request.url?.path() {
+            case "/auth/refresh":
+                // Signed in again meanwhile.
+                try secrets.setSecret("fresh", for: .audiobookshelfToken)
+                try secrets.setSecret("fresh-refresh", for: .audiobookshelfRefreshToken)
+                return (200, try fixture("login.json"))
+            case "/api/libraries":
+                return ["Bearer fresh"].contains(request.value(forHTTPHeaderField: "Authorization") ?? "")
+                    ? (200, try fixture("libraries.json")) : (401, Data())
+            default: return (404, Data())
+            }
+        }
+        let client = AudiobookshelfClient(baseURL: base, tokens: AudiobookshelfTokens(secrets: secrets), http: HTTPClient(transport: transport))
+        #expect(try await client.libraries().count == 3, "goes on with the new sign-in")
+        #expect(try secrets.secret(for: .audiobookshelfRefreshToken) == "fresh-refresh")
+
+        let signedOut = InMemorySecretStore()
+        try signedOut.setSecret("old", for: .audiobookshelfToken)
+        try signedOut.setSecret("r1", for: .audiobookshelfRefreshToken)
+        let outTransport = StubTransport { request in
+            if request.url?.path() == "/auth/refresh" {
+                try signedOut.setSecret(nil, for: .audiobookshelfToken)
+                try signedOut.setSecret(nil, for: .audiobookshelfRefreshToken)
+                return (200, try fixture("login.json"))
+            }
+            return (401, Data())
+        }
+        let outClient = AudiobookshelfClient(baseURL: base, tokens: AudiobookshelfTokens(secrets: signedOut), http: HTTPClient(transport: outTransport))
+        await #expect(throws: ConnectionError.sessionExpired) { try await outClient.libraries() }
+        #expect(try signedOut.secret(for: .audiobookshelfToken) == nil, "signed out stays signed out")
+    }
+
     @Test func anUnreachableRefreshKeepsTheSignIn() async throws {
         let transport = StubTransport { request in
             if request.url?.path() == "/auth/refresh" { throw URLError(.notConnectedToInternet) }

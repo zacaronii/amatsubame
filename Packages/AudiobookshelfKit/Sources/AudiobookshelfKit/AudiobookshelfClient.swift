@@ -99,18 +99,48 @@ public actor AudiobookshelfTokens {
         return try await task.value
     }
 
-    /// One `POST /auth/refresh`, keeping the new pair.
+    /// The refresh answer's tokens, and nothing else of the user: a field of it Kiku doesn't
+    /// read (a null in its listening progress) mustn't lose the new pair the server has already
+    /// switched to.
+    struct RefreshAnswer: Decodable {
+        struct User: Decodable {
+            var accessToken: String?
+            var refreshToken: String?
+        }
+        var user: User
+    }
+
+    /// One `POST /auth/refresh`, keeping the new pair. Only a 401 is the token refused; a 403 or
+    /// another answer (a proxy in front) is a server problem that leaves the sign-in alone.
     private static func renew(_ refreshToken: String, baseURL: URL, http: HTTPClient,
                               secrets: any SecretStore) async throws(ConnectionError) -> String {
         var request = URLRequest(url: baseURL.appending(path: "auth/refresh"))
         request.httpMethod = "POST"
         request.setValue(refreshToken, forHTTPHeaderField: "x-refresh-token")
         request.setValue("application/json", forHTTPHeaderField: "Accept")
-        let user = try await http.decode(AudiobookshelfLogin.self, from: request).user
+        let result = try await http.sendRaw(request)
+        switch result.response.statusCode {
+        case 200..<300: break
+        case 401: throw .unauthorized
+        case let status: throw .server(status: status)
+        }
+        let user: RefreshAnswer.User
+        do {
+            user = try JSONDecoder().decode(RefreshAnswer.self, from: result.data).user
+        } catch {
+            throw .unexpectedResponse(String(describing: error))
+        }
         guard let access = user.accessToken else { throw .unexpectedResponse("No access token in the refresh answer.") }
         do {
+            // Signed out, or signed in again, while this refresh was out: that stands.
+            guard try secrets.secret(for: .audiobookshelfRefreshToken) == refreshToken else {
+                guard let current = try secrets.secret(for: .audiobookshelfToken) else { throw ConnectionError.sessionExpired }
+                return current
+            }
             try secrets.setSecret(access, for: .audiobookshelfToken)
             if let next = user.refreshToken { try secrets.setSecret(next, for: .audiobookshelfRefreshToken) }
+        } catch let error as ConnectionError {
+            throw error
         } catch {
             throw .message(error.localizedDescription)
         }
@@ -362,25 +392,29 @@ public struct AudiobookshelfClient: Sendable {
         return request
     }
 
-    /// Sends with the current token; an expired one is refreshed once and the request retried.
+    /// Sends with the current token; an expired one (401) is refreshed once and the request
+    /// retried. A 403 is no access (or a proxy's answer), not a reason to renew.
     private func send(_ request: URLRequest) async throws(ConnectionError) -> HTTPResponse {
-        do {
-            return try await http.send(authorized(request))
-        } catch .unauthorized {
-            let renewed: String?
-            do {
-                renewed = try await tokens?.refresh(baseURL: baseURL, http: http)
-            } catch ConnectionError.sessionExpired {
-                throw .sessionExpired
-            } catch let error as ConnectionError where error.isTransient {
-                throw error
-            } catch {
-                throw .unauthorized
-            }
-            guard let renewed else { throw .unauthorized }
-            var retry = request
-            retry.setValue("Bearer \(renewed)", forHTTPHeaderField: "Authorization")
-            return try await http.send(retry)
+        let first = try await http.sendRaw(authorized(request))
+        switch first.response.statusCode {
+        case 200..<300: return first
+        case 401: break
+        case 403: throw .unauthorized
+        case let status: throw .server(status: status)
         }
+        let renewed: String?
+        do {
+            renewed = try await tokens?.refresh(baseURL: baseURL, http: http)
+        } catch ConnectionError.sessionExpired {
+            throw .sessionExpired
+        } catch let error as ConnectionError where error.isTransient {
+            throw error
+        } catch {
+            throw .unauthorized
+        }
+        guard let renewed else { throw .unauthorized }
+        var retry = request
+        retry.setValue("Bearer \(renewed)", forHTTPHeaderField: "Authorization")
+        return try await http.send(retry)
     }
 }
