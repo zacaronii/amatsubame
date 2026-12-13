@@ -21,6 +21,33 @@ struct RecordingHandler: OutboxHandler {
         )
     }
 
+    /// After a startup error the environment runs over a stand-in database: the dictionaries'
+    /// folders must not be taken for leftovers.
+    @Test func aStartupErrorLeavesTheDictionariesAlone() throws {
+        let temp = FileManager.default.temporaryDirectory.appending(path: "common-\(UUID().uuidString)")
+        let folder = temp.appending(path: "Dictionaries/some-dictionary")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let common = CommonEnvironment(database: try AppDatabase.inMemory(), secrets: InMemorySecretStore(),
+                                       mediaDirectory: temp.appending(path: "Media"), dictionaryDirectory: temp.appending(path: "Dictionaries"),
+                                       startupError: "Couldn't open the database")
+        common.dictionaries.removeUnfinishedImports(olderThan: 0)
+        #expect(FileManager.default.fileExists(atPath: folder.path(percentEncoded: false)))
+    }
+
+    /// The shared setup is there but can't be opened: the app runs on its own setup and says so.
+    @Test func aSharedSetupThatCantOpenIsShown() throws {
+        let temp = FileManager.default.temporaryDirectory.appending(path: "common-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: temp, withIntermediateDirectories: true)
+        // A file where the setup's folder should be.
+        let blocked = temp.appending(path: "Shared")
+        try Data().write(to: blocked)
+        let common = CommonEnvironment(database: try AppDatabase.inMemory(), secrets: InMemorySecretStore(),
+                                       mediaDirectory: temp.appending(path: "Media"), dictionaryDirectory: temp.appending(path: "Dictionaries"),
+                                       sharedSetup: SharedSetup(root: blocked))
+        #expect(common.sharedSetupProblem?.hasPrefix("Couldn't open the shared setup") == true)
+        #expect(common.setupMode == nil)
+    }
+
     @Test func appHandlersAndCardsAreRegistered() async throws {
         let common = try environment(sendsCards: true, handlers: [RecordingHandler()])
         try common.outbox.enqueue(Data("{}".utf8), kind: .kavitaProgress)
@@ -66,7 +93,8 @@ struct RecordingHandler: OutboxHandler {
     @Test func todayCountsOnlyToday() throws {
         let common = try environment(sendsCards: false)
         let subject = ActivitySubject(kind: .reading, seriesKey: "1", seriesTitle: "そら", itemKey: "9")
-        let now = Date()
+        // Midday: "a minute ago" is still today (CI ran it at 00:00:23 and it wasn't).
+        let now = try #require(Calendar.current.date(bySettingHour: 12, minute: 0, second: 0, of: Date()))
         try common.activity.record(subject, at: now.addingTimeInterval(-86_400 * 2), characters: 500)
         try common.activity.record(subject, at: now.addingTimeInterval(-60), characters: 300)
         try common.activity.record(subject, at: now, characters: 100)

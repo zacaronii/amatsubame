@@ -21,7 +21,7 @@ public final class BookReaderModel {
     /// Set by the app when it offers more than the series' next (reading in a reading list).
     public var nextOffer: NextOffer?
     public private(set) var state = LoadState.loading
-    public private(set) var package: EpubPackage?
+    public internal(set) var package: EpubPackage?
     /// The spine item on screen (Kavita's page).
     public private(set) var spineIndex = 0
     /// Page within the section, and how many it has.
@@ -184,7 +184,19 @@ public final class BookReaderModel {
 
     // MARK: Loading
 
+    /// When the page's process last ended for which section (this page's, and the facing one's).
+    private var processEnds: [Bool: (section: Int, at: Date)] = [:]
+
+    /// Notes a process end: false when the same section's page ended it within 30 s already
+    /// (loading it again would only end it again).
+    func noteProcessEnd(companion: Bool, now: Date = .now) -> Bool {
+        defer { processEnds[companion] = (spineIndex, now) }
+        guard let last = processEnds[companion] else { return true }
+        return last.section != spineIndex || now.timeIntervalSince(last.at) > 30
+    }
+
     public func load() async {
+        processEnds = [:]
         state = .loading
         do {
             let book = try await repository.book(chapterId: chapter.chapterId)
@@ -234,6 +246,8 @@ public final class BookReaderModel {
         case start, end
         case xpath(String)
         case fragment(String)
+        /// A place as the page script takes it (one a load was asked to open at).
+        case script(String)
         /// This device's own place: a fraction of the section's characters (exact in paged
         /// layouts, where a page can start inside a paragraph), the xpath for scrolling.
         case place(xpath: String?, fraction: Double)
@@ -244,6 +258,7 @@ public final class BookReaderModel {
             case .end: "'end'"
             case .xpath(let path): "{xpath: \(BookWebController.jsString(path))}"
             case .fragment(let id): "{fragment: \(BookWebController.jsString(id))}"
+            case .script(let script): script
             case let .place(xpath, fraction): "{xpath: \(BookWebController.jsString(xpath ?? "")), fraction: \(fraction)}"
             }
         }
@@ -261,10 +276,26 @@ public final class BookReaderModel {
     }
 
     func open(section: Int, at position: Position) {
-        guard let package, let web, package.spine.indices.contains(section),
+        guard let package, package.spine.indices.contains(section),
               let url = BookSchemeHandler.url(chapterId: chapter.chapterId, path: package.spine[section].path) else { return }
         spineIndex = section
-        web.load(url, settings: jsSettings, at: position.script)
+        if section != sectionCount - 1 { finishedHere = false }
+        // The place reported next is this section's (until then there's none: not the last one's).
+        currentXPath = nil
+        loadingSince = .now
+        // The page tells which section it is in its reports: the last one's page lives on until
+        // the new one has loaded, and a late report of it isn't this section's.
+        web?.load(url, settings: jsSettings.merging(["section": section]) { $1 }, at: position.script)
+    }
+
+    /// When a section began loading, until its page says it's ready (nil: shown). Meanwhile the
+    /// page still showing is the last section's: a turn there would report its edge again and
+    /// skip a section (or mark the book read), and its place would be taken for the new
+    /// section's. Not past a few seconds, so a load that never answers doesn't stop paging.
+    var loadingSince: Date?
+
+    var isLoadingSection: Bool {
+        loadingSince.map { Date.now.timeIntervalSince($0) < 3 } ?? false
     }
 
     var jsSettings: [String: Any] {
@@ -294,6 +325,7 @@ public final class BookReaderModel {
     // MARK: Navigation
 
     public func nextPage() {
+        guard !isLoadingSection else { return }
         leaveSearchPlace()
         hasMoved = true
         readAlong?.userTurnedPage()
@@ -301,6 +333,7 @@ public final class BookReaderModel {
     }
 
     public func previousPage() {
+        guard !isLoadingSection else { return }
         leaveSearchPlace()
         hasMoved = true
         readAlong?.userTurnedPage()
@@ -401,7 +434,7 @@ public final class BookReaderModel {
             if let cue = readAlongCue, cue.section == spineIndex {
                 companion?.run("window.bookReader?.readAlong.show(\(cue.run), \(cue.offset), \(cue.length), false)")
             }
-        case let .position(page, pages, _, _, _, _, _):
+        case let .position(page, pages, _, _, _, _, _, _, _):
             // The facing page must be the one after this page, with the same page breaks: when
             // it isn't (laid out at another size, or a turn it missed), ask again, a few times.
             let wanted = sectionPage + 1
@@ -413,6 +446,11 @@ public final class BookReaderModel {
             } else {
                 companion?.run("window.bookReader?.follow(\(wanted))")
             }
+        case .processEnded:
+            // The facing page went blank: load it again, unless it keeps ending.
+            guard noteProcessEnd(companion: true) else { return }
+            companionSection = nil
+            syncCompanion()
         case .edge, .userScrolled, .input, .failed:
             break
         }
@@ -421,12 +459,21 @@ public final class BookReaderModel {
     /// Corrections sent to the facing page since this page last moved.
     private var companionRetries = 0
 
+    /// Where a read book's place is saved: one past its last section (in the last section it's
+    /// still in progress).
+    var finishedPage: Int { max(chapter.pages, sectionCount) }
+
+    /// The book was read to its end in this sitting: it stays read until the reader leaves the
+    /// last section.
+    private var finishedHere = false
+
     /// The forward edge of the last section: the next volume, if there is one.
     public private(set) var reachedEnd = false
 
     func handle(_ event: BookWebEvent) {
         switch event {
-        case let .position(page, pages, xpath, vertical, characters, sectionCharacters, moved):
+        case let .position(page, pages, xpath, vertical, characters, sectionCharacters, moved, atEnd, section):
+            if let section, section != spineIndex { return }
             if moved { hasMoved = true }
             let readBefore = charactersRead
             sectionPage = page
@@ -442,7 +489,10 @@ public final class BookReaderModel {
             companionRetries = 0
             syncCompanion()
             if hasMoved {
-                recorder.record(page: spineIndex, scrollId: xpath.isEmpty ? nil : xpath, characters: charactersRead)
+                // The book's end, reached by reading: read (saved one past the last section), and
+                // it stays read while the reader is still in the last section (a page back).
+                if atEnd, spineIndex == sectionCount - 1 { finishedHere = true }
+                recorder.record(page: finishedHere ? finishedPage : spineIndex, scrollId: xpath.isEmpty ? nil : xpath, characters: charactersRead)
                 // Stats: characters gained by paging on; a jump (contents, a link) counts only as time.
                 let gained = charactersRead - readBefore
                 try? activity?.record(ActivitySubject(kind: .reading, seriesKey: String(chapter.seriesId), seriesTitle: chapter.seriesTitle,
@@ -451,13 +501,15 @@ public final class BookReaderModel {
                 noteGoalReached()
             }
         case .edge(let forward):
+            guard !isLoadingSection else { return }
             hasMoved = true
             if forward {
                 if spineIndex + 1 < sectionCount {
                     open(section: spineIndex + 1, at: .start)
                 } else {
-                    // Reading the last page marks the volume read in Kavita.
-                    recorder.record(page: sectionCount - 1, scrollId: nil, characters: totalCharacters)
+                    // Paging past the last page marks the volume read in Kavita.
+                    finishedHere = true
+                    recorder.record(page: finishedPage, scrollId: nil, characters: totalCharacters)
                     // Auto-scroll stops at the book's end (it carries on across sections).
                     autoScroll.stop()
                     reachedEnd = true
@@ -486,6 +538,7 @@ public final class BookReaderModel {
                 open(section: index, at: fragment.map { .fragment($0) } ?? .start)
             }
         case .ready:
+            loadingSince = nil
             Task { await markWords() }
             showMarks()
             // A new section loaded while auto-scrolling (it reached the last one's end): on.
@@ -511,7 +564,16 @@ public final class BookReaderModel {
                 }
             }
         case .failed(let message):
+            loadingSince = nil
             showMessage(message)
+        case .processEnded(let opening):
+            // WebKit's page process ended (memory pressure): the same section again, where it was
+            // (or where it was to open, mid-load). One that keeps ending it stops, with Retry.
+            guard noteProcessEnd(companion: false) else {
+                state = .failed("This part of the book keeps stopping the page (it may be too large to show).")
+                return
+            }
+            open(section: spineIndex, at: opening.map { .script($0) } ?? currentXPath.map { .xpath($0) } ?? .start)
         }
     }
 

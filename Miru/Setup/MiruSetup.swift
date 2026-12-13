@@ -77,6 +77,7 @@ struct MiruServerStep: View {
                 .accessibilityIdentifier("setup.server.status")
             }
             .task { await signInToDemo(model) }
+            .modifier(SameServerQuestionAlert(model: model))
         } else {
             Color.clear.onAppear {
                 model = JellyfinSettingsModel(environment: environment.common)

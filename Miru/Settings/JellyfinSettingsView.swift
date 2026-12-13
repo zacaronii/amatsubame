@@ -51,6 +51,7 @@ struct JellyfinSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Jellyfin")
+        .modifier(SameServerQuestionAlert(model: model))
     }
 }
 

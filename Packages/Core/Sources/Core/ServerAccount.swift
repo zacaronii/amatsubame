@@ -19,6 +19,10 @@ public struct ServerAccount: Codable, Equatable, Sendable, FetchableRecord, Pers
     /// A public demo server shared by everyone trying the apps: nothing is written to it
     /// (reading, watching and listening places, marks, lists stay on this device).
     public var isDemo = false
+    /// The account key this account is known by when it isn't its own address's: the same
+    /// server signed in to at a new address keeps the old address's key, so what's stored and
+    /// waiting under it stays this account's (`ReaderMarkStore.accountKey`).
+    public var identityKey: String?
 
     public init(
         kind: ServerKind,
@@ -28,8 +32,10 @@ public struct ServerAccount: Codable, Equatable, Sendable, FetchableRecord, Pers
         serverName: String? = nil,
         serverVersion: String? = nil,
         lastCheckedAt: Date? = nil,
-        isDemo: Bool = false
+        isDemo: Bool = false,
+        identityKey: String? = nil
     ) {
+        self.identityKey = identityKey
         self.kind = kind
         self.baseURL = baseURL
         self.username = username
@@ -61,11 +67,33 @@ public struct AccountStore: Sendable {
     }
 
     public func save(_ account: ServerAccount) throws {
-        try database(for: account.kind).writer.write { try account.save($0) }
+        try save(account, installId: nil, answeredOther: nil)
     }
 
+    /// Saves the account and remembers it as the last of its kind (`KnownAccount`; not a demo
+    /// account, so trying the demo doesn't make the own server's next new address unknown).
+    /// `answeredOther`: "Another Server" was the answer (nil: as it was).
+    public func save(_ account: ServerAccount, installId: String?, answeredOther: Bool? = nil) throws {
+        try database(for: account.kind).writer.write { db in
+            try account.save(db)
+            if account.kind != .anki, !account.isDemo {
+                try AccountIdentity.note(account, installId: installId, answeredOther: answeredOther, db)
+            }
+        }
+    }
+
+    /// How `account` relates to the last account of its kind (before saving it).
+    public func change(to account: ServerAccount, installId: String?) throws -> AccountChange {
+        try database(for: account.kind).reader.read { try AccountIdentity.change(to: account, installId: installId, $0) }
+    }
+
+    /// Signs out: the account goes; its address stays known (a new address can still be the
+    /// same server), marked so that what was answered for it is asked again there.
     public func delete(_ kind: ServerKind) throws {
-        _ = try database(for: kind).writer.write { try ServerAccount.deleteOne($0, key: kind.rawValue) }
+        try database(for: kind).writer.write { db in
+            if let account = try ServerAccount.fetchOne(db, key: kind.rawValue) { try AccountIdentity.signedOut(account, db) }
+            _ = try ServerAccount.deleteOne(db, key: kind.rawValue)
+        }
     }
 
     /// The app's own accounts (without the shared kinds when sharing); see `observeShared`.

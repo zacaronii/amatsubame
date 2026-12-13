@@ -106,6 +106,7 @@ public actor OutboxWorker {
 
     private func drainLane(_ kind: OutboxJobKind) async -> OutboxDrainReport {
         var report = OutboxDrainReport()
+        try? store.noteHeldJobs(kinds: [kind])
         while let claimed = try? store.claimDueJobs(kinds: [kind], limit: 1).first {
             await deliver(claimed, report: &report)
         }

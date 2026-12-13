@@ -78,7 +78,10 @@ final class BookSchemeHandler: NSObject, WKURLSchemeHandler {
 /// Messages from the book page's scripts.
 enum BookWebEvent: Equatable {
     /// The page shown changed: index and count within this section, and the position as Kavita's XPath.
-    case position(page: Int, pages: Int, xpath: String, vertical: Bool, characters: Int, sectionCharacters: Int, moved: Bool)
+    /// `atEnd`: the section's end is on screen (its last page or spread, or scrolled to its end).
+    /// `section`: the spine index the page was loaded as (nil from a page loaded without one).
+    case position(page: Int, pages: Int, xpath: String, vertical: Bool, characters: Int, sectionCharacters: Int, moved: Bool,
+                  atEnd: Bool = false, section: Int? = nil)
     /// Paging went past the start or end of the section.
     case edge(forward: Bool)
     /// A character was tapped: its block's text, the character's offset, and where it is.
@@ -95,6 +98,9 @@ enum BookWebEvent: Equatable {
     case link(path: String, fragment: String?)
     case ready
     case failed(String)
+    /// WebKit's page process ended (memory pressure, a crash): the page is blank until loaded
+    /// again. `opening`: the place a section still loading was to open at (a JS value).
+    case processEnded(opening: String?)
 }
 
 /// Owns the web view so the model can load sections and call the page's scripts.
@@ -228,6 +234,15 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
         onEvent(.failed(error.localizedDescription))
     }
 
+    /// The page's process ended: a load being waited for has failed; a page shown is loaded again
+    /// by the reader (it would stay blank, and nothing would answer).
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        if finishWaiting(false) { return }
+        let opening = pendingOpen?.position
+        pendingOpen = nil
+        onEvent(.processEnded(opening: opening))
+    }
+
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: any Error) {
         if finishWaiting(false) { return }
         onEvent(.failed(error.localizedDescription))
@@ -261,7 +276,8 @@ final class BookWebController: NSObject, WKScriptMessageHandler, WKNavigationDel
         case "position":
             onEvent(.position(page: Int(number("page")), pages: Int(number("pages")), xpath: body["xpath"] as? String ?? "",
                               vertical: body["vertical"] as? Bool ?? true, characters: Int(number("characters")),
-                              sectionCharacters: Int(number("total")), moved: body["moved"] as? Bool ?? false))
+                              sectionCharacters: Int(number("total")), moved: body["moved"] as? Bool ?? false,
+                              atEnd: body["atEnd"] as? Bool ?? false, section: (body["section"] as? NSNumber)?.intValue))
         case "edge":
             onEvent(.edge(forward: body["direction"] as? String == "next"))
         case "tap":

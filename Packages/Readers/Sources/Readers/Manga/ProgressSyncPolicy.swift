@@ -7,8 +7,8 @@ import KavitaKit
 public enum ProgressSyncPolicy {
     /// Kavita counts pages read: the on-screen index, except that reaching the
     /// last page reports `pages`, which is what marks the chapter read.
-    public static func pageNum(forPage page: Int, pages: Int) -> Int {
-        LocalReadingProgress.pagesRead(forPage: page, pages: pages)
+    public static func pageNum(forPage page: Int, pages: Int, isBook: Bool = false) -> Int {
+        LocalReadingProgress.pagesRead(forPage: page, pages: pages, isBook: isBook)
     }
 
     /// Where to open a chapter: the newer of this device's and the server's
@@ -29,8 +29,8 @@ public enum ProgressSyncPolicy {
         switch (local, server) {
         case let (local?, server?):
             (pagesRead, scrollId) = LocalReadingProgress.devicesPlaceWins(localAt: local.updatedAt, kavitaAt: server.lastModifiedUtc, unsent: unsent)
-                ? (pageNum(forPage: local.page, pages: pages), local.scrollId) : (server.pageNum, server.bookScrollId)
-        case let (local?, nil): (pagesRead, scrollId) = (pageNum(forPage: local.page, pages: pages), local.scrollId)
+                ? (pageNum(forPage: local.page, pages: pages, isBook: local.isBook), local.scrollId) : (server.pageNum, server.bookScrollId)
+        case let (local?, nil): (pagesRead, scrollId) = (pageNum(forPage: local.page, pages: pages, isBook: local.isBook), local.scrollId)
         case let (nil, server?): (pagesRead, scrollId) = server.lastModifiedUtc == nil ? (0, nil) : (server.pageNum, server.bookScrollId)
         case (nil, nil): (pagesRead, scrollId) = (0, nil)
         }

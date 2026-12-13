@@ -11,7 +11,7 @@ import Testing
         }
         // FTS5's own shadow tables (transcriptLine_data, audioSentenceSearch_idx, …) aren't ours to list.
         #expect(Set(tables.filter { !$0.hasPrefix("transcriptLine_") && !$0.hasPrefix("audioSentenceSearch_") }) == [
-            "serverAccount", "outboxJob", "outboxMedia", "outboxHeld",
+            "serverAccount", "knownAccount", "outboxJob", "outboxMedia", "outboxHeld",
             "kavitaLibrary", "kavitaSeries", "kavitaVolume", "kavitaChapter", "jellyfinItem",
             "kavitaReadingProgress", "mangaReaderSettings", "pageCache",
             "dictionary", "audioSource", "lookupHistory", "dictionarySettings", "dictionarySource",
@@ -116,5 +116,28 @@ import Testing
         #expect(URLError(.cancelled).isCancellation)
         #expect(!ConnectionError.timeout.isCancellation)
         #expect(!URLError(.notConnectedToInternet).isCancellation)
+    }
+}
+
+/// The shared setup's database is used by several processes: a write while another holds the
+/// lock waits for it instead of failing at once.
+@Suite struct SharedDatabaseLockTests {
+    @Test func aWriteWaitsForAnotherConnectionsLock() async throws {
+        let folder = FileManager.default.temporaryDirectory.appending(path: "busy-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let first = try AppDatabase.onDisk(directory: folder, shared: true)
+        let second = try AppDatabase.onDisk(directory: folder, shared: true)
+        let holding = Task.detached {
+            try first.writer.write { db in
+                try db.execute(sql: "INSERT INTO outboxHeld (kind, since) VALUES ('kavitaProgress', ?)", arguments: [Date()])
+                Thread.sleep(forTimeInterval: 0.5)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        try await second.writer.write { db in
+            try db.execute(sql: "INSERT INTO outboxHeld (kind, since) VALUES ('jellyfinProgress', ?)", arguments: [Date()])
+        }
+        try await holding.value
+        #expect(try await second.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM outboxHeld") } == 2)
     }
 }

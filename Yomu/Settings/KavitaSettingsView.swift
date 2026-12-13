@@ -35,6 +35,7 @@ struct KavitaSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle("Kavita")
+        .modifier(SameServerQuestionAlert(model: model))
     }
 }
 

@@ -96,6 +96,26 @@ import Testing
         #expect(FileManager.default.fileExists(atPath: library.folder(for: kept).path()))
     }
 
+    /// When the dictionaries can't be read, no folder is taken for a leftover.
+    @Test func noCleanUpWhenTheDictionariesCantBeRead() async throws {
+        let library = try makeLibrary()
+        let kept = try await library.importDictionary(at: try termDictionary("Kept").write()).dictionary
+        try await library.database.writer.write { try $0.execute(sql: "DROP TABLE dictionary") }
+        library.removeUnfinishedImports(olderThan: 0)
+        #expect(FileManager.default.fileExists(atPath: library.folder(for: kept).path()))
+    }
+
+    /// A library opened over a stand-in database (the real one couldn't be opened) never
+    /// cleans up: every folder would look unused.
+    @Test func noCleanUpOverAStandInDatabase() async throws {
+        let directory = FileManager.default.temporaryDirectory.appending(path: "dict-tests-\(UUID().uuidString)")
+        let real = DictionaryLibrary(database: try AppDatabase.inMemory(), directory: directory)
+        let kept = try await real.importDictionary(at: try termDictionary("Kept").write()).dictionary
+        let standIn = DictionaryLibrary(database: try AppDatabase.inMemory(), directory: directory, cleansUp: false)
+        standIn.removeUnfinishedImports(olderThan: 0)
+        #expect(FileManager.default.fileExists(atPath: real.folder(for: kept).path()))
+    }
+
     @Test func badZipFailsAndLeavesNothingBehind() async throws {
         let library = try makeLibrary()
         let junk = FileManager.default.temporaryDirectory.appending(path: "\(UUID().uuidString).zip")

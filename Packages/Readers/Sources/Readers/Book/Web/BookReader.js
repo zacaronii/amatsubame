@@ -316,7 +316,14 @@
     state.place = {xpath, fraction: total ? before / total : null};
     post({kind: 'position', page: state.page, pages: state.pages.length, xpath, vertical: state.vertical,
           moved: state.moved || state.settings.layout === 'scroll' && (scrolledByUser || autoSpeed > 0),
-          characters: before, total, atEnd: state.page >= state.pages.length - step()});
+          characters: before, total, atEnd: atEnd(), section: state.settings.section});
+  }
+
+  /// The section's end is on screen: its last page (or spread) when paging, scrolled to within a
+  /// line of the end when scrolling (the scroll layout is one long page).
+  function atEnd() {
+    if (state.settings.layout === 'scroll') return autoRoom() < 40;
+    return state.page >= state.pages.length - step();
   }
 
   function next() {

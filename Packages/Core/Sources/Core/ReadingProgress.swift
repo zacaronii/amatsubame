@@ -38,14 +38,22 @@ public struct LocalReadingProgress: Codable, Equatable, Sendable, FetchableRecor
 
 extension LocalReadingProgress {
     /// Kavita counts pages read: the page on screen, except that reaching the last page counts
-    /// all `pages`, which is what marks the chapter read.
-    public static func pagesRead(forPage page: Int, pages: Int) -> Int {
+    /// all `pages`, which is what marks the chapter read. A book's "pages" are its sections, and
+    /// its last one can be long: in it, it's in progress (its place kept), and read only once
+    /// its end is reached, saved as one past the last section (`pages`).
+    public static func pagesRead(forPage page: Int, pages: Int, isBook: Bool = false) -> Int {
         guard pages > 0 else { return 0 }
-        return page >= pages - 1 ? pages : max(page, 0)
+        if page >= pages { return pages }
+        if page == pages - 1 { return isBook ? pages - 1 : pages }
+        return max(page, 0)
     }
 
+    /// Whether this is a book's place: the book reader saves characters read with it (rows
+    /// from before it did keep the old rule, the last section read).
+    public var isBook: Bool { characters != nil }
+
     /// This row as Kavita's pages read.
-    public var pagesRead: Int { Self.pagesRead(forPage: page, pages: pages) }
+    public var pagesRead: Int { Self.pagesRead(forPage: page, pages: pages, isBook: isBook) }
 
     /// The one rule for whose place a chapter is at, used by the series page, a reading list and
     /// the reader's start: this device's while it has a change for the chapter (or its series)

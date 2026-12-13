@@ -17,6 +17,7 @@ import UIKit
 /// injects both into the SwiftUI environment; shared screens read this one.
 @Observable
 public final class CommonEnvironment {
+
     public let database: AppDatabase
     public let secrets: any SecretStore
     public let accounts: AccountStore
@@ -52,6 +53,9 @@ public final class CommonEnvironment {
 
     /// Set when the on-disk database couldn't be opened and the app fell back to memory.
     public let startupError: String?
+    /// The shared setup (App Group) is there but couldn't be opened: this app runs on its own
+    /// setup, and Settings says so.
+    public private(set) var sharedSetupProblem: String?
     public private(set) var outboxSummary = OutboxSummary.empty
     public private(set) var serverAccounts: [ServerKind: ServerAccount] = [:]
     /// The saved accounts have been read (until then `serverAccounts` is empty, not unset).
@@ -103,7 +107,16 @@ public final class CommonEnvironment {
         var setupDatabase = database, setupDictionaries = dictionaryDirectory
         var routedSecrets: any SecretStore = secrets
         var sharedAccountsDatabase: AppDatabase?
-        if let sharedSetup, let sharedDatabase = try? sharedSetup.openDatabase() {
+        var sharedDatabase: AppDatabase?
+        if let sharedSetup {
+            do {
+                sharedDatabase = try sharedSetup.openDatabase()
+            } catch {
+                // Shown in Settings: the app works on its own setup meanwhile.
+                sharedSetupProblem = "Couldn't open the shared setup: \(error.localizedDescription). This app uses its own setup for now."
+            }
+        }
+        if let sharedSetup, let sharedDatabase {
             let sharedSecrets = sharedSecrets
                 ?? KeychainSecretStore(service: SetupTestData.sharedKeychainService, accessGroup: SharedSetup.groupIdentifier)
             let sharing = SetupSharing(shared: sharedSetup, sharedDatabase: sharedDatabase, own: (database, dictionaryDirectory),
@@ -133,7 +146,10 @@ public final class CommonEnvironment {
         #else
         let lowMemoryImport = false
         #endif
-        dictionaries = DictionaryLibrary(database: setupDatabase, directory: setupDictionaries, lowMemoryImport: lowMemoryImport)
+        // Over the stand-in database a startup error leaves, every dictionary folder would look
+        // unused: nothing is cleaned up then.
+        dictionaries = DictionaryLibrary(database: setupDatabase, directory: setupDictionaries, lowMemoryImport: lowMemoryImport,
+                                         cleansUp: startupError == nil)
         lookup = LookupService(library: dictionaries, audio: AudioService(database: setupDatabase, http: http, secrets: routedSecrets), history: database)
         dictionaryUpdater = DictionaryUpdater(library: dictionaries, lookup: lookup, reachability: reachability)
         // Portraits beside the dictionaries (in the shared setup when it's shared).

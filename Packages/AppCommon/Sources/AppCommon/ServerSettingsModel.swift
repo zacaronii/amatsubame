@@ -57,15 +57,70 @@ open class ServerSettingsModel {
         }
     }
 
-    public func saveAccount(_ account: ServerAccount, secrets: [SecretKey: String?] = [:]) throws {
+    public func saveAccount(_ account: ServerAccount, secrets: [SecretKey: String?] = [:], installId: String? = nil) async throws {
         var account = account
         account.isDemo = isDemo
+        // The same server at a new address (a LAN name and a public one) keeps the account key
+        // it had, so what's stored and waiting under it stays its own. Asked first, when only
+        // the username says so: nothing is written until it's answered.
+        var answeredOther: Bool?
+        if kind != .anki, !account.isDemo {
+            switch try environment.accounts.change(to: account, installId: installId) {
+            case .known(let known), .newAddress(let known):
+                account.identityKey = AccountIdentity.identity(of: account, as: known)
+            case .maybeNewAddress(let known):
+                switch await askSameServer(old: known.baseURL, new: account.baseURL) {
+                case .same:
+                    account.identityKey = AccountIdentity.identity(of: account, as: known)
+                    answeredOther = false
+                case .other: answeredOther = true
+                case .cancel: throw SignInCancelled()
+                }
+            case .first, .other: answeredOther = false
+            }
+        }
         for (key, value) in secrets {
             try environment.secrets.setSecret(value, for: key)
         }
-        try environment.accounts.save(account)
+        try environment.accounts.save(account, installId: installId, answeredOther: answeredOther)
         // Signed in (again): what waited for this server goes now, not after its backoff.
         environment.syncNow(retryWaiting: true)
+    }
+
+    // MARK: Is this the same server?
+
+    public enum SameServerAnswer: Sendable { case same, other, cancel }
+
+    public struct SameServerQuestion: Identifiable, Equatable {
+        public let id = UUID()
+        public let old: URL
+        public let new: URL
+    }
+
+    public struct SignInCancelled: LocalizedError {
+        public var errorDescription: String? { "Sign-in cancelled. Nothing was changed." }
+    }
+
+    /// The question waiting for an answer, shown by `SameServerQuestionAlert` on the form.
+    public private(set) var sameServerQuestion: SameServerQuestion?
+    @ObservationIgnored private var sameServerAnswer: CheckedContinuation<SameServerAnswer, Never>?
+    /// Forms showing this model's question: none (a sign-in made in code), and it's cancelled.
+    @ObservationIgnored var questionPresenters = 0
+
+    func askSameServer(old: URL, new: URL) async -> SameServerAnswer {
+        // A question nobody can see is a cancelled sign-in, never a guess.
+        guard questionPresenters > 0 else { return .cancel }
+        answerSameServer(.cancel)
+        return await withCheckedContinuation { continuation in
+            sameServerAnswer = continuation
+            sameServerQuestion = SameServerQuestion(old: old, new: new)
+        }
+    }
+
+    public func answerSameServer(_ answer: SameServerAnswer) {
+        sameServerQuestion = nil
+        sameServerAnswer?.resume(returning: answer)
+        sameServerAnswer = nil
     }
 
     public func remove(secrets keys: [SecretKey]) {
@@ -103,7 +158,7 @@ public final class AnkiSettingsModel: ServerSettingsModel {
         let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
         await perform {
             let check = try await AnkiConnectClient(baseURL: url, apiKey: key, http: environment.http).testConnection()
-            try saveAccount(
+            try await saveAccount(
                 ServerAccount(kind: .anki, baseURL: url, serverName: "AnkiConnect",
                               serverVersion: String(check.version), lastCheckedAt: .now),
                 secrets: [.ankiAPIKey: key.isEmpty ? nil : key]

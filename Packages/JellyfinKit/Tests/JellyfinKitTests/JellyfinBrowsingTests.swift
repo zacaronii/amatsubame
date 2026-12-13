@@ -2,6 +2,7 @@ import Core
 import CoreTestSupport
 import Foundation
 import JellyfinKit
+import Synchronization
 import Testing
 
 @Suite struct JellyfinBrowsingTests {
@@ -300,7 +301,8 @@ import Testing
             "/Sessions/Playing/Stopped": (204, Data()),
         ])
         try await handler(transport, now: queuedAt.addingTimeInterval(3600)).send(try job(payload(.stopped)), media: [])
-        #expect(transport.requests.map { $0.url!.path() } == ["/Items/E", "/Sessions/Playing/Stopped"])
+        // Checked first; afterwards the time it left is remembered (an own later report isn't "elsewhere").
+        #expect(transport.requests.map { $0.url!.path() } == ["/Items/E", "/Sessions/Playing/Stopped", "/Items/E"])
         #expect(try transport.requests[1].jsonBody()["PositionTicks"] as? Int == 600_000_000)
     }
 
@@ -311,20 +313,118 @@ import Testing
         #expect(transport.requests.map { $0.url!.path() } == ["/Items/E"])
     }
 
-    @Test func staleStartsAndProgressAreDropped() async throws {
-        // Sent late, they'd revive a session Jellyfin has closed (and used to become extra stops).
+    @Test func staleStartsAndPausesAreDropped() async throws {
+        // Sent late, they'd revive a session Jellyfin has closed.
         let transport = StubTransport { _ in (204, Data()) }
-        for event in [JellyfinProgressPayload.Event.started, .progress, .paused, .unpaused] {
+        for event in [JellyfinProgressPayload.Event.started, .paused, .unpaused] {
             try await handler(transport, now: queuedAt.addingTimeInterval(3600)).send(try job(payload(event)), media: [])
         }
         #expect(transport.requests.isEmpty)
+    }
+
+    /// A Jellyfin that sets an item's last-played time when a stop or a mark reaches it, as the
+    /// real one does (at its own clock: after every report made offline).
+    final class Server: Sendable {
+        let lastPlayed = Mutex<String?>("2026-10-29T10:00:00Z")
+        let serverTimes = Mutex((0..<9).map { "2026-12-01T10:00:0\($0).\($0)110000Z" })
+
+        func transport(_ itemJSON: @escaping @Sendable (String?) -> Data) -> StubTransport {
+            StubTransport { [self] request in
+                let path = request.url?.path() ?? ""
+                if path.hasSuffix("/Items/E") { return (200, itemJSON(lastPlayed.withLock { $0 })) }
+                if path.hasSuffix("/Sessions/Playing/Stopped") || path.contains("/PlayedItems/") {
+                    let time = serverTimes.withLock { $0.removeFirst() }
+                    lastPlayed.withLock { $0 = time }
+                }
+                return (204, Data())
+            }
+        }
+
+        /// Another device watches the item now.
+        func watchedElsewhere() { lastPlayed.withLock { $0 = "2026-12-01T10:00:07Z" } }
+    }
+
+    func stop(at seconds: TimeInterval, ticks: Int64 = 600_000_000, _ event: JellyfinProgressPayload.Event = .stopped) throws -> OutboxJob {
+        try job(try JSONEncoder().encode(JellyfinProgressPayload(itemId: "E", mediaSourceId: "M", playSessionId: "P", positionTicks: ticks,
+                                                                 event: event, reportedAt: queuedAt.addingTimeInterval(seconds))))
+    }
+
+    func stoppedTicks(_ transport: StubTransport) throws -> [Int?] {
+        try transport.requests.filter { $0.url!.path().hasSuffix("/Stopped") }.map { try $0.jsonBody()["PositionTicks"] as? Int }
+    }
+
+    /// Two sessions watched offline: the first one's stop, sent late, leaves Jellyfin's
+    /// last-played time after the second one was made, but the second still counts.
+    @Test func twoOfflineSessionsBothReachJellyfin() async throws {
+        let server = Server(), transport = server.transport { self.itemJSON(lastPlayed: $0) }
+        let handler = JellyfinProgressHandler(makeClient: { self.client(transport) }, now: { self.queuedAt.addingTimeInterval(7200) },
+                                              own: JellyfinOwnReports())
+        try await handler.send(try stop(at: 0, ticks: 600_000_000), media: [])
+        try await handler.send(try stop(at: 1800, ticks: 900_000_000), media: [])
+        #expect(try stoppedTicks(transport) == [600_000_000, 900_000_000])
+    }
+
+    /// Watched on another device between the two: the second late stop doesn't roll that back.
+    @Test func anotherDeviceBetweenTwoOfflineSessionsWins() async throws {
+        let server = Server(), transport = server.transport { self.itemJSON(lastPlayed: $0) }
+        let handler = JellyfinProgressHandler(makeClient: { self.client(transport) }, now: { self.queuedAt.addingTimeInterval(7200) },
+                                              own: JellyfinOwnReports())
+        try await handler.send(try stop(at: 0), media: [])
+        server.watchedElsewhere()
+        try await handler.send(try stop(at: 1800, ticks: 900_000_000), media: [])
+        #expect(try stoppedTicks(transport) == [600_000_000])
+    }
+
+    /// The app was stopped before its stop report: the last time update, sent late, goes as a
+    /// stop (with the same check); one at the start doesn't (it would clear the resume point).
+    @Test func aStaleTimeUpdateGoesAsAStop() async throws {
+        let server = Server(), transport = server.transport { self.itemJSON(lastPlayed: $0) }
+        let handler = JellyfinProgressHandler(makeClient: { self.client(transport) }, now: { self.queuedAt.addingTimeInterval(7200) },
+                                              own: JellyfinOwnReports())
+        try await handler.send(try stop(at: 0, ticks: 0, .progress), media: [])
+        try await handler.send(try stop(at: 60, ticks: 700_000_000, .progress), media: [])
+        #expect(try stoppedTicks(transport) == [700_000_000])
+        server.watchedElsewhere()
+        try await handler.send(try stop(at: 120, ticks: 800_000_000, .progress), media: [])
+        #expect(try stoppedTicks(transport) == [700_000_000], "watched elsewhere since: dropped")
+    }
+
+    func client(_ transport: StubTransport) -> JellyfinClient {
+        JellyfinClient(baseURL: base, identity: JellyfinClientIdentity(device: "d", deviceId: "i", version: "1"),
+                       accessToken: "tok", userId: "U", http: HTTPClient(transport: transport))
+    }
+
+    func mark(_ played: Bool, at seconds: TimeInterval?) throws -> OutboxJob {
+        let payload = JellyfinPlayedPayload(itemId: "E", played: played, markedAt: seconds.map { queuedAt.addingTimeInterval($0) })
+        return OutboxJob(id: 2, kind: .jellyfinPlayed, coalesceKey: payload.coalesceKey, payload: try JSONEncoder().encode(payload),
+                         state: .inFlight, attempts: 0, lastError: nil, nextAttemptAt: queuedAt, createdAt: queuedAt, updatedAt: queuedAt)
+    }
+
+    /// A watched mark made offline doesn't undo what another device did since; after this
+    /// device's own late stop of the same item, it still goes.
+    @Test func lateWatchedMarksYieldToAnotherDevice() async throws {
+        let server = Server(), transport = server.transport { self.itemJSON(lastPlayed: $0) }
+        let own = JellyfinOwnReports(), now = queuedAt.addingTimeInterval(7200)
+        let progress = JellyfinProgressHandler(makeClient: { self.client(transport) }, now: { now }, own: own)
+        let marks = JellyfinPlayedHandler(makeClient: { self.client(transport) }, now: { now }, own: own)
+        try await progress.send(try stop(at: 0), media: [])
+        try await marks.send(try mark(true, at: 60), media: [])
+        #expect(transport.requests.filter { $0.url!.path().contains("/PlayedItems/") }.count == 1, "after its own stop: sent")
+        server.watchedElsewhere()
+        try await marks.send(try mark(false, at: 120), media: [])
+        #expect(transport.requests.filter { $0.url!.path().contains("/PlayedItems/") }.count == 1, "watched elsewhere since: dropped")
+        // A mark from an older version (no time) and a fresh one are sent as they are.
+        try await marks.send(try mark(false, at: nil), media: [])
+        try await JellyfinPlayedHandler(makeClient: { self.client(transport) }, now: { self.queuedAt.addingTimeInterval(130) }, own: own)
+            .send(try mark(true, at: 120), media: [])
+        #expect(transport.requests.filter { $0.url!.path().contains("/PlayedItems/") }.count == 3)
     }
 
     @Test func ageComesFromWhenThePositionWasTaken() async throws {
         // A retried job looks recently updated; the report's own time says it's old.
         let transport = StubTransport { _ in (204, Data()) }
         let late = queuedAt.addingTimeInterval(3600)
-        let job = OutboxJob(id: 1, kind: .jellyfinProgress, coalesceKey: nil, payload: payload(.progress, reportedAt: queuedAt),
+        let job = OutboxJob(id: 1, kind: .jellyfinProgress, coalesceKey: nil, payload: payload(.paused, reportedAt: queuedAt),
                             state: .inFlight, attempts: 3, lastError: nil, nextAttemptAt: late, createdAt: queuedAt, updatedAt: late)
         try await handler(transport, now: late.addingTimeInterval(1)).send(job, media: [])
         #expect(transport.requests.isEmpty)
