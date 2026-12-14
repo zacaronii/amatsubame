@@ -5,9 +5,12 @@ import GRDB
 public final class AppDatabase: Sendable {
     public let writer: any DatabaseWriter
     public var reader: any DatabaseReader { writer }
+    /// The file is used by several processes at once (Hiku and its extension, in the App Group).
+    public let isShared: Bool
 
-    public init(_ writer: any DatabaseWriter) throws {
+    public init(_ writer: any DatabaseWriter, isShared: Bool = false) throws {
         self.writer = writer
+        self.isShared = isShared
         try Self.migrator.migrate(writer)
     }
 
@@ -22,7 +25,7 @@ public final class AppDatabase: Sendable {
         // Another process (another app sharing the setup, Hiku's extension) may be writing: wait
         // for it a little instead of failing at once, often silently.
         configuration.busyMode = .timeout(Self.busyTimeout)
-        return try AppDatabase(DatabasePool(path: url.path, configuration: configuration))
+        return try AppDatabase(DatabasePool(path: url.path, configuration: configuration), isShared: shared)
     }
 
     /// Streams a value now and after every change to the tables it reads.
@@ -1279,6 +1282,14 @@ public final class AppDatabase: Sendable {
                 t.primaryKey("keyId", .text)
                 t.column("serverIdentity", .text).notNull()
                 t.column("addedAt", .datetime).notNull()
+            }
+        }
+
+        migrator.registerMigration("v80_up_next_agreed") { db in
+            // Kiku's Up Next: the last list this device and Audiobookshelf agreed on (JSON), the
+            // base a change is merged from (AudiobookshelfUpNextHandler).
+            try db.alter(table: "upNextPlaylist") { t in
+                t.add(column: "agreed", .text)
             }
         }
 

@@ -82,7 +82,9 @@ public actor MangaPageRepository {
 
     public func pageData(chapterId: Int, page: Int) async throws -> Data {
         let key = PageCacheKey(chapterId: chapterId, page: page)
-        if let data = cache.data(for: key) { return data }
+        // A broken page kept before pages were checked is fetched again (and replaced, staying
+        // downloaded if it was).
+        if let data = cache.data(for: key), Self.isImage(data) { return data }
         // Taken before the request (the reader's own fetches and prefetches aren't tagged): a page
         // that comes after a switch isn't stored under the other server's chapter of that number.
         let generation = cache.generation()
@@ -92,6 +94,9 @@ public actor MangaPageRepository {
         let cache = cache
         let task = Task<Data, any Error> {
             let data = try await source.pageData(chapterId: chapterId, page: page)
+            // An empty answer or one that isn't an image (a proxy's sign-in page, an error page)
+            // fails the page instead of being kept as it: a download would count it as on the device.
+            guard Self.isImage(data) else { throw MangaPageError.undecodable }
             try? cache.store(data, for: key, started: generation)
             return data
         }
@@ -111,6 +116,12 @@ public actor MangaPageRepository {
                 _ = try? await pageData(chapterId: chapterId, page: page)
             }
         }
+    }
+
+    /// Whether the data is an image ImageIO can read (from its header; nothing is decoded).
+    public nonisolated static func isImage(_ data: Data) -> Bool {
+        guard !data.isEmpty, let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return CGImageSourceGetType(source) != nil && CGImageSourceGetCount(source) > 0
     }
 
     /// Decodes and downsamples page data off the main thread.
