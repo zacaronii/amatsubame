@@ -67,6 +67,32 @@ import Testing
         #expect(try environment.common.downloads.download(kind: .jellyfinItem, itemKey: "E1") == nil)
     }
 
+    /// Asked for before the saved downloads have loaded (right after launch, or from a link):
+    /// a finished download isn't fetched again.
+    @Test func aFinishedDownloadIsntFetchedAgainBeforeTheRecordsLoad() async throws {
+        let database = try AppDatabase.inMemory()
+        let store = DownloadStore(database: database)
+        let transport = RecordingTransport()
+        let http = HTTPClient(transport: transport)
+        let client = JellyfinClient(baseURL: URL(string: "https://jellyfin.invalid")!,
+                                    identity: JellyfinClientIdentity(device: "iPhone", deviceId: "d", version: "1"),
+                                    accessToken: "tok", userId: "U", http: http)
+        let directory = FileManager.default.temporaryDirectory.appending(path: "miru-downloads-\(UUID().uuidString)")
+        let downloader = EpisodeDownloader(directory: directory, store: store, transcripts: TranscriptStore(database: database),
+                                           database: database, http: http, background: false, makeClient: { client })
+        let item = try episode()
+        var meta = DownloadedEpisode(item: item, source: try #require(item.mediaSources?.first))
+        meta.imageFile = "E1.jpg"
+        let record = try store.enqueue(DownloadRecord(kind: .jellyfinItem, itemKey: "E1", seriesKey: "S", seriesTitle: "Show",
+                                                      title: "S1E3 · Pilot", extra: try JSONEncoder().encode(meta), createdAt: Date()))
+        try store.finish(try #require(record.id), file: meta.file, bytes: 5)
+
+        await downloader.download(item)
+        #expect(transport.count == 0, "nothing asked of Jellyfin")
+        let saved = try #require(try store.download(kind: .jellyfinItem, itemKey: "E1"))
+        #expect(saved.state == .done && EpisodeDownloader.metadata(saved)?.imageFile == "E1.jpg")
+    }
+
     /// Offline, Up Next comes from the downloads: the same show's later episodes, in order.
     @Test func theNextDownloadedEpisodesOfTheShow() throws {
         func episode(_ id: String, series: String?, _ season: Int?, _ number: Int?) throws -> DownloadedEpisode {
@@ -82,5 +108,17 @@ import Testing
                          try episode("movie", series: nil, nil, nil)]
         #expect(EpisodeDownloader.episodes(after: current, in: downloads).map(\.itemId) == ["s1e4", "s2e1"])
         #expect(EpisodeDownloader.episodes(after: try episode("movie", series: nil, nil, nil), in: downloads).isEmpty)
+    }
+}
+
+/// Answers every request with a 404, counting them.
+final class RecordingTransport: HTTPTransport, @unchecked Sendable {
+    private let lock = NSLock()
+    private var requests = 0
+    var count: Int { lock.withLock { requests } }
+
+    func data(for request: URLRequest) async throws -> (Data, URLResponse) {
+        lock.withLock { requests += 1 }
+        return (Data(), HTTPURLResponse(url: request.url!, statusCode: 404, httpVersion: nil, headerFields: nil)!)
     }
 }

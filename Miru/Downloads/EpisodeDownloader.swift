@@ -142,7 +142,9 @@ final class EpisodeDownloader {
             lastError = "Sign in to Jellyfin to download."
             return
         }
-        if let existing = records[item.id], existing.state == .done || existing.isActive { return }
+        // From the store too: `records` is empty until the saved downloads have loaded.
+        let existing = records[item.id] ?? (try? store.download(kind: .jellyfinItem, itemKey: item.id)) ?? nil
+        if let existing, existing.state == .done || existing.isActive { return }
         // A second tap (or "Download N Episodes" chosen twice) before the record exists: one download.
         guard starting.insert(item.id).inserted else { return }
         defer { starting.remove(item.id) }
