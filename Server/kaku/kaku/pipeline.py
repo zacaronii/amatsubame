@@ -35,6 +35,10 @@ class ModelNotReady(RuntimeError):
     """The converted model is missing or wrong (run `python3 -m kaku.convert`)."""
 
 
+class ModelNotLoaded(RuntimeError):
+    """The model couldn't be downloaded or loaded: not the job's doing."""
+
+
 def check_converted(folder):
     """Raises ModelNotReady unless `folder` holds a usable anime-whisper conversion."""
     config = os.path.join(folder, 'config.json')
@@ -105,7 +109,10 @@ class WhisperTranscriber:
                 location = self.location()
                 log.info('loading %s', location)
                 # A name downloads into the Hugging Face cache (HF_HOME, the same models volume).
-                self.model = WhisperModel(location, device='cuda', compute_type='float16')
+                try:
+                    self.model = WhisperModel(location, device='cuda', compute_type='float16')
+                except Exception as error:
+                    raise ModelNotLoaded(f'{self.name} couldn’t be loaded: {error}') from error
                 self.batched = BatchedInferencePipeline(model=self.model)
             return self.batched
 

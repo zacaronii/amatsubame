@@ -146,13 +146,19 @@ if [ $mac_only = 1 ]; then
 fi
 
 # The pull requests since the last release, with their labels: those merged into dev as well as
-# straight into main, but not the dev → main ones that brought them over.
+# straight into main, but not the dev → main ones that brought them over. They're merged in three
+# ways: GitHub's merge commit ("Merge pull request #1 from …"), one made by hand ("Merge #1: …"),
+# and squashed ("… (#1)").
 previous=$(git describe --tags --match 'v*' --abbrev=0 "$commit" 2>/dev/null || true)
-merged=$(git log --merges --format=%s ${previous:+"$previous.."}"$commit" | sed -nE 's/^Merge pull request #([0-9]+).*/\1/p')
+merged=$(git log --format=%s ${previous:+"$previous.."}"$commit" \
+  | sed -nE 's/^Merge (pull request )?#([0-9]+)([^0-9].*)?$/\2/p; t
+             s/^.* \(#([0-9]+)\)$/\1/p' | sort -rnu)
 prs=()
 features=()
 for pr in $merged; do
-  [ "$(gh pr view "$pr" --json headRefName -q .headRefName)" = dev ] && continue
+  # A commit's "(#1)" can name an issue.
+  branch=$(gh pr view "$pr" --json headRefName -q .headRefName) || { echo "  (#$pr can't be read as a pull request: left out)"; continue; }
+  [ "$branch" = dev ] && continue
   prs+=("$pr")
   labels=$(gh pr view "$pr" --json labels -q '.labels[].name')
   grep -qxE 'idea|enhancement' <<<"$labels" && features+=("#$pr")

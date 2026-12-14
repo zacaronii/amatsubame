@@ -11,10 +11,12 @@ import time
 from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
+from starlette.datastructures import Headers
 
-from . import VERSION, is_current, model_key
+from . import VERSION, model_key
 from .db import NOW, PRIORITY_NAMES
 from .jellyfin import NoJapaneseAudio, kaku_id
+from .sources import Unanswered, Unreachable
 from .transcript import srt
 
 
@@ -43,6 +45,8 @@ class JellyfinRequest(BaseModel):
 MAX_STATUS = 2000
 # One request queues a season at most.
 MAX_JELLYFIN_JOBS = 100
+# The largest request: 2000 episodes' ids are about 250 kB.
+MAX_BODY = 1 << 20
 # A clip is a line or a mark's few seconds, never a whole episode.
 MAX_CLIP_SECONDS = 60
 
@@ -63,16 +67,59 @@ def job_view(job, position=None):
     }
 
 
+def has_token(headers, config):
+    header = headers.get('authorization', '')
+    token = header[7:] if header.lower().startswith('bearer ') else ''
+    return bool(token) and hmac.compare_digest(token.encode(), config.api_token.encode())
+
+
+class Guard:
+    """Before anything of a request's body is read (FastAPI reads and parses all of it before it
+    checks the token, 1.12.1): the token, except for the web page, which has its own gate, and
+    /health; and the body's size."""
+
+    def __init__(self, app, service):
+        self.app = app
+        self.service = service
+
+    async def __call__(self, scope, receive, send):
+        if scope['type'] != 'http':
+            return await self.app(scope, receive, send)
+        headers, path = Headers(scope=scope), scope['path']
+        if not (path in ('/', '/health', '/ui') or path.startswith('/ui/') or has_token(headers, self.service.config)):
+            return await JSONResponse({'detail': 'A valid bearer token is required.'}, status_code=401,
+                                      headers={'WWW-Authenticate': 'Bearer'})(scope, receive, send)
+        too_large = f'A request is at most {MAX_BODY} bytes.'
+        length = headers.get('content-length', '0')
+        if not length.isdigit() or int(length) > MAX_BODY:
+            return await JSONResponse({'detail': too_large}, status_code=413)(scope, receive, send)
+        received = 0
+
+        async def limited():
+            """For a body that doesn't say how long it is."""
+            nonlocal received
+            message = await receive()
+            received += len(message.get('body', b''))
+            if received > MAX_BODY:
+                raise HTTPException(413, too_large)
+            return message
+        await self.app(scope, limited, send)
+
+
 def create_app(service):
     """`service` holds config, db, audiobookshelf, jellyfin (or None), worker, poller and
     transcriber (see main.py)."""
     app = FastAPI(title='Kaku', version=VERSION, docs_url=None, redoc_url=None, openapi_url=None)
+    app.add_middleware(Guard, service=service)
     db = service.db
 
+    @app.exception_handler(Unreachable)
+    @app.exception_handler(Unanswered)
+    def server_away(request: Request, error: Exception):
+        return JSONResponse({'detail': str(error)}, status_code=503)
+
     def authorized(request: Request):
-        header = request.headers.get('authorization', '')
-        token = header[7:] if header.lower().startswith('bearer ') else ''
-        if not token or not hmac.compare_digest(token.encode(), service.config.api_token.encode()):
+        if not has_token(request.headers, service.config):
             raise HTTPException(401, 'A valid bearer token is required.', headers={'WWW-Authenticate': 'Bearer'})
 
     def waiting(item_id, episode_id):
@@ -92,9 +139,19 @@ def create_app(service):
         from .pipeline import gpu_memory
         memory = gpu_memory()
         last_poll = db.meta('last_poll')
+        worker, poller = service.worker, service.poller
+        trouble = worker.trouble
         return {
+            # False when a background thread is dead or stuck, so that only a restart helps (1.12.1;
+            # for a monitor: the image's health check only asks whether Kaku answers).
+            'ok': worker.pulse.running and poller.pulse.running,
+            'worker': worker.pulse.view(), 'poller': poller.pulse.view(),
+            # Servers that aren't answering: their jobs wait (1.12.1).
+            'waitingFor': sorted(worker.held),
+            # Trouble of Kaku's own that keeps every job waiting (no GPU memory, a full disk; 1.12.1).
+            'trouble': trouble[2] if trouble else None,
             'version': VERSION, 'model': service.transcriber.name, 'modelLoaded': service.transcriber.loaded,
-            'modelError': service.worker.model_error,
+            'modelError': worker.model_error,
             'gpu': {'usedMB': memory[0], 'totalMB': memory[1]} if memory else None,
             'jobs': db.counts(), 'lastPoll': float(last_poll) if last_poll else None,
             'lastPollError': db.meta('last_poll_error') or None,
@@ -138,12 +195,11 @@ def create_app(service):
 
     @app.post('/jobs', dependencies=[Depends(authorized)])
     def ask(request: JobRequest):
-        saved = db.transcript(request.itemId, request.episodeId)
-        episode = service.audiobookshelf.episode(request.itemId, request.episodeId)
+        with service.audiobookshelf.answering():
+            episode = service.audiobookshelf.episode(request.itemId, request.episodeId)
         if episode is None:
             raise HTTPException(404, f'Audiobookshelf has no such {"book" if not request.episodeId else "episode"}.')
-        current = saved and is_current(saved['model'], saved['fingerprint'], episode.fingerprint)
-        if current and not request.force:
+        if db.is_made(episode) and not request.force:
             return JSONResponse({'itemId': request.itemId, 'episodeId': request.episodeId, 'state': 'done'})
         # Forced: the old transcript keeps serving until the new one replaces it.
         db.offer(episode, NOW, model_key(service.transcriber.name), force=request.force)
@@ -194,7 +250,7 @@ def create_app(service):
         if unknown:
             raise HTTPException(400, f'No such library: {", ".join(unknown)}')
         for library_id in known:
-            db.set_enabled(library_id, library_id in request.enabled)
+            db.set_enabled(library_id, library_id in request.enabled)  # does nothing to one that stays as it is
         service.poller.wake.set()
         return libraries()
 
@@ -208,7 +264,8 @@ def create_app(service):
         just that part of the file from Audiobookshelf. A clip stays inside one file."""
         if not 0 <= start < end or end - start > MAX_CLIP_SECONDS:
             raise HTTPException(400, f'Ask for 0 < length ≤ {MAX_CLIP_SECONDS} s, from start ≥ 0.')
-        episode = service.audiobookshelf.episode(item_id, episode_id)
+        with service.audiobookshelf.answering():
+            episode = service.audiobookshelf.episode(item_id, episode_id)
         if episode is None:
             raise HTTPException(404, 'Audiobookshelf has no such episode or book.')
         if start >= episode.duration:
@@ -241,15 +298,20 @@ def create_app(service):
             raise HTTPException(503, 'Kaku isn’t connected to Jellyfin (JELLYFIN_URL and JELLYFIN_API_KEY).')
         return service.jellyfin
 
-    def jellyfin_state(jellyfin_id):
+    def jellyfin_job(jellyfin_id):
+        """(state, the job if that's what the state is of)."""
         item_id = kaku_id(jellyfin_id)
         if db.transcript(item_id, ''):
-            return {'itemId': jellyfin_id, 'state': 'done'}
+            return 'done', None
         job = db.job(item_id, '')
-        if job is None or job['state'] == 'cancelled':
-            return {'itemId': jellyfin_id, 'state': 'missing'}
-        position = db.position(item_id, '')
-        return {'itemId': jellyfin_id, 'state': job['state'], 'progress': job['progress'], 'error': job['error'],
+        return ('missing', None) if job is None or job['state'] == 'cancelled' else (job['state'], job)
+
+    def jellyfin_state(jellyfin_id):
+        state, job = jellyfin_job(jellyfin_id)
+        if job is None:
+            return {'itemId': jellyfin_id, 'state': state}
+        position = db.position(job['item_id'], '')
+        return {'itemId': jellyfin_id, 'state': state, 'progress': job['progress'], 'error': job['error'],
                 **({'position': position} if position is not None else {})}
 
     @app.post('/jellyfin/jobs', dependencies=[Depends(authorized)])
@@ -262,16 +324,15 @@ def create_app(service):
         answers, now, model = [], time.time(), model_key(service.transcriber.name)
         for index, jellyfin_id in enumerate(request.itemIds):
             try:
-                episode = server.episode(jellyfin_id)
+                with server.answering():
+                    episode = server.episode(jellyfin_id)
             except NoJapaneseAudio as error:
                 answers.append({'itemId': jellyfin_id, 'state': 'unavailable', 'error': str(error)})
                 continue
             if episode is None:
                 answers.append({'itemId': jellyfin_id, 'state': 'unavailable', 'error': 'Jellyfin has no such episode.'})
                 continue
-            saved = db.transcript(episode.item_id, '')
-            if not (saved and is_current(saved['model'], saved['fingerprint'], episode.fingerprint)):
-                db.offer(episode, NOW, model, now=now + index / 1000)
+            db.offer(episode, NOW, model, now=now + index / 1000)  # nothing when it's made
             answers.append(jellyfin_state(jellyfin_id))
         service.worker.wake.set()
         return {'jobs': answers}
@@ -280,7 +341,7 @@ def create_app(service):
     def jellyfin_statuses(request: JellyfinRequest):
         if len(request.itemIds) > MAX_STATUS:
             raise HTTPException(400, f'Ask for at most {MAX_STATUS} episodes at a time.')
-        return {'statuses': {jellyfin_id: jellyfin_state(jellyfin_id)['state'] for jellyfin_id in request.itemIds}}
+        return {'statuses': {jellyfin_id: jellyfin_job(jellyfin_id)[0] for jellyfin_id in request.itemIds}}
 
     @app.get('/jellyfin/transcripts/{jellyfin_id}', dependencies=[Depends(authorized)])
     def jellyfin_transcript(jellyfin_id: str, format: str = 'json'):

@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import logging
 import os
+import shutil
+import signal
+import sys
 import threading
 from dataclasses import dataclass
 
@@ -39,6 +42,8 @@ def secrets(config):
 def build(config, transcriber=None, audiobookshelf=None, jellyfin=None):
     os.makedirs(config.data_dir, exist_ok=True)
     db = Database(os.path.join(config.data_dir, 'kaku.db'))
+    # Audio a job left when Kaku stopped in the middle of it.
+    shutil.rmtree(os.path.join(config.data_dir, 'tmp'), ignore_errors=True)
     audiobookshelf = audiobookshelf or Audiobookshelf(config.audiobookshelf_url, config.audiobookshelf_key)
     transcriber = transcriber or WhisperTranscriber(config.model, config.models_dir, config.chunk_length, config.prompt)
     if jellyfin is None and config.jellyfin_url and config.jellyfin_key:
@@ -63,8 +68,13 @@ def main():
     stop = threading.Event()
     threading.Thread(target=service.poller.run, args=(stop,), daemon=True, name='poller').start()
     threading.Thread(target=service.worker.run, args=(stop,), daemon=True, name='worker').start()
-    uvicorn.run(create_app(service), host='0.0.0.0', port=8000, log_level='warning')
-    stop.set()
+    # A stop (docker stop, an update) isn't the running job's doing: it goes next, its tries as they were.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
+    try:
+        uvicorn.run(create_app(service), host='0.0.0.0', port=8000, log_level='warning', timeout_graceful_shutdown=5)
+    finally:
+        stop.set()
+        service.db.release_running()
 
 
 if __name__ == '__main__':

@@ -8,6 +8,7 @@ import time
 
 from . import model_key
 from .db import BACKLOG, NEW
+from .pulse import Pulse
 
 log = logging.getLogger('kaku.poller')
 
@@ -22,19 +23,34 @@ class Poller:
         self.on_queued = on_queued
         # Set to poll straight away (a library was switched on).
         self.wake = threading.Event()
+        self.pulse = Pulse()
 
     def poll_once(self, now=None):
-        """Returns how many episodes were queued."""
+        """Returns how many episodes were queued. A library that can't be read is skipped and named in
+        the poll's error; the others are still checked."""
         now = now or time.time()
         libraries = self.audiobookshelf.libraries()
         self.db.sync_libraries(libraries)
         enabled = set(self.db.enabled_libraries())
-        queued = 0
+        queued, problems = 0, []
+        # Many without their file: that says nothing about what is transcribed.
+        missing = self.db.missing_transcripts()
+        if missing:
+            problems.append(missing)
+        if not libraries and self.db.libraries():
+            problems.append('Audiobookshelf listed no libraries')
         for library in libraries:
             if library['id'] not in enabled:
                 continue
-            episodes = self.audiobookshelf.episodes(library['id'])
+            try:
+                episodes = self.audiobookshelf.episodes(library['id'], self.pulse.beat)
+            except Exception as error:
+                log.warning('poll of %s failed: %s', library['name'], error)
+                problems.append(f'{library["name"]}: {error}')
+                continue
             self.db.sync_shows(library['id'], getattr(self.audiobookshelf, 'shows', {}).get(library['id'], {}))
+            if missing:
+                continue
             # The web page's rules (1.10): a show skipped, high or low; the library new episodes only.
             rules = self.db.rules(library['id'])
             new_only = rules.get('') == 'new-only'
@@ -46,18 +62,28 @@ class Poller:
                 priority = NEW if mode == 'high' else BACKLOG if mode == 'low' else NEW if is_new else BACKLOG
                 queued += self.db.offer(episode, priority, model_key(self.model), now=now)
         self.db.set_meta('last_poll', now)
-        self.db.set_meta('last_poll_error', '')
+        self.db.set_meta('last_poll_error', '; '.join(problems)[:300])
         if queued:
             log.info('queued %d episode(s)', queued)
             self.on_queued()
         return queued
 
     def run(self, stop):
+        """For as long as Kaku runs: nothing that goes wrong in a round ends it."""
+        self.pulse.start()
         while not stop.is_set():
+            wait = self.poll_seconds
             try:
-                self.poll_once()
-            except Exception as error:  # A server that's down is tried again next time.
-                log.warning('poll failed: %s', error)
-                self.db.set_meta('last_poll_error', str(error)[:300])
-            self.wake.wait(self.poll_seconds)
+                try:
+                    self.poll_once()
+                except Exception as error:  # A server that's down is tried again next time.
+                    log.warning('poll failed: %s', error)
+                    self.db.set_meta('last_poll_error', str(error)[:300])
+                self.pulse.error = None
+            except Exception as error:  # The database can't be written.
+                log.exception('the poller tries again in a moment')
+                self.pulse.error = (str(error) or type(error).__name__)[:200]
+                wait = min(wait, 60)
+            self.pulse.beat(wait)
+            self.wake.wait(wait)
             self.wake.clear()

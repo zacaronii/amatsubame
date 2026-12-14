@@ -12,5 +12,7 @@ WORKDIR /app
 COPY kaku ./kaku
 COPY tests ./tests
 EXPOSE 8000
+# Only whether Kaku answers: a proxy drops an unhealthy container, and with it the web page and the
+# finished transcripts. Whether its worker and poller get on is in /health (`ok`), for a monitor.
 HEALTHCHECK --interval=60s --timeout=5s CMD python3 -c "import urllib.request; urllib.request.urlopen('http://localhost:8000/health', timeout=4)"
 CMD ["python3", "-m", "kaku.main"]

@@ -2,8 +2,10 @@
 known hallucinations, and writes the files."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import shutil
 import tempfile
 from dataclasses import dataclass
 
@@ -70,6 +72,28 @@ def _entry(sentence, confidence):
     }
 
 
+def loses_text(old, new):
+    """Why `new` shouldn't replace `old` (a transcript, or None), or None when it may: it's empty, or
+    has nothing near a quarter or more (and at least 2) of the minutes the old one has text in. No
+    speech at all is a fine result where there was no text before."""
+    if not old or not old.get('sentences'):
+        return None
+    if not new['sentences']:
+        return 'The new transcript came out empty, so the earlier one was kept.'
+    length = new['source']['duration']
+
+    def minutes(transcript):
+        return {minute for line in transcript['sentences'] for minute in range(int(line['start'] // 60), int(line['end'] // 60) + 1)}
+    # A replaced file may be shorter: there's no text to expect after its end.
+    before = {minute for minute in minutes(old) if length <= 0 or minute * 60 < length}
+    now = minutes(new)
+    lost = [minute for minute in before if not now & {minute - 1, minute, minute + 1}]
+    if len(lost) >= 2 and len(lost) * 4 >= len(before):
+        return (f'The new transcript has nothing in {len(lost)} of the {len(before)} minutes the earlier one has text in, '
+                'so the earlier one was kept (Transcribe Again takes the new one).')
+    return None
+
+
 def resplit(transcript):
     """The same transcript with its stored words split into lines again (after `split` changes),
     without the model. A line keeps the confidence penalty of the line its first word was in.
@@ -117,12 +141,49 @@ def srt(transcript):
     return '\n\n'.join(cues) + '\n'
 
 
-def write(folder, name, transcript):
-    """Writes `<name>.json` and `<name>.vtt` atomically; returns the JSON path."""
+def keep_replaced(folder, name, transcript):
+    """Copies the transcript about to be replaced to `<name>.json.old` (and `.vtt.old`). One kept
+    before stays when it has more than the one replaced now."""
+    path = os.path.join(folder, f'{name}.json')
+    try:
+        with open(path, encoding='utf-8') as file:
+            current = json.load(file)
+    except (OSError, ValueError):
+        return  # none, or nothing worth keeping
+    if current['sentences'] == transcript['sentences']:
+        return
+    try:
+        with open(f'{path}.old', encoding='utf-8') as file:
+            if loses_text(json.load(file), current):
+                return
+    except (OSError, ValueError, KeyError):
+        pass
+    for extension in ('vtt', 'json'):
+        path = os.path.join(folder, f'{name}.{extension}')
+        if os.path.isfile(path):
+            with replacing(f'{path}.old') as temporary:
+                shutil.copyfile(path, temporary)
+
+
+@contextlib.contextmanager
+def replacing(path):
+    """A temporary file beside `path` that takes its place, or is deleted when that fails."""
+    handle, temporary = tempfile.mkstemp(dir=os.path.dirname(path), suffix='.tmp')
+    os.close(handle)
+    try:
+        yield temporary
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+
+
+def write(folder, name, transcript, keep=False):
+    """Writes `<name>.json` and `<name>.vtt` atomically; returns the JSON path. `keep` what they replace."""
     os.makedirs(folder, exist_ok=True)
+    if keep:
+        keep_replaced(folder, name, transcript)
     for extension, text in (('vtt', vtt(transcript)), ('json', json.dumps(transcript, ensure_ascii=False))):
-        handle, temporary = tempfile.mkstemp(dir=folder, suffix='.tmp')
-        with os.fdopen(handle, 'w', encoding='utf-8') as file:
+        with replacing(os.path.join(folder, f'{name}.{extension}')) as temporary, open(temporary, 'w', encoding='utf-8') as file:
             file.write(text)
-        os.replace(temporary, os.path.join(folder, f'{name}.{extension}'))
     return os.path.join(folder, f'{name}.json')

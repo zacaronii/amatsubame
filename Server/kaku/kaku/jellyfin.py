@@ -9,6 +9,8 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass
 
+from .sources import Source
+
 PREFIX = 'jf:'
 LIBRARY = 'jellyfin'
 JAPANESE = {'jpn', 'ja', 'jp'}
@@ -50,7 +52,9 @@ class JellyfinEpisode:
         return LIBRARY
 
 
-class Jellyfin:
+class Jellyfin(Source):
+    name = 'Jellyfin'
+
     def __init__(self, url, api_key, timeout=30):
         self.url = url.rstrip('/')
         self.api_key = api_key
@@ -65,6 +69,9 @@ class Jellyfin:
         request = urllib.request.Request(self.url + path, headers={'Authorization': f'MediaBrowser Token="{self.api_key}"'})
         with urllib.request.urlopen(request, timeout=self.timeout) as response:
             return json.load(response)
+
+    def probe(self):
+        self.get('/System/Info/Public')
 
     def episode(self, jellyfin_id):
         """The episode, or None if Jellyfin doesn't have it. `/Items/{id}` needs a user with an

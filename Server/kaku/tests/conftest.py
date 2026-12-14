@@ -10,6 +10,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from kaku.audiobookshelf import Audiobookshelf  # noqa: E402
 from kaku.config import Config  # noqa: E402
+from kaku.ffmpeg import BYTES_PER_SECOND  # noqa: E402
 from kaku.jellyfin import Jellyfin  # noqa: E402
 from kaku.main import build  # noqa: E402
 from kaku.transcript import Segment  # noqa: E402
@@ -39,6 +40,7 @@ class FakeAudiobookshelf(Audiobookshelf):
         }
         self.requests = []
         self.downloads = []
+        self.whole = False  # whether a download is known to be complete
 
     def get(self, path):
         self.requests.append(path)
@@ -47,10 +49,11 @@ class FakeAudiobookshelf(Audiobookshelf):
             raise urllib.error.HTTPError(self.url + path, 404, 'Not Found', {}, None)
         return json.loads(json.dumps(self.routes[path]))
 
-    def download(self, episode, track, destination):
+    def download(self, episode, track, destination, check=lambda: None):
         self.downloads.append(episode.episode_id or track.ino)
         with open(destination, 'wb') as file:
             file.write(b'audio')
+        return self.whole
 
 
 class FakeJellyfin(Jellyfin):
@@ -113,24 +116,19 @@ class FakeTranscriber:
 
 @pytest.fixture
 def service(tmp_path, monkeypatch):
-    # The worker converts with ffmpeg; tests skip it by copying the "download".
-    import shutil
-    import subprocess
-
+    # The worker converts with ffmpeg; tests skip it: each WAV has `heard` seconds of nothing (a
+    # sparse file), longer than any of the fixtures' audio.
     commands = []
 
-    def fake_run(command, check=False, **kwargs):
+    def fake_ffmpeg(command, problem, check=lambda: None):
         commands.append(command)
-        source = command[command.index('-i') + 1]
-        if source.startswith('http'):  # Jellyfin's file, read over HTTP
-            with open(command[-1], 'wb') as file:
-                file.write(b'audio')
-        else:
-            shutil.copy(source, command[-1])
-        return subprocess.CompletedProcess(command, 0)
-    monkeypatch.setattr('kaku.worker.subprocess.run', fake_run)
+        with open(command[-1], 'wb') as file:
+            file.truncate(int(built.heard * BYTES_PER_SECOND))
+        return ''
+    monkeypatch.setattr('kaku.worker.run_ffmpeg', fake_ffmpeg)
     config = Config(audiobookshelf_url='http://abs.test', audiobookshelf_key='key', api_token='secret-token',
                     data_dir=str(tmp_path))
     built = build(config, transcriber=FakeTranscriber(), audiobookshelf=FakeAudiobookshelf(), jellyfin=FakeJellyfin())
     built.commands = commands
+    built.heard = 10_000
     return built

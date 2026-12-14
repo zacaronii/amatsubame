@@ -11,11 +11,13 @@ Kaku never writes to Audiobookshelf."""
 from __future__ import annotations
 
 import json
-import shutil
+import re
 import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+
+from .sources import CutOff, Source
 
 
 @dataclass(frozen=True)
@@ -63,7 +65,14 @@ class Episode:
         return last, last.duration
 
 
-class Audiobookshelf:
+def quoted(value):
+    """An id as one part of a path."""
+    return urllib.parse.quote(value, safe='')
+
+
+class Audiobookshelf(Source):
+    name = 'Audiobookshelf'
+
     def __init__(self, url, key, timeout=60):
         self.url = url.rstrip('/')
         self.key = key
@@ -84,12 +93,21 @@ class Audiobookshelf:
     def libraries(self):
         return [{'id': l['id'], 'name': l['name'], 'mediaType': l['mediaType']} for l in self.get('/api/libraries')['libraries']]
 
-    def episodes(self, library_id):
+    def probe(self):
+        # No library at all isn't an answer either: Kaku has nothing to do without one.
+        if not self.libraries():
+            raise ValueError('it lists no libraries')
+
+    def forget(self, item_id):
+        """The next poll fetches the item again, changed or not."""
+        self._items.pop(item_id, None)
+
+    def episodes(self, library_id, check=lambda: None):
         """Every episode with an audio file in a podcast library, or every book with audio in a
-        book library."""
+        book library. `check` is called after each podcast or book."""
         found, page, seen, titles = [], 0, set(), {}
         while True:
-            listing = self.get(f'/api/libraries/{urllib.parse.quote(library_id)}/items?limit=100&page={page}')
+            listing = self.get(f'/api/libraries/{quoted(library_id)}/items?limit=100&page={page}')
             results = listing.get('results', [])
             for item in results:
                 seen.add(item['id'])
@@ -99,6 +117,7 @@ class Audiobookshelf:
                     cached = (item.get('updatedAt'), self._item_episodes(item['id'], library_id))
                     self._items[item['id']] = cached
                 found.extend(cached[1])
+                check()
             page += 1
             if not results or page * 100 >= listing.get('total', 0):
                 break
@@ -109,7 +128,7 @@ class Audiobookshelf:
         return found
 
     def _item_episodes(self, item_id, library_id):
-        item = self.get(f'/api/items/{urllib.parse.quote(item_id)}?expanded=1')
+        item = self.get(f'/api/items/{quoted(item_id)}?expanded=1')
         library_id = library_id or item.get('libraryId', '')
         if item.get('mediaType') == 'book':
             return self._book(item, item_id, library_id)
@@ -140,24 +159,45 @@ class Audiobookshelf:
                         tracks=tracks)]
 
     def episode(self, item_id, episode_id):
-        """One episode, or None when the item or episode doesn't exist."""
+        """One episode, or None when the item or episode doesn't exist. A 404 counts only from
+        Audiobookshelf itself: a proxy gives one too while Audiobookshelf is stopped, so it must
+        answer otherwise and say it again."""
+        if not re.fullmatch(r'[\w-][\w.-]*', item_id):
+            return None  # not an id (it would lead to another path)
         try:
             episodes = self._item_episodes(item_id, '')
         except urllib.error.HTTPError as error:
-            if error.code == 404:
-                return None
-            raise
+            if error.code != 404:
+                raise
+            self.must_answer()
+            try:
+                episodes = self._item_episodes(item_id, '')
+            except urllib.error.HTTPError as again:
+                if again.code == 404:
+                    return None
+                raise
         return next((e for e in episodes if e.episode_id == episode_id), None)
 
-    def download(self, episode, track, destination):
-        path = f'/api/items/{urllib.parse.quote(episode.item_id)}/file/{urllib.parse.quote(track.ino)}/download'
-        with self._open(path, timeout=600) as response, open(destination, 'wb') as file:
-            shutil.copyfileobj(response, file, 1 << 20)
+    def download(self, episode, track, destination, check=lambda: None):
+        """Raises CutOff when the file ends early: Python reads a connection that closes partway as
+        the end of the file. `check` is called as it goes and may raise to stop it. True when the
+        whole file is known to be here: that long, as announced, and as Audiobookshelf has it."""
+        path = f'/api/items/{quoted(episode.item_id)}/file/{quoted(track.ino)}/download'
+        with self._open(path, timeout=120) as response, open(destination, 'wb') as file:
+            announced = response.headers.get('Content-Length')
+            received = 0
+            while data := response.read1(1 << 20):
+                file.write(data)
+                received += len(data)
+                check()
+        if announced is not None and received != int(announced):
+            raise CutOff(f'the download stopped after {received} of {announced} bytes')
+        return received == track.size or announced is not None and not track.size
 
     def stream_url(self, episode, track):
         """The file's URL for ffmpeg, which reads just the part it needs (range requests); send
         `auth_header` with it."""
-        return f'{self.url}/api/items/{urllib.parse.quote(episode.item_id)}/file/{urllib.parse.quote(track.ino)}'
+        return f'{self.url}/api/items/{quoted(episode.item_id)}/file/{quoted(track.ino)}'
 
     @property
     def auth_header(self):
