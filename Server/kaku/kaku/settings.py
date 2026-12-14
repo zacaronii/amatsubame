@@ -18,7 +18,7 @@ CACHE_FOLDERS = {'models--Systran--faster-whisper-large-v3': 'large-v3',
 class Setting:
     key: str
     label: str
-    kind: str          # 'model', 'int' or 'text'
+    kind: str          # 'model', 'int', 'switch' or 'text'
     when: str          # when a change takes effect, as the page says it
     minimum: int = 0
     maximum: int = 0
@@ -30,6 +30,9 @@ SETTINGS = (
             help='New jobs and Transcribe Again only: nothing already transcribed is made again.'),
     Setting('chunk_length', 'Chunk length (seconds)', 'int', 'next job', 5, 30,
             help='Seconds of audio per chunk. anime-whisper was trained on short clips (15).'),
+    Setting('speech_gate', 'Speech gate', 'switch', 'next job',
+            help='On: only what voice detection takes for speech is transcribed. Off: everything, which finds more lines '
+                 'under music and shouting, takes longer, and can invent words where nobody speaks.'),
     Setting('prompt', 'Prompt', 'text', 'next job', 0, 300,
             help='Empty: the model’s own default (none for anime-whisper). “none”: no prompt. Anything else primes every job.'),
     Setting('new_days', 'New for (days)', 'int', 'next check', 1, 365,
@@ -87,6 +90,10 @@ def parse(setting, raw, models_dir, current_model):
         if not setting.minimum <= value <= setting.maximum:
             raise ValueError(f'{setting.label}: between {setting.minimum} and {setting.maximum}.')
         return str(value)
+    if setting.kind == 'switch':
+        if raw not in ('on', 'off'):
+            raise ValueError(f'{setting.label}: on or off.')
+        return raw
     if setting.kind == 'model':
         if raw not in {name for name, _ in model_choices(models_dir, current_model)}:
             raise ValueError(f'Kaku doesn’t know a model called “{raw}”.')
@@ -104,6 +111,8 @@ def value_of(setting, stored, config):
     if stored is not None:
         if setting.kind == 'int':
             return int(stored)
+        if setting.kind == 'switch':
+            return stored == 'on'
         if setting.key == 'prompt':
             from .config import Config
             return Config.prompt_setting(stored)
@@ -118,6 +127,8 @@ def apply(service, key, value):
         service.poller.model = value
     elif key == 'chunk_length':
         service.transcriber.chunk_length = value
+    elif key == 'speech_gate':
+        service.transcriber.speech_gate = value
     elif key == 'prompt':
         service.transcriber.prompt = value
     elif key == 'new_days':

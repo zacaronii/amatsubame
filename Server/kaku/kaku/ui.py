@@ -296,6 +296,10 @@ def add_ui(app: FastAPI, service):
                     for name, on_disk in tunables.model_choices(config.models_dir, value))
                 control = f'<select id="{field}">{options}</select>'
                 check = button('Check', 'check-model', input=field)
+            elif setting.kind == 'switch':
+                options = ''.join(f'<option value="{name}"{" selected" if (name == "on") == value else ""}>{name.title()}</option>'
+                                  for name in ('on', 'off'))
+                control, check = f'<select id="{field}">{options}</select>', ''
             else:
                 shown = '' if value is None else ('none' if value == '' and setting.key == 'prompt' else str(value))
                 kind = 'number' if setting.kind == 'int' else 'text'
