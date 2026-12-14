@@ -23,11 +23,25 @@ public final class AudioService {
     private let secrets: (any SecretStore)?
     private var player: AVAudioPlayer?
     private var task: Task<Void, Never>?
+    private let now: @Sendable () -> Date
+    /// Sources that just timed out or couldn't be connected to (by id), with when to ask
+    /// them again and why: in memory only.
+    private var resting: [Int64: (until: Date, error: ConnectionError)] = [:]
 
-    public init(database: AppDatabase, http: HTTPClient = HTTPClient(), secrets: (any SecretStore)? = nil) {
+    /// How long a source has to answer: a list or a clip.
+    nonisolated static let requestTimeout: TimeInterval = 4
+    /// How long a source that didn't answer is left out while another source is on, so
+    /// each word away from home doesn't wait for it again.
+    nonisolated static let restingTime: TimeInterval = 60
+
+    public init(
+        database: AppDatabase, http: HTTPClient = HTTPClient(), secrets: (any SecretStore)? = nil,
+        now: @escaping @Sendable () -> Date = Date.init
+    ) {
         self.database = database
         self.http = http
         self.secrets = secrets
+        self.now = now
     }
 
     /// JapanesePod101's "audio not available" clip (SHA-256), which Yomitan also filters out.
@@ -111,13 +125,15 @@ public final class AudioService {
         }
     }
 
-    public func play(term: String, reading: String) {
+    /// Plays the word from the first source that has it. `askingEverySource` (the Audio
+    /// Sources page's test) also asks a source that didn't answer a moment ago.
+    public func play(term: String, reading: String, askingEverySource: Bool = false) {
         task?.cancel()
         player?.stop()
         status = .loading
         let enabled = ((try? sources()) ?? []).filter(\.enabled)
         task = Task {
-            for source in enabled {
+            for source in enabled where askingEverySource || restingError(source, among: enabled) == nil {
                 if Task.isCancelled { return }
                 for url in await candidates(source, term: term, reading: reading) {
                     guard let data = await fetchAudio(url, source: source), let player = try? AVAudioPlayer(data: data) else { continue }
@@ -134,7 +150,7 @@ public final class AudioService {
     /// The first clip the enabled sources have for a word, without playing it (for mined cards).
     public func firstClip(term: String, reading: String) async -> (data: Data, fileExtension: String)? {
         let enabled = ((try? sources()) ?? []).filter(\.enabled)
-        for source in enabled {
+        for source in enabled where restingError(source, among: enabled) == nil {
             for url in await candidates(source, term: term, reading: reading) {
                 if let data = await fetchAudio(url, source: source) {
                     return (data, Self.fileExtension(for: url))
@@ -150,6 +166,11 @@ public final class AudioService {
         let enabled = ((try? sources()) ?? []).filter(\.enabled)
         var problem: String?
         for source in enabled {
+            // Left out for now, it still counts as one that couldn't answer.
+            if let error = restingError(source, among: enabled) {
+                problem = problem ?? "\(source.name): \(error.localizedDescription)"
+                continue
+            }
             let urls: [URL]
             switch await candidateList(source, term: term, reading: reading) {
             case .success(let list): urls = list
@@ -173,6 +194,26 @@ public final class AudioService {
         case .unreachable, .timeout, .tls: true
         case .server(let status): status >= 500 || status == 408 || status == 429
         default: false
+        }
+    }
+
+    /// Why `source` is left out for now: it didn't answer (timed out or couldn't be
+    /// connected to) a moment ago and another source is on. A lone source is always asked.
+    func restingError(_ source: AudioSourceRecord, among enabled: [AudioSourceRecord]) -> ConnectionError? {
+        guard enabled.count > 1, let id = source.id, let rest = resting[id] else { return nil }
+        guard now() < rest.until else {
+            resting[id] = nil
+            return nil
+        }
+        return rest.error
+    }
+
+    /// Notes how `source` answered: one that timed out or couldn't be connected to rests.
+    private func note(_ source: AudioSourceRecord, _ error: ConnectionError?) {
+        guard let id = source.id else { return }
+        switch error {
+        case .timeout?, .unreachable?: resting[id] = (now().addingTimeInterval(Self.restingTime), error!)
+        default: resting[id] = nil
         }
     }
 
@@ -245,9 +286,14 @@ public final class AudioService {
             return .success(Self.expand(source.template, term: term, reading: reading).map { [$0] } ?? [])
         case .json:
             guard let url = Self.expand(source.template, term: term, reading: reading) else { return .success([]) }
+            var request = URLRequest.get(url)
+            request.timeoutInterval = Self.requestTimeout
             do {
-                return .success(Self.parseAudioList(try await http.send(.get(url)).data, base: url))
+                let data = try await http.send(request).data
+                note(source, nil)
+                return .success(Self.parseAudioList(data, base: url))
             } catch {
+                note(source, error)
                 return Self.couldntAnswer(error) ? .failure(error) : .success([])
             }
         }
@@ -267,12 +313,14 @@ public final class AudioService {
 
     /// The clip at `url`, nil when the source has none; a failure when it couldn't answer.
     func audio(_ url: URL, source: AudioSourceRecord) async -> Result<Data?, ConnectionError> {
-        var request = URLRequest(url: url, timeoutInterval: 4)
+        var request = URLRequest(url: url, timeoutInterval: Self.requestTimeout)
         request.setValue("audio/*, */*", forHTTPHeaderField: "Accept")
         let response: HTTPResponse
         do {
             response = try await http.send(request)
+            note(source, nil)
         } catch {
+            note(source, error)
             return Self.couldntAnswer(error) ? .failure(error) : .success(nil)
         }
         return .success(Self.isValidAudio(response.data, contentType: response.response.value(forHTTPHeaderField: "Content-Type"), kind: source.kind)
