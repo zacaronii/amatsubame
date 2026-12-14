@@ -110,6 +110,24 @@ public struct UpNextStore: Sendable {
         }
     }
 
+    /// The last list this device and the server agreed on (taken from it, or this device's own
+    /// list once a send of it was accepted),
+    /// the base a change is merged from. Nil before the first.
+    public func agreed(libraryId: String) throws -> [UpNextItem]? {
+        try database.reader.read { db in
+            try String.fetchOne(db, sql: "SELECT agreed FROM upNextPlaylist WHERE libraryId = ?", arguments: [libraryId])
+                .flatMap { try? JSONDecoder().decode([UpNextItem].self, from: Data($0.utf8)) }
+        }
+    }
+
+    public func setAgreed(_ items: [UpNextItem], libraryId: String) throws {
+        let json = String(decoding: try JSONEncoder().encode(items), as: UTF8.self)
+        try database.writer.write {
+            try $0.execute(sql: "INSERT INTO upNextPlaylist (libraryId, agreed) VALUES (?, ?) ON CONFLICT(libraryId) DO UPDATE SET agreed = excluded.agreed",
+                           arguments: [libraryId, json])
+        }
+    }
+
     static func items(_ db: Database, libraryId: String) throws -> [UpNextItem] {
         try Row.fetchAll(db, sql: "SELECT itemId, episodeId, title, showTitle FROM upNextItem WHERE libraryId = ? ORDER BY position",
                          arguments: [libraryId]).map {

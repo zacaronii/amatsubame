@@ -19,6 +19,8 @@ import Testing
         let next = Mutex(1)
         /// Paths that answer 404 this many times (a playlist deleted under the job).
         let vanish = Mutex<[String: Int]>([:])
+        /// Changes (not looks) that fail with a 500 this many times.
+        let refuse = Mutex(0)
 
         func json(_ object: Any) -> Data { try! JSONSerialization.data(withJSONObject: object) }
 
@@ -33,6 +35,7 @@ import Testing
             let body = (request.httpBody.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
             let items = (body["items"] as? [[String: String]]) ?? []
             if vanish.withLock({ v in (v[path] ?? 0) > 0 ? { v[path]! -= 1; return true }() : false }) { return (404, Data("Playlist not found".utf8)) }
+            if method != "GET", refuse.withLock({ n in n > 0 ? { n -= 1; return true }() : false }) { return (500, Data()) }
             let parts = path.split(separator: "/").map(String.init)
             if method == "GET", parts.count == 4, parts[1] == "libraries", parts[3] == "playlists" {
                 let found = playlists.withLock { $0.filter { $0.value.library == parts[2] }.map { playlistJSON($0.key, $0.value) } }
@@ -79,8 +82,8 @@ import Testing
 
     func item(_ episode: String) -> UpNextItem { UpNextItem(itemId: "show", episodeId: episode, title: episode, showTitle: "番組") }
 
-    func send(_ handler: AudiobookshelfUpNextHandler, _ episodes: [String]) async throws {
-        let payload = AudiobookshelfUpNextPayload(libraryId: "lib", items: episodes.map(item))
+    func send(_ handler: AudiobookshelfUpNextHandler, _ episodes: [String], base: [String]? = nil) async throws {
+        let payload = AudiobookshelfUpNextPayload(libraryId: "lib", items: episodes.map(item), base: base?.map(item))
         try await handler.send(OutboxJob(id: 1, kind: .audiobookshelfUpNext, coalesceKey: payload.coalesceKey, payload: try JSONEncoder().encode(payload),
                                          state: .inFlight, attempts: 0, lastError: nil, nextAttemptAt: date, createdAt: date, updatedAt: date), media: [])
     }
@@ -110,6 +113,100 @@ import Testing
         server.log.withLock { $0.removeAll() }
         try await send(handler, ["d", "a", "c"])
         #expect(server.log.withLock { $0 }.allSatisfy { $0.hasPrefix("GET") })
+    }
+
+    /// Another device changed the playlist since this one last had it: its additions stay (at
+    /// the end) and its removals hold, alongside what changed here.
+    @Test func otherDevicesChangesSurviveThisOnes() async throws {
+        let (server, handler, store) = try setUp()
+        try await send(handler, ["a", "b"])
+        let id = try #require(try store.playlistId(libraryId: "lib"))
+        // Elsewhere: x added, b played (removed).
+        server.playlists.withLock { $0[id]!.items = [["libraryItemId": "show", "episodeId": "a"], ["libraryItemId": "show", "episodeId": "x"]] }
+        // Here, from [a, b]: c added at the front, a removed.
+        try await send(handler, ["c", "b"], base: ["a", "b"])
+        #expect(server.items(id) == ["c", "x"])
+    }
+
+    /// Add A (base []) is sent but its answer is lost; add B comes while A's job is in flight,
+    /// waiting to retry, failed, or back to pending after a relaunch. B's base is A's job's, not
+    /// the local [A]: otherwise A, missing on the server, would read as removed elsewhere.
+    @Test func aChangeAfterOneThatDidntArriveKeepsIt() async throws {
+        for state in [OutboxJobState.inFlight, .pending, .failed] {
+            let (server, handler, store) = try setUp()
+            try await send(handler, ["z"])
+            let id = try #require(try store.playlistId(libraryId: "lib"))
+            server.playlists.withLock { $0[id]!.items = [] } // emptied elsewhere (kept for the test)
+            let first = AudiobookshelfUpNextPayload(libraryId: "lib", items: [item("a")], base: [])
+            let lost = OutboxJob(id: 7, kind: .audiobookshelfUpNext, coalesceKey: first.coalesceKey, payload: try JSONEncoder().encode(first),
+                                 state: state, attempts: 1, lastError: nil, nextAttemptAt: date, createdAt: date, updatedAt: date)
+            let base = AudiobookshelfUpNextPayload.base(libraryId: "lib", jobs: [lost], current: [item("a")])
+            #expect(base == [], "\(state)")
+            try await send(handler, ["a", "b"], base: base?.map(\.episodeId))
+            #expect(server.items(id) == ["a", "b"], "\(state)")
+        }
+        // Nothing waiting: the list as it was.
+        #expect(AudiobookshelfUpNextPayload.base(libraryId: "lib", jobs: [], current: [item("a")]) == [item("a")])
+    }
+
+    /// A refused change stays failed and keeps its old base, but the base is the last list both
+    /// sides agreed on: an episode added after the failure can still be removed.
+    @Test func aFailedChangeDoesntFreezeTheBase() async throws {
+        let (server, handler, store) = try setUp()
+        try await send(handler, ["z"])
+        let id = try #require(try store.playlistId(libraryId: "lib"))
+        // "Add a" was refused (failed, base [z]); "add b" and "remove b" both take its base.
+        try await send(handler, ["z", "a", "b"], base: ["z"])
+        #expect(server.items(id) == ["z", "a", "b"])
+        try await send(handler, ["z", "a"], base: ["z"])
+        #expect(server.items(id) == ["z", "a"])
+    }
+
+    /// Add x (in flight, lost), add y, whose send fails and is sent again: both arrive.
+    @Test func aChangeSentAgainAfterAFailureKeepsBoth() async throws {
+        let (server, handler, store) = try setUp()
+        try await send(handler, ["z"])
+        let id = try #require(try store.playlistId(libraryId: "lib"))
+        server.refuse.withLock { $0 = 1 }
+        await #expect(throws: (any Error).self) { try await send(handler, ["z", "x", "y"], base: ["z"]) }
+        try await send(handler, ["z", "x", "y"], base: ["z"])
+        #expect(server.items(id) == ["z", "x", "y"])
+    }
+
+    /// Device 2 adds e2; device 1 adds e1 (the server then has both, device 1's list only e1),
+    /// then e3 before a refresh: e2 stays. The agreed list after a send is the device's own.
+    @Test func whatAnotherDeviceAddedSurvivesTheNextChangeHere() async throws {
+        let (server, one, _) = try setUp()
+        let secrets = InMemorySecretStore()
+        try secrets.setSecret("tok", for: .audiobookshelfToken)
+        let client = AudiobookshelfClient(baseURL: base, tokens: AudiobookshelfTokens(secrets: secrets),
+                                          http: HTTPClient(transport: StubTransport { try server.handle($0) }))
+        let two = AudiobookshelfUpNextHandler(store: UpNextStore(database: try AppDatabase.inMemory()), makeClient: { client })
+        try await send(two, ["e2"], base: [])
+        try await send(one, ["e1"], base: [])
+        try await send(one, ["e1", "e3"], base: ["e1"])
+        let id = try #require(server.playlists.withLock { $0.keys.first })
+        #expect(Set(server.items(id) ?? []) == ["e1", "e2", "e3"])
+    }
+
+    /// Add a (refused), add b: the refused change goes when b is queued, so it can't be sent
+    /// later with its older list and take b out.
+    @Test func aRefusedChangeIsDroppedWhenANewOneIsQueued() throws {
+        func job(_ id: Int64, _ state: OutboxJobState, library: String = "lib") throws -> OutboxJob {
+            let payload = AudiobookshelfUpNextPayload(libraryId: library, items: [item("a")], base: [])
+            return OutboxJob(id: id, kind: .audiobookshelfUpNext, coalesceKey: payload.coalesceKey, payload: try JSONEncoder().encode(payload),
+                             state: state, attempts: 1, lastError: nil, nextAttemptAt: date, createdAt: date, updatedAt: date)
+        }
+        let jobs = [try job(1, .failed), try job(2, .pending), try job(3, .failed, library: "other")]
+        #expect(AudiobookshelfUpNextPayload.superseded(libraryId: "lib", jobs: jobs) == [1])
+    }
+
+    @Test func aQueueChangedOnlyHereIsTheList() async throws {
+        let (server, handler, store) = try setUp()
+        try await send(handler, ["a", "b"])
+        let id = try #require(try store.playlistId(libraryId: "lib"))
+        try await send(handler, ["b", "a", "c"], base: ["a", "b"])
+        #expect(server.items(id) == ["b", "a", "c"])
     }
 
     /// The whole queue replaced: the new items go in first, so the playlist never empties
@@ -151,9 +248,11 @@ import Testing
         server.playlists.withLock { $0[id] = nil }
         try await send(handler, ["a", "b"])
         let again = try #require(try store.playlistId(libraryId: "lib"))
-        #expect(again != id && server.items(again) == ["a", "b"])
+        // Audiobookshelf deletes a playlist when its last item goes: "a" was removed elsewhere
+        // (it was in the list both sides last agreed on), so only "b", added here, is made again.
+        #expect(again != id && server.items(again) == ["b"])
         // Vanishing under every attempt (the add answers 404 twice).
         server.vanish.withLock { $0["/api/playlists/\(again)/batch/add"] = 2 }
-        await #expect(throws: OutboxPermanentFailure.self) { try await send(handler, ["a", "b", "c"]) }
+        await #expect(throws: OutboxPermanentFailure.self) { try await send(handler, ["b", "c"]) }
     }
 }

@@ -94,11 +94,15 @@ extension KikuEnvironment {
     func refreshUpNext() async {
         reloadUpNext()
         guard let client = audiobookshelfClient() else { return }
-        let waiting = Set(((try? common.outbox.jobs(states: [.pending, .inFlight, .failed])) ?? [])
-            .filter { $0.kind == .audiobookshelfUpNext }.compactMap(\.coalesceKey))
+        let waiting = {
+            Set(((try? self.common.outbox.jobs(states: [.pending, .inFlight, .failed])) ?? [])
+                .filter { $0.kind == .audiobookshelfUpNext }.compactMap(\.coalesceKey))
+        }
         for podcasts in library.libraries where podcasts.mediaType == .podcast {
             let id = podcasts.id
-            guard !waiting.contains(AudiobookshelfUpNextPayload(libraryId: id, items: []).coalesceKey) else { continue }
+            let key = AudiobookshelfUpNextPayload(libraryId: id, items: []).coalesceKey
+            guard !waiting().contains(key) else { continue }
+            let before = upNext[id] ?? []
             var playlist: AudiobookshelfPlaylist?
             if let known = try? upNextStore.playlistId(libraryId: id) {
                 playlist = try? await client.playlist(id: known)
@@ -114,14 +118,27 @@ extension KikuEnvironment {
                 return UpNextItem(itemId: item.libraryItemId, episodeId: episodeId,
                                   title: item.title ?? known?.title ?? "", showTitle: item.showTitle ?? known?.showTitle ?? "")
             }
+            // Changed here while the server answered: that change wins, and goes out next.
+            guard !waiting().contains(key), ((try? upNextStore.all()[id]) ?? []) == before else { continue }
             try? upNextStore.set(items, libraryId: id)
+            try? upNextStore.setAgreed(items, libraryId: id)
         }
         reloadUpNext()
     }
 
     private func changedUpNext(_ list: [UpNextItem], libraryId: String) {
+        // The list this change started from: the oldest change not yet known to have arrived,
+        // else the list as it was. The handler keeps other devices' changes.
+        let base = AudiobookshelfUpNextPayload.base(libraryId: libraryId,
+                                                    jobs: (try? common.outbox.jobs(states: [.pending, .inFlight, .failed])) ?? [],
+                                                    current: upNext[libraryId] ?? [])
+        // A refused change of this list goes: this list already holds it, and sent again later,
+        // its older list would undo what was added since.
+        for id in AudiobookshelfUpNextPayload.superseded(libraryId: libraryId, jobs: (try? common.outbox.jobs(states: [.failed])) ?? []) {
+            _ = try? common.outbox.cancel(id)
+        }
         reloadUpNext()
-        let payload = AudiobookshelfUpNextPayload(libraryId: libraryId, items: list)
+        let payload = AudiobookshelfUpNextPayload(libraryId: libraryId, items: list, base: base)
         try? common.outbox.enqueue(payload, kind: .audiobookshelfUpNext, coalesceKey: payload.coalesceKey)
         common.syncNow(retryWaiting: false)
     }
