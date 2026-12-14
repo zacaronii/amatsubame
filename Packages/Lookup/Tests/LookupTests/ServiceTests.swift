@@ -123,7 +123,10 @@ import Testing
 
         /// A Yomitan-style list on first.local, then clips on second.local (other hosts have
         /// none); `first` answers for first.local.
-        init(second: Bool = true, first: @escaping @Sendable () throws -> (Int, Data)) throws {
+        init(
+            second: Bool = true, secondAnswer: @escaping @Sendable () throws -> (Int, Data) = { (200, Data("mp3".utf8)) },
+            first: @escaping @Sendable () throws -> (Int, Data)
+        ) throws {
             let asked = asked, listTimeout = listTimeout, clock = clock
             struct AudioTransport: HTTPTransport {
                 let handler: @Sendable (URLRequest) throws -> (Int, Data)
@@ -136,7 +139,7 @@ import Testing
             let transport = AudioTransport { request in
                 let host = request.url?.host() ?? ""
                 asked.withLock { $0.append(host) }
-                if host == "second.local" { return (200, Data("mp3".utf8)) }
+                if host == "second.local" { return try secondAnswer() }
                 guard host == "first.local" else { return (404, Data()) }
                 listTimeout.withLock { $0 = request.timeoutInterval }
                 return try first()
@@ -155,6 +158,15 @@ import Testing
                 return hosts.filter { $0 == "first.local" }.count
             }
         }
+
+        /// Waits for `play` to finish trying the sources.
+        func waitForPlay() async throws {
+            let deadline = ContinuousClock.now + .seconds(15)
+            while audio.status == .loading, ContinuousClock.now < deadline {
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            audio.stop()
+        }
     }
 
     static let clip = WordAudio.clip(AudioClip(data: Data("mp3".utf8), fileExtension: "mp3"))
@@ -167,6 +179,7 @@ import Testing
         #expect(await sources.audio.firstClip(term: "犬", reading: "いぬ")?.data == Data("mp3".utf8))
     }
 
+    /// Only the first rests (the second answers), so it's left out.
     @Test(arguments: [URLError.Code.timedOut, .cannotConnectToHost])
     @MainActor func aSourceThatDidntAnswerRestsForAMinute(code: URLError.Code) async throws {
         let sources = try Sources { throw URLError(code) }
@@ -221,11 +234,97 @@ import Testing
         _ = await sources.audio.wordAudio(term: "猫", reading: "ねこ")
         _ = sources.takeFirstAsks()
         sources.audio.play(term: "食べる", reading: "たべる", askingEverySource: true)
-        let deadline = ContinuousClock.now + .seconds(15)
-        while sources.audio.status == .loading, ContinuousClock.now < deadline {
-            try await Task.sleep(for: .milliseconds(10))
+        try await sources.waitForPlay()
+        #expect(sources.takeFirstAsks() == 1)
+    }
+
+    /// The device was offline for a moment: every source failed and rests. With all of them
+    /// resting, each is asked again in order, so the next word plays once the network is back.
+    @Test @MainActor func whenEverySourceRestsTheyAreAllAsked() async throws {
+        let offline = Sources.Locked(true)
+        let fail: @Sendable () throws -> (Int, Data) = {
+            if offline.withLock({ $0 }) { throw URLError(.notConnectedToInternet) }
+            return (404, Data())
         }
-        sources.audio.stop()
+        let sources = try Sources(secondAnswer: {
+            if offline.withLock({ $0 }) { throw URLError(.notConnectedToInternet) }
+            return (200, Data("mp3".utf8))
+        }, first: fail)
+        guard case .unavailable = await sources.audio.wordAudio(term: "猫", reading: "ねこ") else {
+            Issue.record("expected unavailable while offline"); return
+        }
+        _ = sources.takeFirstAsks()
+        offline.withLock { $0 = false }
+        sources.clock.advance(5)
+        #expect(await sources.audio.wordAudio(term: "犬", reading: "いぬ") == Self.clip)
+        #expect(sources.takeFirstAsks() == 1)
+        // Both answered, so neither rests: the same holds for the popup and a page's clip.
+        offline.withLock { $0 = true }
+        _ = await sources.audio.firstClip(term: "鳥", reading: "とり")
+        offline.withLock { $0 = false }
+        _ = sources.takeFirstAsks()
+        #expect(await sources.audio.firstClip(term: "魚", reading: "さかな")?.data == Data("mp3".utf8))
+        #expect(sources.takeFirstAsks() == 1)
+        offline.withLock { $0 = true }
+        _ = await sources.audio.firstClip(term: "馬", reading: "うま")
+        offline.withLock { $0 = false }
+        _ = sources.takeFirstAsks()
+        sources.audio.play(term: "牛", reading: "うし")
+        try await sources.waitForPlay()
+        #expect(sources.takeFirstAsks() == 1)
+    }
+
+    /// Which sources to leave out is settled before asking any: the first failing during a
+    /// word doesn't leave out the second, which rests, so both are asked again next time.
+    @Test @MainActor func whoIsLeftOutIsSettledBeforeAsking() async throws {
+        let calls = Sources.Locked(0)
+        // The second rests first (it timed out alone), then the first fails during the next word.
+        let sources = try Sources(secondAnswer: {
+            if calls.withLock({ $0 }) < 2 { throw URLError(.timedOut) }
+            return (200, Data("mp3".utf8))
+        }, first: {
+            calls.withLock { $0 += 1 }
+            if calls.withLock({ $0 }) == 1 { return (404, Data()) }
+            throw URLError(.timedOut)
+        })
+        guard case .unavailable = await sources.audio.wordAudio(term: "猫", reading: "ねこ") else {
+            Issue.record("the second timed out"); return
+        }
+        sources.asked.withLock { $0.removeAll() }
+        // The first is asked (the second rests and is left out); it fails too, which
+        // doesn't bring the second back into this word.
+        guard case .unavailable = await sources.audio.wordAudio(term: "犬", reading: "いぬ") else {
+            Issue.record("the second is left out, the first failed"); return
+        }
+        #expect(sources.asked.withLock { $0 } == ["first.local"])
+        // Now both rest, so both are asked: the second answers.
+        _ = sources.takeFirstAsks()
+        #expect(await sources.audio.wordAudio(term: "鳥", reading: "とり") == Self.clip)
+        #expect(sources.takeFirstAsks() == 1)
+    }
+
+    /// A cancelled request (another word tapped) says nothing about the source.
+    @Test @MainActor func aCancelledRequestKeepsTheRest() async throws {
+        let calls = Sources.Locked(0)
+        let sources = try Sources {
+            calls.withLock { $0 += 1 }
+            throw URLError(calls.withLock { $0 } == 1 ? .timedOut : .cancelled)
+        }
+        _ = await sources.audio.wordAudio(term: "猫", reading: "ねこ")
+        sources.audio.play(term: "食べる", reading: "たべる", askingEverySource: true)
+        try await sources.waitForPlay()
+        _ = sources.takeFirstAsks()
+        #expect(await sources.audio.wordAudio(term: "犬", reading: "いぬ") == Self.clip)
+        #expect(sources.takeFirstAsks() == 0)
+    }
+
+    /// Edited or turned on, a source is asked again at once.
+    @Test @MainActor func savingASourceEndsItsRest() async throws {
+        let sources = try Sources { throw URLError(.timedOut) }
+        _ = await sources.audio.wordAudio(term: "猫", reading: "ねこ")
+        _ = sources.takeFirstAsks()
+        try sources.audio.save(try #require(try sources.audio.sources().first))
+        _ = await sources.audio.wordAudio(term: "犬", reading: "いぬ")
         #expect(sources.takeFirstAsks() == 1)
     }
 

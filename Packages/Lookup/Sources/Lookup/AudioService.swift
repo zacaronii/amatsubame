@@ -68,6 +68,8 @@ public final class AudioService {
             }
         }
         try database.writer.write { try source.save($0) }
+        // Edited or turned on: probably just fixed, so it's asked again at once.
+        if let id = source.id { resting[id] = nil }
         dropUnusedKeys()
     }
 
@@ -132,8 +134,9 @@ public final class AudioService {
         player?.stop()
         status = .loading
         let enabled = ((try? sources()) ?? []).filter(\.enabled)
+        let leftOut = askingEverySource ? [:] : leftOut(among: enabled)
         task = Task {
-            for source in enabled where askingEverySource || restingError(source, among: enabled) == nil {
+            for source in enabled where !Self.isLeftOut(source, leftOut) {
                 if Task.isCancelled { return }
                 for url in await candidates(source, term: term, reading: reading) {
                     guard let data = await fetchAudio(url, source: source), let player = try? AVAudioPlayer(data: data) else { continue }
@@ -150,7 +153,8 @@ public final class AudioService {
     /// The first clip the enabled sources have for a word, without playing it (for mined cards).
     public func firstClip(term: String, reading: String) async -> (data: Data, fileExtension: String)? {
         let enabled = ((try? sources()) ?? []).filter(\.enabled)
-        for source in enabled where restingError(source, among: enabled) == nil {
+        let leftOut = leftOut(among: enabled)
+        for source in enabled where !Self.isLeftOut(source, leftOut) {
             for url in await candidates(source, term: term, reading: reading) {
                 if let data = await fetchAudio(url, source: source) {
                     return (data, Self.fileExtension(for: url))
@@ -164,10 +168,11 @@ public final class AudioService {
     /// answer and none had it (so the card can wait for the source rather than go without).
     public func wordAudio(term: String, reading: String) async -> WordAudio {
         let enabled = ((try? sources()) ?? []).filter(\.enabled)
+        let leftOut = leftOut(among: enabled)
         var problem: String?
         for source in enabled {
             // Left out for now, it still counts as one that couldn't answer.
-            if let error = restingError(source, among: enabled) {
+            if let id = source.id, let error = leftOut[id] {
                 problem = problem ?? "\(source.name): \(error.localizedDescription)"
                 continue
             }
@@ -197,21 +202,30 @@ public final class AudioService {
         }
     }
 
-    /// Why `source` is left out for now: it didn't answer (timed out or couldn't be
-    /// connected to) a moment ago and another source is on. A lone source is always asked.
-    func restingError(_ source: AudioSourceRecord, among enabled: [AudioSourceRecord]) -> ConnectionError? {
-        guard enabled.count > 1, let id = source.id, let rest = resting[id] else { return nil }
-        guard now() < rest.until else {
-            resting[id] = nil
-            return nil
+    /// The sources to leave out of one word, by id, with why: those that didn't answer (timed
+    /// out or couldn't be connected to) a moment ago, while another enabled source isn't
+    /// resting. When all of them rest (the device was offline for a moment), or one is on
+    /// alone, every source is asked. Worked out once per word, before asking any.
+    func leftOut(among enabled: [AudioSourceRecord]) -> [Int64: ConnectionError] {
+        let clock = now()
+        resting = resting.filter { clock < $0.value.until }
+        var leftOut: [Int64: ConnectionError] = [:]
+        for source in enabled {
+            if let id = source.id, let rest = resting[id] { leftOut[id] = rest.error }
         }
-        return rest.error
+        return leftOut.count < enabled.count ? leftOut : [:]
     }
 
-    /// Notes how `source` answered: one that timed out or couldn't be connected to rests.
+    nonisolated static func isLeftOut(_ source: AudioSourceRecord, _ leftOut: [Int64: ConnectionError]) -> Bool {
+        source.id.map { leftOut[$0] != nil } ?? false
+    }
+
+    /// Notes how `source` answered: one that timed out or couldn't be connected to rests,
+    /// any answer ends its rest.
     private func note(_ source: AudioSourceRecord, _ error: ConnectionError?) {
         guard let id = source.id else { return }
         switch error {
+        case .cancelled?: return  // says nothing about the source
         case .timeout?, .unreachable?: resting[id] = (now().addingTimeInterval(Self.restingTime), error!)
         default: resting[id] = nil
         }
