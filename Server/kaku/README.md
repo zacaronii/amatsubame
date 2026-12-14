@@ -29,5 +29,5 @@ VPN such as Tailscale before using it away from home: the bearer token is sent w
 
 ## License
 
-MIT (`LICENSE`). faster-whisper and the anime-whisper and Whisper weights are MIT as well; see
+MIT (`LICENSE`). faster-whisper and the anime-whisper and Whisper weights are MIT as well, and the optional podcast model's are Apache-2.0; see
 `THIRD_PARTY_NOTICES.md` at the repository root.

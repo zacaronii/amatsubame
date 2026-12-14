@@ -48,5 +48,7 @@ They include or use the following. Each keeps its own license; the full texts ar
 - Kaku: [faster-whisper](https://github.com/SYSTRAN/faster-whisper) (MIT), the
   [anime-whisper](https://huggingface.co/litagin/anime-whisper) weights (MIT; converted on the server by
   `Server/kaku/convert-model.sh`, with transformers (Apache-2.0), CTranslate2 (MIT) and PyTorch (BSD),
-  none of them shipped) and, optionally, the Whisper large-v3 weights (MIT), plus its Python
+  none of them shipped) and, optionally, the Whisper large-v3 weights (MIT) and, for podcasts, the
+  [Cohere Transcribe 2](https://huggingface.co/CohereLabs/cohere-transcribe-2.0) weights (Apache-2.0, run
+  with transformers and PyTorch), plus its Python
   dependencies listed in `Server/kaku/Dockerfile`.

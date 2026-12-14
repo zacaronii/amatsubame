@@ -150,7 +150,9 @@ def create_app(service):
             'waitingFor': sorted(worker.held),
             # Trouble of Kaku's own that keeps every job waiting (no GPU memory, a full disk; 1.12.1).
             'trouble': trouble[2] if trouble else None,
-            'version': VERSION, 'model': service.transcriber.name, 'modelLoaded': service.transcriber.loaded,
+            'version': VERSION, 'model': service.transcriber.name, 'modelLoaded': bool(worker.loaded),
+            # Podcasts' own model, when they have one (1.14).
+            'podcastModel': worker.podcast_model or None,
             'modelError': worker.model_error,
             'gpu': {'usedMB': memory[0], 'totalMB': memory[1]} if memory else None,
             'jobs': db.counts(), 'lastPoll': float(last_poll) if last_poll else None,

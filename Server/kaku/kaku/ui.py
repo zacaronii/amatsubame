@@ -19,6 +19,7 @@ from pydantic import BaseModel
 
 from . import VERSION
 from . import settings as tunables
+from .cohere import COHERE
 from .db import PRIORITY_NAMES
 from .logs import RING
 
@@ -120,6 +121,8 @@ def add_ui(app: FastAPI, service):
         rows = [
             ('Kaku', VERSION),
             ('Model', f'{transcriber.name} · {"loaded" if transcriber.loaded else "not loaded"}'),
+            *([('Podcast model', f'{worker.podcast_model} · {"loaded" if worker.podcast_transcriber.loaded else "not loaded"}')]
+              if worker.podcast_model else []),
             ('GPU memory', f'{memory[0] / 1024:.1f} of {memory[1] / 1024:.1f} GB in use' if memory else 'not available'),
             ('Audiobookshelf checked', ago(float(last_poll), now) if last_poll else 'never'),
             ('Jellyfin', 'connected' if service.jellyfin is not None else 'not set up'),
@@ -296,6 +299,10 @@ def add_ui(app: FastAPI, service):
                     for name, on_disk in tunables.model_choices(config.models_dir, value))
                 control = f'<select id="{field}">{options}</select>'
                 check = button('Check', 'check-model', input=field)
+            elif setting.kind == 'podcast-model':
+                options = ''.join(f'<option value="{name or "same"}"{" selected" if name == value else ""}>{label}</option>'
+                                  for name, label in (('', 'Same as Model'), (COHERE, COHERE)))
+                control, check = f'<select id="{field}">{options}</select>', ''
             elif setting.kind == 'switch':
                 options = ''.join(f'<option value="{name}"{" selected" if (name == "on") == value else ""}>{name.title()}</option>'
                                   for name in ('on', 'off'))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from .cohere import COHERE, COHERE_FOLDER, check_ready
 from .pipeline import ANIME_WHISPER, ANIME_WHISPER_FOLDER, ModelNotReady, check_converted
 
 # Models faster-whisper can download by name (into the models folder's Hugging Face cache).
@@ -18,7 +19,7 @@ CACHE_FOLDERS = {'models--Systran--faster-whisper-large-v3': 'large-v3',
 class Setting:
     key: str
     label: str
-    kind: str          # 'model', 'int', 'switch' or 'text'
+    kind: str          # 'model', 'podcast-model', 'int', 'switch' or 'text'
     when: str          # when a change takes effect, as the page says it
     minimum: int = 0
     maximum: int = 0
@@ -28,6 +29,9 @@ class Setting:
 SETTINGS = (
     Setting('model', 'Model', 'model', 'next job',
             help='New jobs and Transcribe Again only: nothing already transcribed is made again.'),
+    Setting('podcast_model', 'Podcast model', 'podcast-model', 'next job',
+            help='Podcasts only; audiobooks and Jellyfin keep the model above. New jobs and Transcribe Again only. '
+                 'Chunk length, speech gate and prompt don’t apply to it.'),
     Setting('chunk_length', 'Chunk length (seconds)', 'int', 'next job', 5, 30,
             help='Seconds of audio per chunk. anime-whisper was trained on short clips (15).'),
     Setting('speech_gate', 'Speech gate', 'switch', 'next job',
@@ -94,6 +98,15 @@ def parse(setting, raw, models_dir, current_model):
         if raw not in ('on', 'off'):
             raise ValueError(f'{setting.label}: on or off.')
         return raw
+    if setting.kind == 'podcast-model':
+        if raw not in ('same', COHERE):
+            raise ValueError(f'Kaku doesn’t know a podcast model called “{raw}”.')
+        if raw == COHERE:
+            try:
+                check_ready(os.path.join(models_dir or '/models', COHERE_FOLDER))
+            except ModelNotReady as error:
+                raise ValueError(str(error)) from None
+        return raw
     if setting.kind == 'model':
         if raw not in {name for name, _ in model_choices(models_dir, current_model)}:
             raise ValueError(f'Kaku doesn’t know a model called “{raw}”.')
@@ -113,6 +126,8 @@ def value_of(setting, stored, config):
             return int(stored)
         if setting.kind == 'switch':
             return stored == 'on'
+        if setting.kind == 'podcast-model':
+            return '' if stored == 'same' else stored
         if setting.key == 'prompt':
             from .config import Config
             return Config.prompt_setting(stored)
@@ -125,6 +140,9 @@ def apply(service, key, value):
     if key == 'model':
         service.worker.switch_model(value)
         service.poller.model = value
+    elif key == 'podcast_model':
+        service.worker.podcast_model = value
+        service.worker.wake.set()
     elif key == 'chunk_length':
         service.transcriber.chunk_length = value
     elif key == 'speech_gate':

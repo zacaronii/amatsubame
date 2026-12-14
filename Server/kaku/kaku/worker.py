@@ -61,11 +61,15 @@ def is_kakus_trouble(error):
 
 
 class Worker:
-    def __init__(self, db, audiobookshelf, transcriber, data_dir, idle_unload_seconds=600, jellyfin=None):
+    def __init__(self, db, audiobookshelf, transcriber, data_dir, idle_unload_seconds=600, jellyfin=None,
+                 podcast_transcriber=None, podcast_model=''):
         self.db = db
         self.audiobookshelf = audiobookshelf
         self.jellyfin = jellyfin
         self.transcriber = transcriber
+        # Podcasts' own model (docs/kaku.md ▸ The podcast model), used while `podcast_model` names it.
+        self.podcast_transcriber = podcast_transcriber
+        self.podcast_model = podcast_model
         self.data_dir = data_dir
         self.idle_unload_seconds = idle_unload_seconds
         self.wake = threading.Event()
@@ -98,6 +102,20 @@ class Worker:
         self.next_model = name
         self.wake.set()
 
+    @property
+    def loaded(self):
+        return [transcriber for transcriber in (self.transcriber, self.podcast_transcriber) if transcriber and transcriber.loaded]
+
+    def transcriber_for(self, job):
+        """The model for this job, the only one left loaded. Only podcasts have an episode id: books and
+        Jellyfin's episodes don't."""
+        chosen = self.podcast_transcriber if self.podcast_model and job['episode_id'] else self.transcriber
+        for other in self.loaded:
+            if other is not chosen:
+                log.info('unloading %s for %s', other.name, chosen.name)
+                other.unload()
+        return chosen
+
     def run_once(self):
         """Runs the next job; False when there was none (or the model isn't ready: the queue waits
         rather than failing every job)."""
@@ -117,11 +135,19 @@ class Worker:
             self.model_error = str(error)
             return False
         self.model_error = None
+        podcasts = True
+        if self.podcast_model:
+            try:
+                self.podcast_transcriber.check()
+            except ModelNotReady as error:
+                # Only the podcasts wait for it.
+                self.model_error, podcasts = str(error), False
         if self.db.paused or self.trouble and time.monotonic() < self.trouble[0]:
             return False
         self.spoke = set()
         self.ask_servers()
-        job = self.db.claim(audiobookshelf=self.is_due('Audiobookshelf'), jellyfin=self.is_due('Jellyfin'))
+        job = self.db.claim(audiobookshelf=self.is_due('Audiobookshelf'), jellyfin=self.is_due('Jellyfin'),
+                            podcasts=podcasts)
         if job is None:
             return False
         self.cancelling.clear()
@@ -129,8 +155,9 @@ class Worker:
         started = time.monotonic()
         with JobLog(self.redact) as lines:
             try:
-                path = self.process(job)
-                took, model = time.monotonic() - started, model_key(self.transcriber.name)
+                transcriber = self.transcriber_for(job)
+                path = self.process(job, transcriber)
+                took, model = time.monotonic() - started, model_key(transcriber.name)
                 self.write_end(lambda: self.db.finish(job, path, model, duration=job.get('duration'), seconds=took))
                 self.trouble = None
                 log.info('transcribed %s/%s in %.0f s', job['item_id'], job['episode_id'], took)
@@ -148,6 +175,9 @@ class Worker:
                 self.current = None
                 self.cancelling.clear()
                 self.last_work = time.monotonic()
+        if self.trouble and self.podcast_transcriber:
+            # Out of GPU memory, say: PyTorch would keep what it has through the wait.
+            self.podcast_transcriber.unload()
         return True
 
     def end_badly(self, job, error, lines):
@@ -252,7 +282,7 @@ class Worker:
             raise Gone('The episode is no longer in Audiobookshelf.')
         return episode
 
-    def process(self, job):
+    def process(self, job, transcriber):
         episode = self.episode(job)
         # The file may have been replaced since it was queued: the transcript is of what's there now.
         if job['fingerprint'] != episode.fingerprint and not is_jellyfin(job['item_id']):
@@ -282,12 +312,12 @@ class Worker:
                     self.progress(job, round(0.05 + 0.95 * min(seconds / episode.duration, 1), 3))
 
             # The model's prompt, if it takes one (pipeline.default_prompt; KAKU_PROMPT overrides).
-            prompt = self.transcriber.prompt_for(jellyfin=is_jellyfin(episode.item_id))
-            segments = self.transcriber.transcribe(wav, progress, prompt=prompt)
+            prompt = transcriber.prompt_for(jellyfin=is_jellyfin(episode.item_id))
+            segments = transcriber.transcribe(wav, progress, prompt=prompt)
             transcript = document(
                 item={'libraryItemId': episode.item_id, 'episodeId': episode.episode_id, 'libraryId': episode.library_id},
-                source={'fingerprint': episode.fingerprint, 'duration': episode.duration, 'model': self.transcriber.name,
-                        'modelVersion': self.transcriber.version, 'kaku': VERSION, 'pipeline': PIPELINE,
+                source={'fingerprint': episode.fingerprint, 'duration': episode.duration, 'model': transcriber.name,
+                        'modelVersion': transcriber.version, 'kaku': VERSION, 'pipeline': PIPELINE,
                         'createdAt': datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds')},
                 sentence_list=sentences(segments, prompt=prompt))
             lost = loses_text(self.saved(job), transcript)
@@ -374,9 +404,10 @@ class Worker:
         while not stop.is_set():
             try:
                 worked = self.run_once()
-                if not worked and self.transcriber.loaded and time.monotonic() - self.last_work > self.idle_unload_seconds:
+                if not worked and self.loaded and time.monotonic() - self.last_work > self.idle_unload_seconds:
                     log.info('idle: unloading the model')
-                    self.transcriber.unload()
+                    for transcriber in self.loaded:
+                        transcriber.unload()
                 self.pulse.error = None
             except Exception as error:
                 log.exception('the worker tries again in a moment')
