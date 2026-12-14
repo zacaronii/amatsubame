@@ -470,13 +470,32 @@ import Testing
         return (AnkiConnectClient(baseURL: base, http: HTTPClient(transport: stub)), stub)
     }
 
+    /// Checks `condition` every 10 ms until it holds; fails the test after `limit`.
+    func waitUntil(
+        limit: Duration = .seconds(15), sourceLocation: SourceLocation = #_sourceLocation,
+        _ condition: () async -> Bool
+    ) async throws {
+        let deadline = ContinuousClock.now + limit
+        while await !condition() {
+            guard ContinuousClock.now < deadline else {
+                Issue.record("still waiting after \(limit)", sourceLocation: sourceLocation)
+                return
+            }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     @Test func aBurstOfCardsSyncsOnce() async throws {
         let (client, stub) = client([])
         let scheduler = AnkiSyncScheduler(delay: .milliseconds(50), makeClient: { client }, isEnabled: { true })
         await scheduler.cardAdded()
         await scheduler.cardAdded()
         await scheduler.cardAdded()
-        try await Task.sleep(for: .milliseconds(400))
+        // Waits for the sync itself rather than a fixed time, which a busy machine can outlast;
+        // then a few more debounces, so a second sync would have had time to come.
+        try await waitUntil { stub.requests.count >= 1 }
+        try await waitUntil { await scheduler.lastOutcome != nil }
+        try await Task.sleep(for: .milliseconds(250))
         #expect(stub.requests.count == 1)
         #expect(try stub.requests[0].jsonBody() as NSDictionary == ["action": "sync", "version": 6] as NSDictionary)
         if case .synced = await scheduler.lastOutcome {} else { Issue.record("expected a sync") }
