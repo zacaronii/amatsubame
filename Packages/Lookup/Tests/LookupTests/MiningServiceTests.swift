@@ -14,6 +14,7 @@ struct StubContext: MiningContext {
     var miscInfo: String
     var seriesKey: String?
     var seriesTitle: String?
+    var extraTags: [String] = []
     func pictureData() async -> Data? { picture }
 }
 
@@ -208,6 +209,18 @@ struct AnimatedClipContext: MiningContext {
                                            context: StubContext(miscInfo: "Src", seriesKey: "12", seriesTitle: "そら"))
         let card = try #require(try OutboxStore(database: database).job(mined.jobId)).job.decodePayload(MinedCard.self)
         #expect(card.seriesKey == "12" && card.seriesTitle == "そら")
+    }
+
+    /// A source's own tags go beside the settings' tags, each once; a context without any changes nothing.
+    @Test func aContextsExtraTagsAreAddedOnce() async throws {
+        defer { try? FileManager.default.removeItem(at: mediaDirectory) }
+        let mined = try await service.mine(Self.hisshi, sentence: "必死だ",
+                                           context: StubContext(miscInfo: "Src", extraTags: ["MOTHER2", "amatsubame", "MOTHER2", ""]))
+        let card = try #require(try OutboxStore(database: database).job(mined.jobId)).job.decodePayload(MinedCard.self)
+        #expect(card.tags == ["amatsubame", "MOTHER2"])
+        let plain = try await service.mine(Self.hisshi, sentence: "必死だ", context: StubContext(miscInfo: "Src"), allowDuplicate: true)
+        let plainCard = try #require(try OutboxStore(database: database).job(plain.jobId)).job.decodePayload(MinedCard.self)
+        #expect(plainCard.tags == ["amatsubame"])
     }
 
     /// Kiku's marks: the context hears about the card, and Undo is reported with its job.

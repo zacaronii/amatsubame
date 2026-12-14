@@ -18,6 +18,8 @@ public protocol MiningContext: Sendable {
     /// The series (Kavita id, Jellyfin series id) and its title, for Stats' cards per series.
     var seriesKey: String? { get }
     var seriesTitle: String? { get }
+    /// Tags for this source's cards beside the ones in the card settings (Pokke: the game's), each added once.
+    var extraTags: [String] { get }
     /// Called once the card is queued (Kiku records it on the mark it came from).
     func mined(_ mined: MiningService.Mined) async
 }
@@ -26,6 +28,7 @@ extension MiningContext {
     public func sentenceAudio() async -> SentenceAudio? { nil }
     public var seriesKey: String? { nil }
     public var seriesTitle: String? { nil }
+    public var extraTags: [String] { [] }
     public func mined(_ mined: MiningService.Mined) async {}
 
     /// The picture and sentence audio together, and what couldn't be made. A video context
@@ -109,6 +112,7 @@ public final class MiningService {
     ) async throws -> Mined {
         let settings = try settingsStore.settings()
         var card = Self.card(for: result, sentence: sentence, miscInfo: context?.miscInfo, settings: settings, allowDuplicate: allowDuplicate)
+        for tag in context?.extraTags ?? [] where !tag.isEmpty && !card.tags.contains(tag) { card.tags.append(tag) }
         var mediaInputs: [OutboxMediaInput] = []
         let cardMedia = await context?.cardMedia() ?? CardMedia(picture: nil, audio: nil)
         var problems = cardMedia.problems
