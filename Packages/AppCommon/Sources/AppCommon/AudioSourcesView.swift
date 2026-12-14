@@ -43,7 +43,7 @@ public struct AudioSourcesView: View {
                     editing = AudioSourceRecord(kind: .json, name: "Local audio", template: "http://", sortOrder: sources.count)
                 }
                 Button("Test with 食べる", systemImage: "speaker.wave.2") {
-                    environment.lookup.audio.play(term: "食べる", reading: "たべる")
+                    environment.lookup.audio.play(term: "食べる", reading: "たべる", askingEverySource: true)
                 }
                 if case .playing(let source) = environment.lookup.audio.status {
                     Text("Playing from \(source)").font(.caption).foregroundStyle(.secondary)
