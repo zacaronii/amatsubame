@@ -32,6 +32,26 @@ import Testing
         #expect(request.value(forHTTPHeaderField: "x-api-key") == "key")
     }
 
+    /// Kavita answers 403 to a key without the Download role and 401 to a bad key: only the
+    /// second is a sign-in problem.
+    @Test func aBookDownloadWithoutTheDownloadRoleSaysSo() async throws {
+        func download(_ status: Int) async -> ConnectionError? {
+            let stub = StubTransport(routes: ["api/Download/chapter": (status, Data())])
+            do {
+                _ = try await KavitaClient(baseURL: base, authKey: "key", http: HTTPClient(transport: stub)).downloadChapter(chapterId: 359)
+                return nil
+            } catch {
+                return error
+            }
+        }
+        let refused = await download(403)
+        #expect(refused == .message(KavitaClient.downloadNotAllowed))
+        #expect(refused?.localizedDescription.contains("Download role") == true)
+        #expect(refused?.isTransient == false)
+        #expect(await download(401) == .unauthorized)
+        #expect(await download(500) == .server(status: 500))
+    }
+
     @Test func seriesPageMetadataSearchAndOneSeries() async throws {
         let stub = StubTransport(routes: [
             "/api/Series/metadata": (200, try fixture("series-metadata.json")),
