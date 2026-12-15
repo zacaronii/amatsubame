@@ -8,12 +8,20 @@ final class NewUserUITests: XCTestCase {
         continueAfterFailure = true
     }
 
+    /// Split in two, each with a fresh app (#381): one long run once ran CI out of memory.
     func testNoServerAtAll() {
         let app = XCUIApplication.setup(data: "kiku-new-\(UUID().uuidString.prefix(8))")
         app.launch()
         skipSetup(app, prefix: "none")
-        tourTabs(app, prefix: "none")
+        tourTabBar(app, prefix: "none")
         searchDictionary(app, prefix: "none")
+    }
+
+    func testNoServerAtAllSettings() {
+        let app = XCUIApplication.setup(data: "kiku-new-\(UUID().uuidString.prefix(8))")
+        app.launch()
+        skipSetup(app, prefix: "none")
+        tourSettings(app, prefix: "none")
     }
 
     func testAudiobookshelfAlone() throws {

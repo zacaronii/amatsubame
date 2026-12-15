@@ -13,13 +13,24 @@ extension XCTestCase {
     /// Opens each tab in turn (the tab bar, or the iPad's sidebar tabs) and keeps a screenshot
     /// of it, then the top level of each Settings row.
     func tourTabs(_ app: XCUIApplication, prefix: String) {
-        let tabs = app.tabBars.buttons.allElementsBoundByIndex.map { $0.label }
-        for tab in tabs {
+        tourTabBar(app, prefix: prefix)
+        tourSettings(app, prefix: prefix)
+    }
+
+    /// Each tab in turn, with a screenshot.
+    func tourTabBar(_ app: XCUIApplication, prefix: String) {
+        for tab in app.tabBars.buttons.allElementsBoundByIndex.map({ $0.label }) {
             app.tabBars.buttons[tab].firstMatch.tap()
             sleep(3)
             keepScreenshot(app, "\(prefix)-tab-\(tab)")
         }
-        guard tabs.contains("Settings") else { return }
+    }
+
+    /// The top level of each Settings row, with a screenshot. On its own (a fresh app) it keeps
+    /// a test short: XCTest's snapshots of the app's tree in one long run once ran a CI runner
+    /// out of memory and took the app down with it (#381).
+    func tourSettings(_ app: XCUIApplication, prefix: String) {
+        guard app.tabBars.buttons["Settings"].exists else { return }
         app.tabBars.buttons["Settings"].firstMatch.tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 10))
         // The list is lazy: rows below the fold only exist once scrolled to.
