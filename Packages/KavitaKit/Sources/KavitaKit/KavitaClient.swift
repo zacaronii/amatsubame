@@ -216,11 +216,23 @@ public struct KavitaClient: Sendable {
 
     /// The chapter's original file (an .epub for books). Verified on Kavita 0.9.1.7:
     /// `application/epub+zip`, accepted with the auth key header.
+    /// An account without Kavita's Download role gets 403 here (a bad key is 401): said as such,
+    /// not as a sign-in problem (verified on Kavita 0.9.1.7).
     public func downloadChapter(chapterId: Int) async throws(ConnectionError) -> Data {
         var request = request("api/Download/chapter", query: [URLQueryItem(name: "chapterId", value: String(chapterId))])
         request.timeoutInterval = 300
-        return try await http.send(request).data
+        let response = try await http.sendRaw(request)
+        switch response.response.statusCode {
+        case 200..<300: return response.data
+        case 403: throw .message(Self.downloadNotAllowed)
+        case 401: throw .unauthorized
+        case let status: throw .server(status: status)
+        }
     }
+
+    /// What a book download refused for want of the Download role says.
+    public static let downloadNotAllowed =
+        "This Kavita account isn\u{2019}t allowed to download books. Ask the server\u{2019}s admin to give it the Download role."
 
     /// One section of a book (an EPUB spine item) as HTML, without its images: what Yomu counts
     /// characters from. Verified on Kavita 0.9.1.7: `page` is 0-based, the same sections as the
