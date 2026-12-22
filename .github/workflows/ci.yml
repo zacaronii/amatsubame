@@ -8,7 +8,7 @@
 # skip themselves, and TEST_RUNNER_UITEST_OFFLINE=1 skips the demo servers.
 #
 # Caches (saved from dev only, so pull requests read them without adding their own): the app's
-# package checkouts (saved by the build job), each job's Xcode compilation cache, and SwiftPM's
+# package checkouts (saved by the first app's job), each job's Xcode compilation cache, and SwiftPM's
 # download cache for the package tests.
 name: CI
 
@@ -60,17 +60,19 @@ jobs:
           fi
           cat "$GITHUB_OUTPUT"
 
-  build:
-    name: Build (${{ matrix.app }})
+  app:
+    name: ${{ matrix.app }} (build and tests)
     needs: changes
     if: needs.changes.outputs.apps != '[]'
     runs-on: xcode-27
-    timeout-minutes: 90
+    timeout-minutes: 150
     strategy:
       fail-fast: false
-      # The macOS runners behind xcode-27 are few, and a job left waiting too long is dropped
-      # ("not acquired"): two apps at a time, not all of a pull request's jobs queued at once.
-      max-parallel: 2
+      # The macOS runners behind xcode-27 are few (about two at a time), and a job handed out but
+      # left waiting about 15 minutes for one is dropped ("not acquired"); legs held back here
+      # aren't. One app at a time, plus the package tests: no more jobs waiting than runners.
+      # Each app is one job (its builds, then its tests) for the same reason.
+      max-parallel: 1
       matrix:
         app: ${{ fromJSON(needs.changes.outputs.apps) }}
     steps:
@@ -84,37 +86,43 @@ jobs:
           echo "$XCODEGEN_SHA256  $RUNNER_TEMP/xcodegen.zip" | shasum -a 256 -c -
           unzip -q "$RUNNER_TEMP/xcodegen.zip" -d "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/xcodegen/bin" >> "$GITHUB_PATH"
-      - &xcodegen
-        name: Generate the project
+      - name: Generate the project
         run: xcodegen
-      - &restore-spm
-        name: Restore the package checkouts
+      - name: Restore the package checkouts
         id: spm
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build.noindex/ci-spm
           key: spm-${{ hashFiles('project.yml', 'Packages/*/Package.swift', 'Packages/*/Package.resolved') }}
           restore-keys: spm-
-      - &restore-compilation
-        name: Restore the compilation cache
+      - name: Restore the compilation cache
         id: compilation
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build.noindex/ci/CompilationCache.noindex
-          key: compilation-${{ github.job }}${{ matrix.app && format('-{0}', matrix.app) || '' }}-${{ github.sha }}
-          restore-keys: compilation-${{ github.job }}${{ matrix.app && format('-{0}', matrix.app) || '' }}-
+          key: compilation-app-${{ matrix.app }}-${{ github.sha }}
+          restore-keys: compilation-app-${{ matrix.app }}-
       - name: Build for the iOS Simulator and macOS
         run: scripts/ci.sh build ${{ matrix.app }}
+      - name: Unit and UI tests
+        run: scripts/ci.sh test ${{ matrix.app }}
+      - name: Keep the test results
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.app }}-results
+          path: build.noindex/ci-results/${{ matrix.app }}.xcresult
+          retention-days: 7
+          if-no-files-found: ignore
       - name: Save the package checkouts
         # Once per run: the first app's job.
-        if: env.SAVE_CACHES == 'true' && steps.spm.outputs.cache-hit != 'true' && matrix.app == fromJSON(needs.changes.outputs.apps)[0]
+        if: always() && env.SAVE_CACHES == 'true' && steps.spm.outputs.cache-hit != 'true' && matrix.app == fromJSON(needs.changes.outputs.apps)[0]
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build.noindex/ci-spm
           key: ${{ steps.spm.outputs.cache-primary-key }}
-      - &save-compilation
-        name: Save the compilation cache
-        if: env.SAVE_CACHES == 'true'
+      - name: Save the compilation cache
+        if: always() && env.SAVE_CACHES == 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build.noindex/ci/CompilationCache.noindex
@@ -147,39 +155,9 @@ jobs:
           path: ~/Library/Caches/org.swift.swiftpm
           key: ${{ steps.swiftpm.outputs.cache-primary-key }}
 
-  test:
-    name: Tests (${{ matrix.app }})
-    needs: changes
-    if: needs.changes.outputs.apps != '[]'
-    runs-on: xcode-27
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      # The macOS runners behind xcode-27 are few, and a job left waiting too long is dropped
-      # ("not acquired"): two apps at a time, not all of a pull request's jobs queued at once.
-      max-parallel: 2
-      matrix:
-        app: ${{ fromJSON(needs.changes.outputs.apps) }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - *setup
-      - *xcodegen
-      - *restore-spm
-      - *restore-compilation
-      - name: Unit and UI tests
-        run: scripts/ci.sh test ${{ matrix.app }}
-      - name: Keep the test results
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: ${{ matrix.app }}-results
-          path: build.noindex/ci-results/${{ matrix.app }}.xcresult
-          retention-days: 7
-      - *save-compilation
-
   result:
     name: CI result
-    needs: [changes, build, packages, test]
+    needs: [changes, packages, app]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
