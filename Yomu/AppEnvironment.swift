@@ -4,6 +4,7 @@ import AudiobookshelfKit
 import Core
 import Dictionary
 import Foundation
+import ImageIO
 import KavitaKit
 import Names
 import Lookup
@@ -315,12 +316,18 @@ final class AppEnvironment {
             try? environment.accounts.save(ServerAccount(kind: .kavita, baseURL: kavitaURL, serverName: "Kavita"))
         }
         // After the account: saving it moves the reader to its server's rows (ReaderNamespace).
-        if standInPage != nil { UITestKavitaTransport.prepare(environment.database, models: ocrModels) }
+        if let standInPage { UITestKavitaTransport.prepare(environment.database, models: ocrModels, page: URL(filePath: standInPage)) }
         // UITEST_READER_TAPS="inverted", "off" or "doubletap": the manga reader's tap settings.
-        if let taps = env["UITEST_READER_TAPS"] {
+        // UITEST_READER_DIRECTION="leftToRight": the manga reader pages left to right.
+        if env["UITEST_READER_TAPS"] != nil || env["UITEST_READER_DIRECTION"] != nil {
             var settings = MangaReaderSettings.default
-            if let zones = ReaderTapZones(rawValue: taps) { settings.tapZones = zones }
-            settings.doubleTapZooms = taps == "doubletap"
+            if let taps = env["UITEST_READER_TAPS"] {
+                if let zones = ReaderTapZones(rawValue: taps) { settings.tapZones = zones }
+                settings.doubleTapZooms = taps == "doubletap"
+            }
+            if let direction = env["UITEST_READER_DIRECTION"].flatMap(MangaReaderSettings.Direction.init(rawValue:)) {
+                settings.direction = direction
+            }
             try? environment.readerSettings.saveAsDefault(settings)
         }
         // UITEST_IMPORT_FONT=<path>: a font added as if from Files (the file importer can't be
@@ -808,7 +815,8 @@ extension AppEnvironment {
 #if DEBUG
 /// UI tests (`UITEST_KAVITA_STANDIN`): a Kavita with one manga library, one series and one
 /// chapter of two pages, both the given picture (the OCR fixture page), so reader tests run
-/// without a server. Anything else answers empty; progress is never sent (`sendsProgress: false`).
+/// without a server. A picture wider than tall is a wide page: two copies of the fixture side
+/// by side, with the bubbles in each half. Anything else answers empty; progress is never sent (`sendsProgress: false`).
 struct UITestKavitaTransport: HTTPTransport {
     static let baseURL = "https://kavita.uitest.invalid"
     static let library = "UI Test Manga", series = "UI Test Series"
@@ -816,7 +824,7 @@ struct UITestKavitaTransport: HTTPTransport {
 
     /// The two pages' text, as if read already (the fixture's two speech bubbles, boxes measured
     /// on the picture), and stand-in model files so the reader asks the cache.
-    static func prepare(_ database: AppDatabase, models: URL) {
+    static func prepare(_ database: AppDatabase, models: URL, page: URL) {
         let compiled = models.appending(path: "compiled")
         try? FileManager.default.createDirectory(at: compiled, withIntermediateDirectories: true)
         FileManager.default.createFile(atPath: compiled.appending(path: "vocab.txt").path(percentEncoded: false), contents: Data())
@@ -831,8 +839,34 @@ struct UITestKavitaTransport: HTTPTransport {
                              NormalizedRect(x: 0.505, y: 0.4, width: 0.115, height: 0.014)]),
         ]
         for index in blocks.indices { blocks[index].measured = TextLines.version }
+        let size = Self.size(of: page)
+        if size.width > size.height {
+            // Each half is the fixture page: its boxes squeezed into the left half, and again in the right.
+            func half(_ rect: NormalizedRect, _ start: Double) -> NormalizedRect {
+                NormalizedRect(x: start + rect.x / 2, y: rect.y, width: rect.width / 2, height: rect.height)
+            }
+            blocks = [0.0, 0.5].flatMap { start in
+                blocks.map { block in
+                    var copy = block
+                    copy.box = half(block.box, start)
+                    copy.lines = block.lines?.map { half($0, start) }
+                    return copy
+                }
+            }
+        }
         let cache = OCRCache(database: database)
-        for number in 0..<2 { try? cache.store(OCRPage(imageWidth: 991, imageHeight: 1400, blocks: blocks), chapterId: 1, page: number) }
+        for number in 0..<2 {
+            try? cache.store(OCRPage(imageWidth: size.width, imageHeight: size.height, blocks: blocks), chapterId: 1, page: number)
+        }
+    }
+
+    /// The picture's size in pixels (the fixture's when it can't be read).
+    static func size(of page: URL) -> (width: Int, height: Int) {
+        guard let source = CGImageSourceCreateWithURL(page as CFURL, nil),
+              let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = properties[kCGImagePropertyPixelWidth] as? Int, let height = properties[kCGImagePropertyPixelHeight] as? Int
+        else { return (991, 1400) }
+        return (width, height)
     }
 
     func data(for request: URLRequest) async throws -> (Data, URLResponse) {
@@ -853,7 +887,9 @@ struct UITestKavitaTransport: HTTPTransport {
         case _ where path.hasSuffix("/api/Reader/chapter-info"):
             body = Data(#"{"seriesId":1,"volumeId":1,"libraryId":1,"seriesName":"\#(Self.series)","pages":2,"isSpecial":false,"libraryType":0,"seriesFormat":1}"#.utf8)
         case _ where path.hasSuffix("/api/Reader/file-dimensions"):
-            body = Data(#"[{"pageNumber":0,"width":991,"height":1400,"isWide":false},{"pageNumber":1,"width":991,"height":1400,"isWide":false}]"#.utf8)
+            let size = Self.size(of: page), wide = size.width > size.height
+            let pages = (0..<2).map { #"{"pageNumber":\#($0),"width":\#(size.width),"height":\#(size.height),"isWide":\#(wide)}"# }
+            body = Data("[\(pages.joined(separator: ","))]".utf8)
         case _ where path.hasSuffix("/api/Reader/get-progress"):
             body = Data(#"{"chapterId":1,"pageNum":0,"volumeId":1,"seriesId":1,"libraryId":1}"#.utf8)
         case _ where path.hasSuffix("/api/Reader/image"):
