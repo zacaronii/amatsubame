@@ -23,12 +23,20 @@ branch → pull request → `dev`, and `dev` goes to `main` when it has been tri
 
 Every pull request into `dev`, and every push to it, runs `.github/workflows/ci.yml` on GitHub's
 macOS runners (Xcode 27.2):
-- the four apps build for the iOS Simulator and for macOS;
-- every package's `swift test`;
+- the apps build for the iOS Simulator and for macOS;
+- the packages' `swift test`;
 - each app's unit and UI tests on an iPhone simulator.
 
-The steps are `scripts/ci.sh` (`build`, `packages`, `test <App>`), so `xcodegen && scripts/ci.sh test Miru`
-runs the same check on a Mac. CI uses no secrets and no certificate.
+A pull request runs only what its changes touch: `scripts/ci-affected.py` maps the changed files to
+the apps and packages built from them (`--files` takes a list to try it). A change to a shared
+package or the project runs every app that uses it, and anything it can't place, a new script
+included, runs everything. Documentation, the website, Kaku and the release scripts run nothing.
+Pushes to `dev`, a run started by hand and a pull request labelled `full-ci` run all of it. The
+`CI result` check sums up the run (a job that wasn't needed counts as passed, a cancelled one as
+failed).
+
+The steps are `scripts/ci.sh` (`build [App …]`, `packages [Package …]`, `test <App>`), so
+`xcodegen && scripts/ci.sh test Miru` runs the same check on a Mac. CI uses no secrets and no certificate.
 
 Tests that need `.env`, a live server or real dictionaries skip themselves without their variables,
 and `TEST_RUNNER_UITEST_OFFLINE=1` skips the demo servers. Run those on a Mac as the app docs

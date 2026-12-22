@@ -109,6 +109,9 @@ class FakeRepo(unittest.TestCase):
         self.assertEqual(self.run_on("docs/a.md", "site/x.mdx", "scripts/upload-dev.sh", "README.md",
                                      ".github/release.yml", "Server/kaku/app.py"), ([], []))
 
+    def test_a_script_not_known_to_be_outside_the_build_runs_everything(self):
+        self.assertEqual(self.run_on("scripts/new-helper.sh"), (sorted(ci.APPS), ["Core", "Lonely", "Odd", "Reader"]))
+
     def test_build_wide_files_build_every_app(self):
         for path in ["project.yml", "extra.yml", "Config/Signing.xcconfig", "Shared/App.entitlements",
                      "scripts/build-step.sh"]:
