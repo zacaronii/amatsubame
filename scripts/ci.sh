@@ -1,8 +1,8 @@
 #!/bin/bash
 # The pull-request checks (.github/workflows/ci.yml), runnable the same way on a Mac:
 #
-#   scripts/ci.sh build            the four apps for the iOS Simulator and for macOS
-#   scripts/ci.sh packages         `swift test` in every package that has tests
+#   scripts/ci.sh build [App …]           the apps (default: all four) for the iOS Simulator and for macOS
+#   scripts/ci.sh packages [Package …]    `swift test` in those packages (default: every package that has tests)
 #   scripts/ci.sh test <App>       the app's scheme tests (unit and UI) on an iOS simulator,
 #                                  without the UI sweep and Hiku's extension lookups
 #
@@ -39,7 +39,10 @@ resolve() {
 step=${1:-}
 case "$step" in
   build)
-    for app in Yomu Miru Kiku Hiku; do
+    shift
+    apps=("$@")
+    [ ${#apps[@]} -gt 0 ] || apps=(Yomu Miru Kiku Hiku)
+    for app in "${apps[@]}"; do
       resolve "$app"
       echo "::group::$app (iOS Simulator)"
       xcodebuild build -quiet -scheme "$app" -destination 'generic/platform=iOS Simulator' "${common[@]}"
@@ -51,10 +54,13 @@ case "$step" in
     done
     ;;
   packages)
+    shift
+    wanted=("$@")
     failed=()
     for dir in Packages/*/; do
       name=$(basename "$dir")
       [ -d "$dir/Tests" ] || continue
+      if [ ${#wanted[@]} -gt 0 ] && [[ " ${wanted[*]} " != *" $name "* ]]; then continue; fi
       echo "::group::$name"
       # Like the app tests, a failed package runs once more (some tests wait on real time).
       if ! swift test --package-path "$dir" --scratch-path "build.noindex/ci-packages/$name"; then

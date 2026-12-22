@@ -16,9 +16,10 @@ The map is read from the repository each time, so nobody keeps it by hand:
   and a folder in Vendor/ to every package that names it;
 - a changed package is tested with every package that depends on it.
 
-It fails safe: a path it can't place builds and tests every app and every package. Only the paths
-listed in SKIP (documentation, the website, Kaku, the design sources and scripts the build doesn't
-run) leave the apps alone.
+It fails safe: a path it can't place builds and tests every app and every package, a script not
+known to be outside the build included. Only the paths listed in SKIP and NOT_BUILD_SCRIPTS
+(documentation, the website, Kaku, the design sources, release and upload scripts) leave the apps alone.
+--all lists every app and package (pushes to dev, a run by hand, a PR labelled full-ci).
 """
 from __future__ import annotations
 
@@ -35,9 +36,16 @@ APPS = ["Yomu", "Miru", "Kiku", "Hiku"]
 ALL_APPS = ["project.yml", "Config/", "Shared/"]
 # The checks' own definition: everything, packages too.
 EVERYTHING = [".github/workflows/ci.yml", "scripts/ci.sh", "scripts/ci-affected.py", "scripts/tests/ci-affected-test.py"]
-# Nothing the apps are built from. (A script the build runs is found in project.yml instead.)
-SKIP = ["docs/", "site/", "Server/", "Design/", ".github/", "scripts/", "README.md", "CLAUDE.md", "CREDITS.md",
+# Nothing the apps are built from.
+SKIP = ["docs/", "site/", "Server/", "Design/", ".github/", "README.md", "CLAUDE.md", "CREDITS.md",
         "THIRD_PARTY_NOTICES.md", "LICENSE", ".gitignore"]
+# Scripts known not to take part in building or testing the apps: releases, uploads, tooling run by
+# hand. Any other script counts as part of the build (a helper ci.sh or a build phase might call).
+# (Scripts that tests name, such as make-test-media.sh, fetch-ocr-models.sh and the parity ones, aren't here.)
+NOT_BUILD_SCRIPTS = ["scripts/release.sh", "scripts/upload-dev.sh", "scripts/app-version.sh", "scripts/asc-key.sh",
+                     "scripts/homebrew-casks.sh", "scripts/mac-developer-id.sh", "scripts/update-hoshidicts.sh",
+                     "scripts/check-privacy-manifests.sh", "scripts/readme-gif.py", "scripts/readme-screenshots.sh",
+                     "scripts/analyze-page-turns.swift", "scripts/tests/homebrew-casks-test.sh"]
 
 
 class Repo:
@@ -190,8 +198,11 @@ def affected(repo: Repo, files: list[str]) -> tuple[set[str], set[str], list[str
             apps.update(owners)
             reasons.append(f"{path}: {', '.join(a for a in APPS if a in owners)}")
             continue
-        if under(path, SKIP):
+        if under(path, SKIP) or path in NOT_BUILD_SCRIPTS:
             reasons.append(f"{path}: not part of the apps → skipped")
+            continue
+        if path.startswith("scripts/"):
+            everything(path, "a script not known to be outside the build")
             continue
         everything(path, "not in the map")
     return apps, packages, reasons
@@ -202,10 +213,13 @@ def main() -> int:
     parser.add_argument("--base")
     parser.add_argument("--head", default="HEAD")
     parser.add_argument("--files")
+    parser.add_argument("--all", action="store_true")
     parser.add_argument("--root", default=str(Path(__file__).resolve().parent.parent))
     args = parser.parse_args()
     root = Path(args.root)
-    if args.files:
+    if args.all:
+        files = ["(everything)"]
+    elif args.files:
         text = sys.stdin.read() if args.files == "-" else Path(args.files).read_text()
         files = text.splitlines()
     elif args.base:
