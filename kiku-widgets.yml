@@ -25,6 +25,7 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
+        MARKETING_VERSION: $(KIKU_VERSION)
         PRODUCT_NAME: KikuWidgets
         PRODUCT_MODULE_NAME: KikuWidgets
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).kiku.widgets

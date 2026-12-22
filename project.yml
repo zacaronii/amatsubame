@@ -20,7 +20,12 @@ settings:
     # with AMATSUBAME_APP_GROUP = YES (Config/Signing.xcconfig), which needs a paid developer team.
     SWIFT_VERSION: "6.0"
     CODE_SIGN_STYLE: Automatic
-    MARKETING_VERSION: "0.5.0"
+    # Each app has its own version (scripts/release.sh moves one at a time). An app's embedded
+    # watch app, widgets and extension take its version: App Store Connect requires it.
+    YOMU_VERSION: "0.5.0"
+    MIRU_VERSION: "0.5.0"
+    KIKU_VERSION: "0.5.0"
+    HIKU_VERSION: "0.5.0"
     CURRENT_PROJECT_VERSION: "1"
     # The apps only use encryption through Apple's networking (HTTPS) and the video player's TLS.
     INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
@@ -74,6 +79,7 @@ targets:
       - path: Yomu
     settings:
       base:
+        MARKETING_VERSION: $(YOMU_VERSION)
         PRODUCT_NAME: Yomu
         PRODUCT_MODULE_NAME: Yomu
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).yomu
@@ -151,6 +157,7 @@ targets:
       - path: Miru
     settings:
       base:
+        MARKETING_VERSION: $(MIRU_VERSION)
         PRODUCT_NAME: Miru
         PRODUCT_MODULE_NAME: Miru
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).miru
@@ -194,6 +201,7 @@ targets:
       - path: Kiku
     settings:
       base:
+        MARKETING_VERSION: $(KIKU_VERSION)
         PRODUCT_NAME: Kiku
         PRODUCT_MODULE_NAME: Kiku
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).kiku
@@ -250,6 +258,7 @@ targets:
         UIBackgroundModes: [audio]
     settings:
       base:
+        MARKETING_VERSION: $(KIKU_VERSION)
         PRODUCT_NAME: KikuWatch
         PRODUCT_MODULE_NAME: KikuWatch
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).kiku.watchkitapp
@@ -287,6 +296,7 @@ targets:
           NSExtensionPointIdentifier: com.apple.widgetkit-extension
     settings:
       base:
+        MARKETING_VERSION: $(KIKU_VERSION)
         PRODUCT_NAME: KikuWatchWidgets
         PRODUCT_MODULE_NAME: KikuWatchWidgets
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).kiku.watchkitapp.widgets
@@ -305,6 +315,7 @@ targets:
       - path: Hiku
     settings:
       base:
+        MARKETING_VERSION: $(HIKU_VERSION)
         PRODUCT_NAME: Hiku
         PRODUCT_MODULE_NAME: Hiku
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).hiku
@@ -376,6 +387,7 @@ targets:
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).SafariWebExtensionHandler
     settings:
       base:
+        MARKETING_VERSION: $(HIKU_VERSION)
         PRODUCT_NAME: Hiku Extension
         PRODUCT_MODULE_NAME: HikuExtension
         PRODUCT_BUNDLE_IDENTIFIER: $(BUNDLE_ID_PREFIX).hiku.extension

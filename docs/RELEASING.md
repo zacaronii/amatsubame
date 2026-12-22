@@ -1,7 +1,9 @@
 # Releasing
 
-The four apps share one version (`MARKETING_VERSION` in `project.yml`), 0.x while in beta: the middle
-number goes up for features, the last one for fix-only releases. They also share one build number,
+Each app has its own version in `project.yml` (`YOMU_VERSION`, `MIRU_VERSION`, `KIKU_VERSION`,
+`HIKU_VERSION`; an app's watch app, widgets and extension take its version), 0.x while in beta: the
+middle number goes up for features, the last one for fix-only releases. For now they move together:
+`scripts/release.sh` releases all four at one version. They also share one build number,
 the upload time, which only goes up.
 
 - `scripts/upload-dev.sh` builds the current commit (normally `dev`) and tags it `build-<number>`.
