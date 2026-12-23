@@ -86,4 +86,20 @@ import Testing
         try a.sync(folder, at: start.addingTimeInterval(180))
         #expect(ListenSettings.load(a.database).speed == 1.75)
     }
+
+    /// Known limit (docs/shared.md): a new device whose settings were changed and then set back
+    /// to the defaults before its first sync can't be told from one never touched, so the other
+    /// devices' settings win there too.
+    @Test func settingsPutBackToTheDefaultsBeforeTheFirstSyncAreTakenFromTheOthers() throws {
+        let a = kiku("aaaa"), b = kiku("bbbb")
+        try audiobookshelf(a, "https://abs.example"); try audiobookshelf(b, "https://abs.example")
+        try ListenSettings(speed: 1.5).save(a.database)
+        try a.sync(folder, at: start)
+        try ListenSettings(speed: 2).save(b.database)
+        try ListenSettings().save(b.database)    // back to the defaults by hand
+        try b.sync(folder, at: start.addingTimeInterval(60))
+        try a.sync(folder, at: start.addingTimeInterval(120))
+        #expect(ListenSettings.load(b.database).speed == 1.5, "b takes a's settings")
+        #expect(ListenSettings.load(a.database).speed == 1.5, "a keeps its own")
+    }
 }
