@@ -4,8 +4,8 @@ Yomitan dictionary importer and lookup engine, from bee-san's fork of Manhhao's 
 [Hachidori](https://github.com/bee-san/hachidori) ships.
 
 - Upstream: https://github.com/bee-san/hoshidicts (fork of https://github.com/Manhhao/hoshidicts)
-- Commit: `088ac5ded9e4de62a0c3f434f3f72350945459a3` (2026-11-08, "Merge pull request #88 from bee-san/perf/zip-read-on-demand")
-- Hachidori: `0.5.2` (its `third_party/hoshidicts` submodule)
+- Commit: `2b6a697775ee1bb27a5def853f38e98a2e2442cb` (2026-12-01, "Merge pull request #89 from bee-san/fix/trailing-middle-dot")
+- Hachidori: `0.6.0` (its `third_party/hoshidicts` submodule)
 - License: GPL-3.0 (`LICENSE`). Bundled dependencies keep their own licenses under `external/*`:
   glaze (MIT), libdeflate (MIT), unordered_dense (MIT), utf8proc (MIT), utfcpp (BSL-1.0), xxHash (BSD-2-Clause),
   lzokay (MIT), gumbo-parser (Apache-2.0). zstd (BSD) comes from its SwiftPM package.
