@@ -251,3 +251,44 @@ public extension TableCollection {
     /// Hachidori is linked).
     static let popupSettings = TableCollection(name: "popupSettings", table: "popupSettings", keyColumn: "id")
 }
+
+/// Kiku's hidden libraries are one list in its playback settings, but a library id means
+/// something only on its own server, and Sync with iCloud keeps the list per server
+/// (`TableCollection.kikuHiddenLibraries`). Signing in to another Audiobookshelf server puts back
+/// what was last synced for that server (nothing: an empty list, which isn't sent), so the old
+/// server's list doesn't go out as the new one's, and coming back finds the list unchanged. A new
+/// address of the same server (`identityKey`) keeps the list. With Sync off nothing is remembered
+/// per server: the list starts empty there.
+enum KikuHiddenLibraries {
+    struct Before {
+        let key: String?
+        let server: String?
+    }
+
+    static func before(_ account: ServerAccount, _ db: Database) throws -> Before? {
+        guard account.kind == .audiobookshelf else { return nil }
+        let current = try ServerAccount.fetchOne(db, key: account.kind.rawValue)
+        let last = try KnownAccount.filter(Column("kind") == account.kind.rawValue).order(Column("updatedAt").desc).fetchOne(db)
+        return Before(key: try SyncServerKey.server(.audiobookshelf, db),
+                      server: current.map { server(ReaderMarkStore.accountKey($0)) } ?? last.map { server($0.identityKey) })
+    }
+
+    static func follow(_ account: ServerAccount, from before: Before?, _ db: Database) throws {
+        guard let before, let key = try SyncServerKey.server(.audiobookshelf, db), key != before.key,
+              try db.tableExists("listenSettings") else { return }
+        if let server = before.server, server == Self.server(ReaderMarkStore.accountKey(account)) { return }
+        let collection = TableCollection.kikuHiddenLibraries
+        let id = "1@\(key)"
+        if let remembered = try SyncRecord.fetchOne(db, key: ["collection": collection.name, "id": id]), !remembered.deleted,
+           let value = remembered.value {
+            try collection.apply(id: id, value: value, db)
+        } else {
+            try db.execute(sql: "UPDATE listenSettings SET hiddenLibraries = '[]'")
+        }
+    }
+
+    /// The server part of an account key ("<address>#<user>").
+    static func server(_ accountKey: String) -> String {
+        accountKey.lastIndex(of: "#").map { String(accountKey[..<$0]) } ?? accountKey
+    }
+}

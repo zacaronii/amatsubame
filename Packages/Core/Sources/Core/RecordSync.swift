@@ -10,7 +10,7 @@ public protocol SyncedCollection: Sendable {
     var name: String { get }
     func records(_ db: Database) throws -> [String: Data]
     func apply(id: String, value: Data?, _ db: Database) throws
-    /// A record that says nothing yet (every value empty): not an edit before the first sync.
+    /// A record that says nothing yet (every value empty): not an edit while it was never synced.
     func isBlank(_ value: Data) -> Bool
     /// A record that is only what a new row holds (a settings row saved with its defaults, by
     /// Setup or for a setting kept per device): not an edit before the first sync either.
@@ -106,9 +106,10 @@ public struct RecordSync: Sendable {
         try database.writer.write { db in
             let current = try collection.records(db)
             let known = try SyncRecord.filter(Column("collection") == collection.name).fetchAll(db)
-            // Before the first sync, a blank record (an address never set) or one at its defaults
-            // (a new device's settings row) isn't an edit: stamped now, it would replace what
-            // another device set. Once synced, clearing one or going back to defaults is.
+            // A blank record never synced (an address never set, Kiku's hidden libraries on a
+            // server new to this device) isn't an edit: stamped now, it would clear what another
+            // device set. Once synced, clearing one is. Before the first sync, nor is a record at
+            // its defaults (a new device's settings row); afterwards, going back to defaults is.
             let first = known.isEmpty
             var stamp = try Self.stamp(db, now: now())
             func next() -> Int64 { defer { stamp += 1 }; return stamp }
@@ -131,8 +132,8 @@ public struct RecordSync: Sendable {
                     try SyncRecord(collection: collection.name, id: record.id, value: nil, editedAt: next(), deleted: true, device: device).save(db)
                 }
             }
-            for (id, value) in current where !seen.contains(id) {
-                if first, try collection.isBlank(value) || collection.isDefault(id: id, value: value, db) { continue }
+            for (id, value) in current where !seen.contains(id) && !collection.isBlank(value) {
+                if first, try collection.isDefault(id: id, value: value, db) { continue }
                 try SyncRecord(collection: collection.name, id: id, value: value, editedAt: next(), deleted: false, device: device).save(db)
             }
         }
