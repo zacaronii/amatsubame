@@ -55,11 +55,16 @@ fi
 git merge-base --is-ancestor HEAD origin/dev || git merge-base --is-ancestor HEAD origin/main \
   || echo "Note: $(git rev-parse --short HEAD) isn't on dev yet; releases only take builds that reach main."
 
-# Hiku's Safari extension has its own copy of the version.
-version=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([0-9.]+)"?.*/\1/p' project.yml | head -1)
+# Each app has its own version (scripts/app-version.sh). Hiku's Safari extension has its own copy of Hiku's.
+. scripts/app-version.sh
+for app in "${apps[@]}"; do
+  [ -n "$(app_version "$app" <project.yml)" ] || fail "no $(app_version_key "$app") in project.yml."
+done
+hiku_version=$(app_version Hiku <project.yml)
 manifest_version=$(sed -nE 's/^[[:space:]]*"version":[[:space:]]*"([0-9.]+)".*/\1/p' HikuExtension/Resources/manifest.json)
-[ "$version" = "$manifest_version" ] \
-  || fail "project.yml says $version but HikuExtension/Resources/manifest.json says $manifest_version."
+[ "$hiku_version" = "$manifest_version" ] \
+  || fail "project.yml says Hiku is $hiku_version but HikuExtension/Resources/manifest.json says $manifest_version."
+versions=$(for app in "${apps[@]}"; do printf '%s %s, ' "$app" "$(app_version "$app" <project.yml)"; done)
 
 local_config=Config/Signing.local.xcconfig
 [ -f "$local_config" ] || fail "$local_config is missing."
@@ -114,19 +119,20 @@ tap_repo="$owner/homebrew-amatsubame"
 
 # The zips onto the dev release (replacing those apps' older ones), then the casks.
 publish_mac() {
-  local tap="$work/tap" app zip old
+  local tap="$work/tap" app version zip old
   echo "• Homebrew: $tap_repo dev casks"
   gh repo clone "$tap_repo" "$tap" -- -q
   gh release view dev -R "$tap_repo" >/dev/null 2>&1 \
     || gh release create dev -R "$tap_repo" --prerelease --title "Dev builds" \
       --notes "The Mac apps of the latest Dev build, for the @dev casks: brew install --cask $tap_repo/kiku@dev (or yomu, miru, hiku). Every Dev build replaces them." >/dev/null
   for app in "${mac_apps[@]}"; do
+    version=$(app_version "$app" <project.yml)
     zip="$out/$app-$version-$build.zip"
     gh release upload dev "$zip" -R "$tap_repo" --clobber
     for old in $(gh release view dev -R "$tap_repo" --json assets -q '.assets[].name' | grep "^$app-" | grep -vx "$(basename "$zip")" || true); do
       gh release delete-asset dev "$old" -R "$tap_repo" --yes
     done
-    write_dev_cask "$app" "$tap" "$zip"
+    write_dev_cask "$app" "$tap" "$zip" "$version"
   done
   check_casks "$tap"/Casks/*.rb
   git -C "$tap" add Casks
@@ -135,7 +141,7 @@ publish_mac() {
 }
 
 xcodegen >/dev/null
-echo "Build $build (version $version, commit $(git rev-parse --short HEAD)) of: ${apps[*]} ($([ $upload = 1 ] && echo uploading || echo "not uploading")$([ ${#platforms[@]} = 1 ] && echo ", iOS only"))"
+echo "Build $build (${versions%, }; commit $(git rev-parse --short HEAD)) of: ${apps[*]} ($([ $upload = 1 ] && echo uploading || echo "not uploading")$([ ${#platforms[@]} = 1 ] && echo ", iOS only"))"
 mac_apps=()
 for app in "${apps[@]}"; do
   for platform in "${platforms[@]}"; do
@@ -155,7 +161,7 @@ for app in "${apps[@]}"; do
       echo "• $app (macOS): exporting with Developer ID$([ $upload = 1 ] && echo ", notarizing")"
       developer_id_app "$archive" "$out/$app-macOS" "$log" $([ $upload = 1 ] || echo --no-notarize)
       [ $upload = 1 ] || continue
-      ditto -c -k --keepParent "$out/$app-macOS/$app.app" "$out/$app-$version-$build.zip"
+      ditto -c -k --keepParent "$out/$app-macOS/$app.app" "$out/$app-$(app_version "$app" <project.yml)-$build.zip"
       mac_apps+=("$app")
       continue
     fi

@@ -26,13 +26,13 @@ set_conflicts() {
   mv "$cask.new" "$cask"
 }
 
-# write_dev_cask <App> <tap folder> <zip> points <app>@dev at this build's zip on the tap's dev
+# write_dev_cask <App> <tap folder> <zip> <version> points <app>@dev at this build's zip on the tap's dev
 # release, and makes sure the release cask, the dev cask and a pinned backup (<app>@mpv for Miru's
 # mpv build, docs/AETHER_PLAN.md) can't be installed together (they're the same app). The rest is
-# copied from the release cask, so both describe the app the same way. Needs $version, $build and
-# $tap_repo.
+# copied from the release cask, so both describe the app the same way. <version> is that app's own
+# (scripts/app-version.sh); needs $build and $tap_repo.
 write_dev_cask() {
-  local app=$1 tap=$2 zip=$3 name cask release sha backup
+  local app=$1 tap=$2 zip=$3 version=$4 name cask release sha backup
   name=$(tr '[:upper:]' '[:lower:]' <<<"$app")
   release="$tap/Casks/$name.rb"
   cask="$tap/Casks/$name@dev.rb"
