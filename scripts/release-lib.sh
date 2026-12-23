@@ -6,6 +6,14 @@
 #   last_release <App> <commit>       the app's newest release tag at or before <commit>: <app>-<version>,
 #                                     or v<version> from when the four apps released together; nothing
 #                                     before the first release
+#   title_apps <title>                the apps a PR's title names ("Bug: Kiku, Yomu – …"; "All apps" is
+#                                     all four; the old Reader/Player/Extension count; Kaku is no app),
+#                                     one per line; fails when the title names none or an unknown one
+#   pr_touches <App> <title> <commit> <root>   whether the PR is <App>'s: by its title when that names
+#                                     apps, else by scripts/ci-affected.py's map of what <commit> changed
+#                                     (read with <root>'s layout)
+#   blocks_app <App> <title>          whether a "blocks release" issue stops <App>'s release: when its
+#                                     title names apps, only theirs; otherwise every app's
 #   release_notes                     reads "<number><TAB><label,label…><TAB><title>" lines (one per PR)
 #                                     and prints the notes, grouped as in .github/release.yml
 
@@ -27,6 +35,49 @@ last_release() {
   local name
   name=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
   git describe --tags --abbrev=0 --match "$name-[0-9]*" --match 'v[0-9]*' "$2" 2>/dev/null || true
+}
+
+title_apps() {
+  local title=$1 names name apps=()
+  # "<Prefix>: <apps> – <what>" (CLAUDE.md ▸ Issues).
+  [[ "$title" =~ ^[A-Za-z]+:\ (.+)\ –\  ]] || return 1
+  names=${BASH_REMATCH[1]}
+  names=${names//, /,}
+  names=${names// and /,}
+  local IFS=,
+  for name in $names; do
+    case "$name" in
+      "All apps") apps+=(Yomu Miru Kiku Hiku) ;;
+      Yomu|Reader) apps+=(Yomu) ;;
+      Miru|Player) apps+=(Miru) ;;
+      Kiku) apps+=(Kiku) ;;
+      Hiku|Extension) apps+=(Hiku) ;;
+      Kaku) ;;
+      *) return 1 ;;
+    esac
+  done
+  [ ${#apps[@]} = 0 ] || printf '%s\n' "${apps[@]}"
+}
+
+# The apps scripts/ci-affected.py says a commit's changes (against its first parent) touch.
+map_apps() {
+  python3 -I scripts/ci-affected.py --root "$2" --base "$1^1" --head "$1" 2>/dev/null \
+    | sed -n 's/^apps=//p' | tr -d '[]" ' | tr ',' '\n'
+}
+
+pr_touches() {
+  local app=$1 title=$2 commit=$3 root=$4 named
+  if named=$(title_apps "$title"); then
+    grep -qx "$app" <<<"$named"
+  else
+    map_apps "$commit" "$root" | grep -qx "$app"
+  fi
+}
+
+blocks_app() {
+  local named
+  named=$(title_apps "$2") || return 0
+  grep -qx "$1" <<<"$named"
 }
 
 # The groups and left-out labels of .github/release.yml (the test checks they still match).

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Where each app stands, for picking what to release (scripts/release.sh <App> <build>): its last
 # release, its version on dev, its newest Dev build and whether that has reached main, and how many
-# pull requests merged into dev since its release touch it (by scripts/ci-affected.py's map, as the
-# release notes count them). Only reads: it fetches tags and changes nothing.
+# pull requests merged into dev since its release are its (by title, else scripts/ci-affected.py's map,
+# as the release notes count them: pr_touches in scripts/release-lib.sh). Only reads: it fetches tags and changes nothing.
 #
 #   scripts/release-status.sh [App …]
 set -euo pipefail
@@ -32,6 +32,11 @@ prs_in() {
                s/^([0-9a-f]+) .* \(#([0-9]+)\)$/\2 \1/p' | sort -t' ' -k1,1rn -u
 }
 
+# Every merged pull request's title, once, for pr_touches.
+titles=$(mktemp)
+trap 'rm -f "$titles"' EXIT
+gh pr list --state merged --limit 2000 --json number,title -q '.[] | "\(.number)\t\(.title)"' >"$titles"
+
 for app in "${apps[@]}"; do
   name=$(tr '[:upper:]' '[:lower:]' <<<"$app")
   released=$(last_release "$app" origin/dev)
@@ -58,8 +63,8 @@ for app in "${apps[@]}"; do
   count=0
   while read -r pr pr_commit; do
     [ -n "$pr" ] || continue
-    python3 -I scripts/ci-affected.py --base "$pr_commit^1" --head "$pr_commit" 2>/dev/null \
-      | grep '^apps=' | grep -q "\"$app\"" && count=$((count + 1))
+    title=$(awk -F '\t' -v pr="$pr" '$1 == pr { print $2; exit }' "$titles")
+    pr_touches "$app" "$title" "$pr_commit" . && count=$((count + 1))
   done <<<"$(prs_in ${released:+"$released.."}origin/dev)"
-  echo "  since the release: $count pull requests touch it"
+  echo "  since the release: $count pull requests are its"
 done

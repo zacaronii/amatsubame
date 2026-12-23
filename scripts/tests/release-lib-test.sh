@@ -75,4 +75,35 @@ expected="## Features
 $notes"
 [ -z "$(printf '13\tchore\tx\n' | release_notes)" ] || fail "release_notes with only left-out PRs isn't empty"
 
+# The apps a PR's title names: "All apps" is all four, the old names count, Kaku is no app, and a
+# title naming none (or something unknown) says nothing, so the map decides.
+apps_of() { title_apps "$1" | tr '\n' ' '; }
+[ "$(apps_of "Bug: Miru – a fix")" = "Miru " ] || fail "title_apps one app: $(apps_of "Bug: Miru – a fix")"
+[ "$(apps_of "Bug: Kiku, Yomu – sign-out")" = "Kiku Yomu " ] || fail "title_apps two apps: $(apps_of "Bug: Kiku, Yomu – sign-out")"
+[ "$(apps_of "Bug: Yomu, Miru, Kiku – downloads")" = "Yomu Miru Kiku " ] || fail "title_apps three apps"
+[ "$(apps_of "Batch: All apps – sixteen fixes")" = "Yomu Miru Kiku Hiku " ] || fail "title_apps All apps: $(apps_of "Batch: All apps – sixteen fixes")"
+[ "$(apps_of "Bug: Player – old name")" = "Miru " ] || fail "title_apps Player"
+[ "$(apps_of "FR: Reader and Extension – old names")" = "Yomu Hiku " ] || fail "title_apps Reader and Extension"
+title_apps "Chore: Kaku – transcriber only" >/dev/null || fail "title_apps Kaku names an app section"
+[ -z "$(apps_of "Chore: Kaku – transcriber only")" ] || fail "title_apps Kaku is no app"
+if title_apps "Batch: ten approved fixes (#1, #2)" >/dev/null; then fail "title_apps without an app section said something"; fi
+if title_apps "Bug: Mystery – unknown name" >/dev/null; then fail "title_apps with an unknown name said something"; fi
+if title_apps "Dev uploads tag each app's build" >/dev/null; then fail "title_apps without a prefix said something"; fi
+
+# pr_touches: the title when it names apps, else the map (stubbed here: it says Kiku and Miru).
+map_apps() { echo Kiku; echo Miru; }
+pr_touches Kiku "FR: Miru – a feature" c root && fail "pr_touches used the map for a title naming Miru"
+pr_touches Miru "FR: Miru – a feature" c root || fail "pr_touches Miru for Miru's title"
+pr_touches Hiku "Chore: All apps – x" c root || fail "pr_touches Hiku for All apps"
+pr_touches Kiku "Batch: ten fixes" c root || fail "pr_touches uses the map for a title naming no app"
+pr_touches Yomu "Batch: ten fixes" c root && fail "pr_touches Yomu: the map didn't name it"
+pr_touches Kiku "Chore: Kaku – x" c root && fail "pr_touches counted a Kaku-only title for Kiku"
+
+# blocks_app: a blocker naming apps stops only theirs; one naming none, or all apps, stops every one.
+blocks_app Kiku "Bug: Miru – crash" && fail "blocks_app: a Miru blocker stopped Kiku"
+blocks_app Miru "Bug: Miru – crash" || fail "blocks_app: a Miru blocker didn't stop Miru"
+blocks_app Kiku "Bug: All apps – data loss" || fail "blocks_app: an All apps blocker didn't stop Kiku"
+blocks_app Kiku "Something is broken" || fail "blocks_app: a blocker naming no app didn't stop Kiku"
+blocks_app Kiku "Bug: Kaku – transcripts" && fail "blocks_app: a Kaku-only blocker stopped Kiku"
+
 echo "release-lib: all passed"
