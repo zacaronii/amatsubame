@@ -93,6 +93,13 @@ public struct RecordSync: Sendable {
         }
     }
 
+    /// `markUnedited` for one collection in its own write: for an app's guess nobody chose, like
+    /// Kiku Setup's hidden libraries (Japanese-sounding names shown, the rest hidden), so the
+    /// list chosen on another device wins over it and the guess isn't sent.
+    public static func markUnedited(_ collection: any SyncedCollection, in database: AppDatabase) throws {
+        try database.writer.write { try markUnedited(collection, except: [], $0) }
+    }
+
     /// Whether a file in the folder is another device's of this app.
     func isOthers(_ name: String, device: String) -> Bool {
         name.hasPrefix("\(app)-") && name != RecordSyncFile.name(app: app, device: device)

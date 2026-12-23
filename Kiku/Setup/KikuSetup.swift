@@ -151,6 +151,8 @@ struct KikuLibrariesStep: View {
                     for item in all { guess[item.id] = LibraryGuess.isJapanese(item.name) }
                 }
                 for (id, japanese) in guess { await library.setHidden(id, !japanese) }
+                // A guess, not a choice: another device's list (Sync with iCloud) wins over it.
+                if !guess.isEmpty { try? RecordSync.markUnedited(TableCollection.kikuHiddenLibraries, in: environment.common.database) }
                 loaded = true
             }
     }
