@@ -8,7 +8,7 @@ the upload time, which only goes up. Release with a `scripts/release.sh` that kn
 versions: one from before them finds no version in the new `project.yml` and skips the version PR
 without saying so. Don't release from a `main` checkout while `main` still has the old script.
 
-- `scripts/upload-dev.sh` builds the current commit (normally `dev`) and tags it `build-<number>`.
+- `scripts/upload-dev.sh` builds the current commit (normally `dev`) and tags it `<app>-build-<number>` for each app uploaded (`miru-build-202612231400`), plus `build-<number>`, which `scripts/release.sh` reads.
   The iPhone and iPad apps go to the TestFlight **Dev** group. The Mac apps don't go to TestFlight:
   they're exported with Developer ID, notarized and stapled, uploaded as `<App>-<version>-<build>.zip`
   to the rolling `dev` release of

@@ -16,8 +16,10 @@
 # (a backup or test build for TestFlight only; docs/AETHER_PLAN.md).
 #
 # All the apps get one build number, the upload time (YYYYMMDDHHMM, UTC): it only ever goes up.
-# Once the first upload has gone through, the tag build-<number> is pushed on the commit, so a
-# release can find what a build came from.
+# As each app's upload goes through, the tag <app>-build-<number> (miru-build-202612231400) is pushed
+# on the commit, so a release can find what that app's build came from; the first one also pushes
+# build-<number>, which scripts/release.sh reads while it releases the four apps together
+# (scripts/build-tags.sh).
 #
 # Needs, besides a clean checkout:
 # - Config/Signing.local.xcconfig with DEVELOPMENT_TEAM (a paid team) and AMATSUBAME_APP_GROUP = YES. The
@@ -100,20 +102,20 @@ cat > "$work/ExportOptions.plist" <<EOF
 </plist>
 EOF
 
-# The build's tag, pushed once something with this number is on App Store Connect.
-tagged=0
+# Each app's tag, pushed once its build is on App Store Connect.
+. scripts/build-tags.sh
+tagged=()
 tag_build() {
-  [ $tagged = 0 ] || return 0
-  git tag "build-$build" "$commit"
-  git push -q origin "build-$build"
-  tagged=1
+  tag_app_build "$1" "$build" "$commit"
+  tagged+=("$(app_build_tag "$1" "$build")")
 }
 
 . scripts/mac-developer-id.sh
 . scripts/homebrew-casks.sh
 
-# The Mac apps' zips go on one release in the tap, tagged "dev", which every Dev build overwrites:
-# the app repo's own releases stay the versions, and nothing old piles up.
+# The Mac apps' zips go on one release in the tap, tagged "dev": a Dev build of an app replaces that
+# app's zip and its @dev cask, and leaves the other apps' alone. The app repo's own releases stay the
+# versions, and nothing old piles up.
 owner=$(gh repo view --json owner -q .owner.login)
 tap_repo="$owner/homebrew-amatsubame"
 
@@ -124,7 +126,7 @@ publish_mac() {
   gh repo clone "$tap_repo" "$tap" -- -q
   gh release view dev -R "$tap_repo" >/dev/null 2>&1 \
     || gh release create dev -R "$tap_repo" --prerelease --title "Dev builds" \
-      --notes "The Mac apps of the latest Dev build, for the @dev casks: brew install --cask $tap_repo/kiku@dev (or yomu, miru, hiku). Every Dev build replaces them." >/dev/null
+      --notes "Each Mac app's latest Dev build, for the @dev casks: brew install --cask $tap_repo/kiku@dev (or yomu, miru, hiku). A Dev build of an app replaces only that app's zip." >/dev/null
   for app in "${mac_apps[@]}"; do
     version=$(app_version "$app" <project.yml)
     zip="$out/$app-$version-$build.zip"
@@ -175,15 +177,15 @@ for app in "${apps[@]}"; do
     echo "• $app ($platform): uploading"
     xcrun altool --upload-package "$package" --api-key "$key_id" --api-issuer "$issuer" \
       --p8-file-path "$key_file" >>"$log" 2>&1 \
-      || fail "uploading $app for $platform failed; see $log$([ $tagged = 1 ] && echo " (build-$build is tagged: the uploads before this one went through)")"
-    tag_build
+      || fail "uploading $app for $platform failed; see $log$([ ${#tagged[@]} -gt 0 ] && echo " (${tagged[*]} tagged: those uploads went through)")"
+    tag_build "$app"
   done
 done
 if [ $upload = 1 ] && [ ${#mac_apps[@]} = 0 ]; then
-  echo "Done: build $build is on its way to the Dev group (tag build-$build), iOS only: the Homebrew casks weren't touched. Archives and logs are in $out."
+  echo "Done: build $build is on its way to the Dev group (tags ${tagged[*]}), iOS only: the Homebrew casks weren't touched. Archives and logs are in $out."
 elif [ $upload = 1 ]; then
   publish_mac
-  echo "Done: build $build is on its way to the Dev group (tag build-$build), and the Mac apps are on Homebrew as $(tr '[:upper:]' '[:lower:]' <<<"${mac_apps[*]/%/@dev}"). Archives and logs are in $out."
+  echo "Done: build $build is on its way to the Dev group (tags ${tagged[*]}), and the Mac apps are on Homebrew as $(tr '[:upper:]' '[:lower:]' <<<"${mac_apps[*]/%/@dev}"). Archives and logs are in $out."
 else
   echo "Done. Archives and logs are in $out."
 fi
