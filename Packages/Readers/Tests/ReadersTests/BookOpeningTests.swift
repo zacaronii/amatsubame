@@ -187,13 +187,9 @@ import WebKit
         let controller = try await divSection(tag: tag)
         var ready = false
         var recorded = 0
-        var reported = 0
         controller.onEvent = { event in
             if event == .ready { ready = true }
-            if case let .position(_, _, _, _, _, _, _, _, _, relaid) = event {
-                reported += 1
-                if !relaid { recorded += 1 }
-            }
+            if case let .position(_, _, _, _, _, _, _, _, _, relaid) = event, !relaid { recorded += 1 }
         }
         try await openWithAHeldPicture(controller, settings: "{layout: 'scroll', writingMode: 'horizontal', fontSize: 20}")
         #expect(try await waitUntilOpened(controller, { ready }))
@@ -206,14 +202,27 @@ import WebKit
         try await scroll(controller, to: 600)
         if !midScroll { #expect(try await waitUntilReady({ recorded > settled }, seconds: 15), "the scroll to 600 settled") }
         let top = { try await controller.webView.evaluateJavaScript("document.getElementById('m').getBoundingClientRect().top") as? Double ?? -1 }
+        let scrollY = { try await controller.webView.evaluateJavaScript("window.scrollY") as? Double ?? -1 }
         let before = try await top()
+        let scrolledBefore = try await scrollY()
         let reports = recorded
-        let settledReports = reported
+        // WebKit's own scroll anchoring can keep the text in place by itself (it did on macOS 27,
+        // so the test passed with the reader's keepScrollAnchor taken out): off, so it checks the reader's.
+        _ = try await controller.webView.evaluateJavaScript(
+            "document.documentElement.style.overflowAnchor = 'none'; document.body.style.overflowAnchor = 'none'; true")
         try await arrive(controller)
-        // The picture pushes the text and the page scrolls it back: waited for by the position
-        // report that scroll settles into (a fixed wait a slow runner overran passed without
-        // checking anything), then a moment for anything after it.
-        #expect(try await waitUntilReady({ reported > settledReports }, seconds: 15), "the page settled after the picture")
+        // The 300 pt picture pushes the text down and the page scrolls on by as much to keep it in
+        // place: waited for by that scroll itself. A report wasn't enough: mid-scroll, the scroll
+        // to 600's own settle report could come before the picture had moved anything (and a fixed
+        // wait a slow runner overran passed without checking anything). Then a moment for
+        // anything after it.
+        var scrolled = scrolledBefore
+        let end = Date.now.addingTimeInterval(15)
+        while scrolled - scrolledBefore < 290, Date.now < end {
+            try await Task.sleep(for: .milliseconds(20))
+            scrolled = try await scrollY()
+        }
+        #expect(scrolled - scrolledBefore >= 290, "the page scrolled on past the picture: \(scrolledBefore) → \(scrolled)")
         try await Task.sleep(for: .milliseconds(300))
         let after = try await top()
         #expect(abs(after - before) < 2, "moved from \(before) to \(after)")
