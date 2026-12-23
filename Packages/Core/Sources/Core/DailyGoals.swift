@@ -165,8 +165,16 @@ public struct DailyGoalCollection: SyncedCollection {
         let parts = id.split(separator: "/", maxSplits: 1).map(String.init)
         guard parts.count == 2, let kind = ActivitySession.Kind(rawValue: parts[0]), let start = date(parts[1]),
               let end = calendar.date(byAdding: .day, value: 1, to: start) else { return }
+        // Read before anything goes: a goal this version can't read (a measure a newer version
+        // added) leaves the day's goal here as it was, rather than deleting it (which the next
+        // sync would send out as this device's deletion).
+        var decoded: Value?
+        if let value {
+            guard let read = try? JSONDecoder().decode(Value.self, from: value), read.kind == kind else { return }
+            decoded = read
+        }
         try DailyGoal.filter(Column("kind") == kind && Column("since") >= start && Column("since") < end).deleteAll(db)
-        guard let value, let decoded = try? JSONDecoder().decode(Value.self, from: value), decoded.kind == kind else { return }
+        guard let decoded else { return }
         var goal = DailyGoal(kind: kind, measure: decoded.measure, target: decoded.target, since: start)
         try goal.insert(db)
     }
