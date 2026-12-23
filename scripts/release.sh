@@ -46,8 +46,20 @@ commit=$(git rev-parse -q --verify "refs/tags/build-$build^{commit}") \
   || fail "no tag build-$build: was that build uploaded with scripts/upload-dev.sh?"
 git merge-base --is-ancestor "$commit" origin/main \
   || fail "build $build (${commit:0:7}) isn't on main. Releases come from main: bring dev over first (README ▸ Branches)."
-version=$(git show "$commit:project.yml" | sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([0-9.]+)"?.*/\1/p' | head -1)
-[ -n "$version" ] || fail "no MARKETING_VERSION in project.yml at ${commit:0:7}."
+# Every app at one version until releases go per app (scripts/app-version.sh).
+. scripts/app-version.sh
+project=$(git show "$commit:project.yml")
+version=$(app_version Yomu <<<"$project")
+if [ -z "$version" ]; then
+  # Builds from before the apps had their own versions.
+  version=$(sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([0-9.]+)"?.*/\1/p' <<<"$project" | head -1)
+  [ -n "$version" ] || fail "no app version in project.yml at ${commit:0:7}."
+else
+  for app in Miru Kiku Hiku; do
+    [ "$(app_version "$app" <<<"$project")" = "$version" ] \
+      || fail "the apps' versions differ at ${commit:0:7} (Yomu $version, $app $(app_version "$app" <<<"$project")): this script releases all four at one version."
+  done
+fi
 if [ $mac_only = 1 ]; then
   [ "$(git rev-parse -q --verify "refs/tags/v$version^{commit}" || true)" = "$commit" ] \
     || fail "v$version isn't build $build's commit: --mac-only is for a build that's already released."
@@ -168,7 +180,7 @@ step "Version"
 IFS=. read -r major minor patch <<<"$version"
 if [ ${#features[@]} -gt 0 ] && [ "${patch:-0}" != 0 ]; then
   echo "  $version is a fix-only number, but ${features[*]} added features: those release as $major.$((minor + 1)).0."
-  echo "  Set MARKETING_VERSION in project.yml and HikuExtension/Resources/manifest.json on dev, bring it to main, then upload again."
+  echo "  Set the four app versions in project.yml (YOMU_VERSION…) and HikuExtension/Resources/manifest.json on dev, bring it to main, then upload again."
   failures+=("version $version for a release with features")
 else
   echo "  ok ($([ ${#features[@]} -gt 0 ] && echo "features: ${features[*]}" || echo "fixes only"))"
@@ -288,7 +300,13 @@ update_tap
 # feature merged after it moves dev to x.(y+1).0 (the version check above catches a forgotten one).
 # Work merges into dev (README ▸ Branches), so that's where the version moves; main follows.
 next="$major.$minor.$(( ${patch:-0} + 1 ))"
-dev_version=$(git show origin/dev:project.yml | sed -nE 's/^[[:space:]]*MARKETING_VERSION:[[:space:]]*"?([0-9.]+)"?.*/\1/p' | head -1)
+dev_project=$(git show origin/dev:project.yml)
+dev_version=$(app_version Yomu <<<"$dev_project")
+[ -n "$dev_version" ] || fail "no YOMU_VERSION in dev's project.yml; move dev to $next by hand."
+for app in Miru Kiku Hiku; do
+  [ "$(app_version "$app" <<<"$dev_project")" = "$dev_version" ] \
+    || fail "the apps' versions differ on dev (Yomu $dev_version, $app $(app_version "$app" <<<"$dev_project")); move dev to $next by hand."
+done
 if [ "$dev_version" != "$version" ]; then
   echo "dev is already at $dev_version; no version PR needed."
 else
@@ -298,8 +316,11 @@ else
   git worktree add -q -b "version-$next" "$bump" origin/dev
   (
     cd "$bump"
-    sed -i '' -E "s/^([[:space:]]*MARKETING_VERSION:[[:space:]]*)\"$version\"/\1\"$next\"/" project.yml
+    sed -i '' -E "s/^([[:space:]]*(YOMU|MIRU|KIKU|HIKU)_VERSION:[[:space:]]*)\"$version\"/\1\"$next\"/" project.yml
     sed -i '' -E "s/^([[:space:]]*\"version\":[[:space:]]*)\"$version\"/\1\"$next\"/" HikuExtension/Resources/manifest.json
+    for app in Yomu Miru Kiku Hiku; do
+      [ "$(app_version "$app" <project.yml)" = "$next" ] || fail "project.yml's version for $app didn't move to $next (only quoted versions are moved)."
+    done
     git commit -q -am "Version $next" -m "After releasing $version (build $build)."
     git push -q -u origin "version-$next"
     gh pr create --base dev --head "version-$next" --label chore --title "Version $next" \
