@@ -26,7 +26,16 @@ import Testing
         #expect(result.inflections.map(\.name) == ["causative", "potential or passive", "negative", "-た"])
     }
 
-    /// Where hoshidicts (Yomitan's rules as ported, bee-san's fork 088ac5d) differs from current Yomitan.
+    /// A middle dot right after a word isn't part of its match (bee-san's fork 2b6a697): dropping every
+    /// dot made the scanned 食べる・ read as 食べる, so the match took the dot with it.
+    @Test func aMiddleDotAfterAWordStaysOutOfTheMatch() async throws {
+        let engine = try await Self.makeEngine()
+        let result = try #require(await engine.lookup("食べる・飲む").first)
+        #expect(result.expression == "食べる")
+        #expect(result.matched == "食べる")
+    }
+
+    /// Where hoshidicts (Yomitan's rules as ported, bee-san's fork 2b6a697) differs from current Yomitan.
     /// Each group is a known issue: if hoshidicts gains the rules, the test reports the group as fixed.
     enum KnownDifference: String, CaseIterable {
         case traceLabel = "Right word, different trace (来られる 'passive' vs 'potential or passive'; っちゃ via -ば -ゃ)"
