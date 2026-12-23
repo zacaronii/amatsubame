@@ -19,11 +19,15 @@ public struct TableCollection: SyncedCollection {
     let recordID: @Sendable (_ key: String, _ db: Database) throws -> String?
     /// The row key for a record id, or nil to ignore the record on this device.
     let rowKey: @Sendable (_ id: String, _ db: Database) throws -> String?
+    /// Inserts the row a new device starts with (a settings type's own defaults, which can
+    /// differ from the table's column defaults); nil: a row of just its key.
+    let newRow: (@Sendable (_ db: Database) throws -> Void)?
 
     public init(name: String, table: String, keyColumn: String, jsonColumns: Set<String> = [], excluded: Set<String> = [],
                 only: Set<String>? = nil,
                 recordID: @escaping @Sendable (String, Database) throws -> String? = { key, _ in key },
-                rowKey: @escaping @Sendable (String, Database) throws -> String? = { id, _ in id }) {
+                rowKey: @escaping @Sendable (String, Database) throws -> String? = { id, _ in id },
+                newRow: (@Sendable (Database) throws -> Void)? = nil) {
         self.name = name
         self.table = table
         self.keyColumn = keyColumn
@@ -32,6 +36,7 @@ public struct TableCollection: SyncedCollection {
         self.only = only
         self.recordID = recordID
         self.rowKey = rowKey
+        self.newRow = newRow
     }
 
     public func records(_ db: Database) throws -> [String: Data] {
@@ -89,6 +94,31 @@ public struct TableCollection: SyncedCollection {
         return !object.isEmpty && object.values.allSatisfy { item in
             item is NSNull || (item as? [Any])?.isEmpty == true || (item as? String)?.isEmpty == true
         }
+    }
+
+    /// Whether the record is what a new row holds (`newRow`, or the table's column defaults),
+    /// found by adding such a row and taking it back. A row that is only its key (a hidden
+    /// library) says something by being there; a table that can't make a row has no defaults.
+    public func isDefault(id: String, value: Data, _ db: Database) throws -> Bool {
+        guard let key = try rowKey(id, db),
+              let object = try? JSONSerialization.jsonObject(with: value) as? [String: Any], !object.isEmpty else { return false }
+        let table = table.quotedDatabaseIdentifier, keyColumn = keyColumn.quotedDatabaseIdentifier
+        var defaults: Data?
+        do {
+            try db.inSavepoint {
+                try db.execute(sql: "DELETE FROM \(table) WHERE \(keyColumn) = ?", arguments: [key])
+                if let newRow {
+                    try newRow(db)
+                } else {
+                    try db.execute(sql: "INSERT INTO \(table) (\(keyColumn)) VALUES (?)", arguments: [key])
+                }
+                defaults = try records(db)[id]
+                return .rollback
+            }
+        } catch {
+            return false
+        }
+        return defaults == value
     }
 
     public func holds(id: String, _ db: Database) throws -> Bool {
@@ -179,12 +209,14 @@ public extension TableCollection {
     static let bookReaderSettings = readerSettings(name: "bookReaderSettings", table: "bookReaderSettings")
 
     /// Miru's player settings, but the stream quality: it depends on the device's connection.
-    static let playerSettings = TableCollection(name: "playerSettings", table: "playerSettings", keyColumn: "id", excluded: ["maxStreamBitrate"])
+    static let playerSettings = TableCollection(name: "playerSettings", table: "playerSettings", keyColumn: "id", excluded: ["maxStreamBitrate"],
+                                                newRow: { try PlayerSettings().insert($0) })
 
     /// Kiku's playback settings. Hidden libraries go with the server's (later); Live Text on
     /// the watch is this phone's.
     static let listenSettings = TableCollection(name: "listenSettings", table: "listenSettings", keyColumn: "id",
-                                                excluded: ["hiddenLibraries", "watchLiveText"])
+                                                excluded: ["hiddenLibraries", "watchLiveText"],
+                                                newRow: { try ListenSettings().insert($0) })
 
     /// Kiku's per-show speed and skips, by Audiobookshelf item id.
     static let showListenSettings = TableCollection(name: "showListenSettings", table: "showListenSetting", keyColumn: "itemId")
