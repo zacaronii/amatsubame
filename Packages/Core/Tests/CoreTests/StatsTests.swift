@@ -1,5 +1,6 @@
 import Core
 import Foundation
+import GRDB
 import Testing
 
 @Suite struct StatsTests {
@@ -210,6 +211,60 @@ import Testing
         let pad = try AppDatabase.inMemory()
         try StatsSync(database: pad).sync(with: folder)
         #expect(try ActivityLog(database: pad).sessions(kind: .reading).map(\.characters).sorted() == [80, 300])
+    }
+
+    /// Restored onto a new phone from a backup taken after the old phone's last sync: what it
+    /// logged since then (never sent) isn't lost; it's the new phone's now, and goes out from it.
+    @Test func aRestoredDatabaseKeepsWhatTheOldDeviceHadntSent() throws {
+        let folder = try folder()
+        let database = try AppDatabase.inMemory()
+        let log = ActivityLog(database: database)
+        try log.record(book, at: day(11, 2), characters: 300)
+        try log.recordLookup(at: day(11, 2))
+        let sync = StatsSync(database: database)
+        try sync.sync(with: folder, hardware: "old-phone")
+        try log.record(book, at: day(11, 3), characters: 700)
+        try log.recordLookup(at: day(11, 3))
+
+        try sync.sync(with: folder, hardware: "new-phone")
+        #expect(try log.sessions(kind: .reading).map(\.characters).sorted() == [300, 700])
+        #expect(try log.sessions(kind: .reading, localOnly: true).map(\.characters) == [700])
+        let lookups = try database.reader.read { try Int.fetchOne($0, sql: "SELECT COUNT(*) FROM lookupEvent") }
+        #expect(lookups == 2)
+
+        try sync.sync(with: folder, hardware: "new-phone")
+        let pad = try AppDatabase.inMemory()
+        try StatsSync(database: pad).sync(with: folder)
+        #expect(try ActivityLog(database: pad).sessions(kind: .reading).map(\.characters).sorted() == [300, 700], "another device counts each once")
+    }
+
+    /// The old phone, opened once more after the restore, sends what it hadn't: counted once.
+    @Test func whatTheOldDeviceSendsAfterTheRestoreIsCountedOnce() throws {
+        let folder = try folder()
+        let old = try AppDatabase.inMemory()
+        try ActivityLog(database: old).record(book, at: day(11, 2), characters: 300)
+        try StatsSync(database: old).sync(with: folder, hardware: "old-phone")
+        try ActivityLog(database: old).record(book, at: day(11, 3), characters: 700)
+        // The backup: a copy of the old phone's database as it is now.
+        let new = try AppDatabase.inMemory()
+        try old.writer.read { from in try new.writer.write { to in
+            for table in ["activitySession", "lookupEvent", "statsState", "statsSyncFile"] {
+                for row in try Row.fetchAll(from, sql: "SELECT * FROM \(table)") {
+                    let columns = row.columnNames.map { $0.quotedDatabaseIdentifier }.joined(separator: ", ")
+                    let marks = Array(repeating: "?", count: row.count).joined(separator: ", ")
+                    try to.execute(sql: "INSERT OR REPLACE INTO \(table) (\(columns)) VALUES (\(marks))",
+                                   arguments: StatementArguments(row.databaseValues))
+                }
+            }
+        } }
+        try StatsSync(database: new).sync(with: folder, hardware: "new-phone")
+        try StatsSync(database: old).sync(with: folder, hardware: "old-phone")
+        try StatsSync(database: new).sync(with: folder, hardware: "new-phone")
+        try StatsSync(database: new).sync(with: folder, hardware: "new-phone")
+        #expect(try ActivityLog(database: new).sessions(kind: .reading).map(\.characters).sorted() == [300, 700])
+        let pad = try AppDatabase.inMemory()
+        try StatsSync(database: pad).sync(with: folder)
+        #expect(try ActivityLog(database: pad).sessions(kind: .reading).map(\.characters).sorted() == [300, 700])
     }
 
     @Test func otherFilesInTheFolderAreLeftAlone() throws {

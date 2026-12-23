@@ -5,7 +5,7 @@ import GRDB
 /// One device's activity for one month, as it's kept in the sync folder (iCloud): a device only
 /// ever writes its own files and reads the others', so two devices never edit the same file.
 public struct StatsSyncFile: Codable, Equatable, Sendable {
-    public struct Session: Codable, Equatable, Sendable {
+    public struct Session: Codable, Hashable, Sendable {
         public var kind: ActivitySession.Kind
         public var seriesKey: String
         public var seriesTitle: String
@@ -130,10 +130,14 @@ public struct StatsSync: Sendable {
         self.database = database
     }
 
+    /// The `statsSyncFile` row naming the device this database was copied from (its token).
+    static let copiedFrom = "copied-from"
+
     /// This install's name in the folder. `hardware` tells devices apart when the database was
     /// copied to another one (a restored backup, Migration Assistant): what was logged so far
     /// then stays with the device it came from, and this one starts under a new name, so the two
-    /// don't overwrite each other's files or count the same reading twice.
+    /// don't overwrite each other's files or count the same reading twice. What that device
+    /// hadn't sent yet becomes this one's when its files come in (`importOthers`).
     public func deviceID(hardware: String? = nil) throws -> String {
         try database.writer.write { db in
             let row = try Row.fetchOne(db, sql: "SELECT deviceId, deviceHardware FROM statsState WHERE id = 1")
@@ -149,6 +153,7 @@ public struct StatsSync: Sendable {
                 try db.execute(sql: "UPDATE activitySession SET device = ? WHERE device IS NULL", arguments: [saved])
                 try db.execute(sql: "UPDATE lookupEvent SET device = ? WHERE device IS NULL", arguments: [saved])
                 try db.execute(sql: "DELETE FROM statsSyncFile")
+                try db.execute(sql: "INSERT INTO statsSyncFile (name, token) VALUES (?, ?)", arguments: [Self.copiedFrom, saved])
             }
             let id = UUID().uuidString.lowercased()
             try db.execute(sql: """
@@ -215,6 +220,7 @@ public struct StatsSync: Sendable {
     @discardableResult
     func importOthers(device: String, from folder: StatsSyncFolder, entries: [StatsSyncFolder.Entry]) throws -> Int {
         let tokens = try database.reader.read { try tokens($0) }
+        let copiedFrom = tokens[Self.copiedFrom]
         var imported = 0
         for entry in entries where entry.isCurrent && tokens[entry.name] != entry.token {
             guard let parsed = StatsSyncFile.parse(name: entry.name), parsed.device != device,
@@ -222,6 +228,19 @@ public struct StatsSync: Sendable {
                   let file = try? JSONDecoder().decode(StatsSyncFile.self, from: folder.read(entry.name)),
                   file.device == parsed.device, file.month == parsed.month else { continue }
             try database.writer.write { db in
+                // The first time a month of the device this database was copied from comes in:
+                // its rows here that the file doesn't have were logged there after its last sync
+                // and never sent (a backup restored onto a new device). They're this device's now,
+                // and go out with its next sync, rather than going with the replaced month.
+                if file.device == copiedFrom {
+                    if tokens[entry.name] == nil {
+                        try Self.keepUnsent(of: file, in: range, db)
+                    } else {
+                        // That device sent them after all (opened once more before it was
+                        // reset): they're its again, so nothing is counted twice.
+                        try Self.dropResent(of: file, in: range, db)
+                    }
+                }
                 try db.execute(sql: "DELETE FROM activitySession WHERE device = ? AND start >= ? AND start < ?",
                                arguments: [file.device, range.start, range.end])
                 try db.execute(sql: "DELETE FROM lookupEvent WHERE device = ? AND createdAt >= ? AND createdAt < ?",
@@ -248,6 +267,61 @@ public struct StatsSync: Sendable {
             imported += 1
         }
         return imported
+    }
+
+    /// Makes the rows of `file`'s device in its month that `file` doesn't hold this device's.
+    static func keepUnsent(of file: StatsSyncFile, in range: (start: Date, end: Date), _ db: Database) throws {
+        var sent: [StatsSyncFile.Session: Int] = [:]
+        for session in file.sessions { sent[session, default: 0] += 1 }
+        let rows = try ActivitySession.filter(Column("device") == file.device && Column("start") >= range.start && Column("start") < range.end).fetchAll(db)
+        for row in rows {
+            let session = StatsSyncFile.Session(kind: row.kind, seriesKey: row.seriesKey, seriesTitle: row.seriesTitle, itemKey: row.itemKey,
+                                                start: seconds(row.start), end: seconds(row.end), characters: row.characters,
+                                                pages: row.pages, seconds: row.seconds)
+            if let count = sent[session], count > 0 {
+                sent[session] = count - 1
+            } else if let id = row.id {
+                try db.execute(sql: "UPDATE activitySession SET device = NULL WHERE id = ?", arguments: [id])
+            }
+        }
+        var lookups: [Int: Int] = [:]
+        for lookup in file.lookups { lookups[lookup, default: 0] += 1 }
+        let events = try Row.fetchAll(db, sql: "SELECT rowid AS rid, createdAt FROM lookupEvent WHERE device = ? AND createdAt >= ? AND createdAt < ?",
+                                      arguments: [file.device, range.start, range.end])
+        for event in events {
+            let second = Int((event["createdAt"] as Date).timeIntervalSince1970)
+            if let count = lookups[second], count > 0 {
+                lookups[second] = count - 1
+            } else {
+                try db.execute(sql: "UPDATE lookupEvent SET device = NULL WHERE rowid = ?", arguments: [event["rid"] as Int64])
+            }
+        }
+    }
+
+    /// Removes this device's rows in `file`'s month that `file` holds exactly (rows `keepUnsent`
+    /// took that the device sent later).
+    static func dropResent(of file: StatsSyncFile, in range: (start: Date, end: Date), _ db: Database) throws {
+        var sent: [StatsSyncFile.Session: Int] = [:]
+        for session in file.sessions { sent[session, default: 0] += 1 }
+        let rows = try ActivitySession.filter(Column("device") == nil && Column("start") >= range.start && Column("start") < range.end).fetchAll(db)
+        for row in rows {
+            let session = StatsSyncFile.Session(kind: row.kind, seriesKey: row.seriesKey, seriesTitle: row.seriesTitle, itemKey: row.itemKey,
+                                                start: seconds(row.start), end: seconds(row.end), characters: row.characters,
+                                                pages: row.pages, seconds: row.seconds)
+            guard let count = sent[session], count > 0, let id = row.id else { continue }
+            sent[session] = count - 1
+            try db.execute(sql: "DELETE FROM activitySession WHERE id = ?", arguments: [id])
+        }
+        var lookups: [Int: Int] = [:]
+        for lookup in file.lookups { lookups[lookup, default: 0] += 1 }
+        let events = try Row.fetchAll(db, sql: "SELECT rowid AS rid, createdAt FROM lookupEvent WHERE device IS NULL AND createdAt >= ? AND createdAt < ?",
+                                      arguments: [range.start, range.end])
+        for event in events {
+            let second = Int((event["createdAt"] as Date).timeIntervalSince1970)
+            guard let count = lookups[second], count > 0 else { continue }
+            lookups[second] = count - 1
+            try db.execute(sql: "DELETE FROM lookupEvent WHERE rowid = ?", arguments: [event["rid"] as Int64])
+        }
     }
 
     private func tokens(_ db: Database) throws -> [String: String] {
