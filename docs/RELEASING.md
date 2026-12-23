@@ -30,14 +30,17 @@ without saying so. Don't release from a `main` checkout while `main` still has t
   one. It isn't in the app repo's releases, so it never becomes "latest" and doesn't publish Kaku.
 - `scripts/release-status.sh [App …]` shows where each app stands: its last release, its version on
   `dev`, its newest Dev build (and whether that's on `main`), and how many pull requests since its
-  release touch it.
+  release are its (counted as the notes are).
 - `scripts/release.sh <App> <build number>` checks that build's commit (all four apps build and pass
   their tests, since they share the packages), tags it `<app>-<version>`, creates the GitHub
   pre-release "<App> <version>" with that app's notes, and opens the pull request that moves the
   app's version on `dev` to the next fix version (0.2.0 out → 0.2.1), so every Dev build already
   carries the version it would ship as. The notes list the pull requests since the app's last
-  release that touch it, by the same map as the pull-request checks (`scripts/ci-affected.py`: a
-  change to a shared package counts for every app that uses it), grouped like `.github/release.yml`.
+  release that are the app's, grouped like `.github/release.yml`: those whose title names it
+  (`Bug: Kiku, Yomu – …`; `All apps` is all four), and, for a title naming no app (a batch, say),
+  those whose changes touch it by the pull-request checks' map (`scripts/ci-affected.py`: a change
+  to a shared package counts for every app that uses it). So name every app a change is for in its
+  title, and only those.
   The build is then added to the main tester group in App Store Connect.
 - The same run makes the app's Mac app for Homebrew: the Dev build's notarized Mac app (or, if it's no
   longer on that Mac, the build's commit archived and signed the same way, `scripts/mac-developer-id.sh`),
@@ -68,7 +71,7 @@ the last is a script of its own):
 - All four apps build for iOS and macOS.
 - The tests pass: the packages, the apps' unit tests and Kaku's.
 - Every pull request since the last release was checked by hand.
-- No open issue has the "blocks release" label.
+- No open issue labelled "blocks release" is the app's: its title names the app, `All apps`, or no app (a blocker naming other apps stops only theirs).
 - The version fits: the middle number for a release with features, the last for fixes only.
 - The build has been in use in the Dev group for a day or two.
 - Every app and extension has a privacy manifest: `scripts/check-privacy-manifests.sh

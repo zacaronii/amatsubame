@@ -12,8 +12,9 @@
 # The build's commit is the one tagged <app>-build-<number> by upload-dev.sh (a build from before
 # those tags: build-<number>); the last release is the app's newest <app>-<version> tag, or v<version>
 # from when the four apps released together (scripts/release-lib.sh). The notes list the pull requests
-# since then that touch the app, by the same map as the pull-request checks (scripts/ci-affected.py),
-# grouped like .github/release.yml. scripts/release-status.sh shows where each app stands.
+# since then that are the app's: those whose title names it ("Bug: Kiku, Yomu – …", "All apps – …"),
+# and, for a title naming no app, those whose changes touch it by the pull-request checks' map
+# (scripts/ci-affected.py); grouped like .github/release.yml. scripts/release-status.sh shows where each app stands.
 #
 # The Mac app for Homebrew is the build's notarized Mac app from upload-dev.sh (or, when it isn't on
 # this Mac any more, the build's commit archived the same way), exported with Developer ID, notarized
@@ -25,7 +26,7 @@
 # - all four apps build for iOS and macOS,
 # - the package tests, the apps' unit tests (on an iPhone simulator; RELEASE_SIMULATOR=<udid> picks
 #   one, never the Amatsubame ones or an iPhone Duo) and Kaku's tests pass,
-# - no open issue has the "blocks release" label,
+# - no open issue labelled "blocks release" is the app's (its title names the app, all apps or none),
 # - the version fits what's in it: a release with features (PRs touching the app labelled idea or
 #   enhancement) moves the middle number (0.3.0), a fix-only one the last (0.2.1),
 # then you confirm the hand checks (every PR since the last release tried, a day or two in Dev).
@@ -171,8 +172,9 @@ fi
 
 make_worktree
 
-# The pull requests since the app's last release that touch the app (scripts/ci-affected.py on what
-# each one changed, read with the release commit's layout), with their labels: those merged into dev
+# The pull requests since the app's last release that are the app's (pr_touches in
+# scripts/release-lib.sh: the apps the title names, else ci-affected's map of what the PR changed, read
+# with the release commit's layout), with their labels: those merged into dev
 # as well as straight into main, but not the dev → main ones that brought them over. They're merged
 # in three ways: GitHub's merge commit ("Merge pull request #1 from …"), one made by hand ("Merge #1:
 # …"), and squashed ("… (#1)"); each one's own commit is compared with its first parent.
@@ -191,8 +193,7 @@ while read -r pr pr_commit; do
     || { echo "  (#$pr can't be read as a pull request: left out)"; continue; }
   IFS=$'\t' read -r branch title labels <<<"$info"
   [ "$branch" = dev ] && continue
-  python3 -I scripts/ci-affected.py --root "$tree" --base "$pr_commit^1" --head "$pr_commit" 2>/dev/null \
-    | grep '^apps=' | grep -q "\"$app\"" || continue
+  pr_touches "$app" "$title" "$pr_commit" "$tree" || continue
   prs+=("$pr")
   printf '%s\t%s\t%s\n' "$pr" "$labels" "$title" >>"$notes_input"
   grep -qE '(^|,)(idea|enhancement)(,|$)' <<<"$labels" && features+=("#$pr")
@@ -209,8 +210,16 @@ else
 fi
 
 step "Issues labelled \"blocks release\""
-blockers=$(gh issue list --state open --label "blocks release" --json number,title -q '.[] | "  #\(.number) \(.title)"')
-[ -z "$blockers" ] || { echo "$blockers"; failures+=("open \"blocks release\" issues"); }
+blocking=0
+while IFS=$'\t' read -r issue title; do
+  [ -n "$issue" ] || continue
+  if blocks_app "$app" "$title"; then
+    echo "  #$issue $title"; blocking=1
+  else
+    echo "  (#$issue $title: not $app's)"
+  fi
+done <<<"$(gh issue list --state open --label "blocks release" --json number,title -q '.[] | "\(.number)\t\(.title)"')"
+[ $blocking = 0 ] || failures+=("open \"blocks release\" issues for $app")
 
 derived="$root/build.noindex/release-derived"
 
