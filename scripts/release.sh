@@ -300,7 +300,13 @@ update_tap
 # feature merged after it moves dev to x.(y+1).0 (the version check above catches a forgotten one).
 # Work merges into dev (README ▸ Branches), so that's where the version moves; main follows.
 next="$major.$minor.$(( ${patch:-0} + 1 ))"
-dev_version=$(git show origin/dev:project.yml | app_version Yomu)
+dev_project=$(git show origin/dev:project.yml)
+dev_version=$(app_version Yomu <<<"$dev_project")
+[ -n "$dev_version" ] || fail "no YOMU_VERSION in dev's project.yml; move dev to $next by hand."
+for app in Miru Kiku Hiku; do
+  [ "$(app_version "$app" <<<"$dev_project")" = "$dev_version" ] \
+    || fail "the apps' versions differ on dev (Yomu $dev_version, $app $(app_version "$app" <<<"$dev_project")); move dev to $next by hand."
+done
 if [ "$dev_version" != "$version" ]; then
   echo "dev is already at $dev_version; no version PR needed."
 else
@@ -312,6 +318,9 @@ else
     cd "$bump"
     sed -i '' -E "s/^([[:space:]]*(YOMU|MIRU|KIKU|HIKU)_VERSION:[[:space:]]*)\"$version\"/\1\"$next\"/" project.yml
     sed -i '' -E "s/^([[:space:]]*\"version\":[[:space:]]*)\"$version\"/\1\"$next\"/" HikuExtension/Resources/manifest.json
+    for app in Yomu Miru Kiku Hiku; do
+      [ "$(app_version "$app" <project.yml)" = "$next" ] || fail "project.yml's version for $app didn't move to $next (only quoted versions are moved)."
+    done
     git commit -q -am "Version $next" -m "After releasing $version (build $build)."
     git push -q -u origin "version-$next"
     gh pr create --base dev --head "version-$next" --label chore --title "Version $next" \

@@ -119,19 +119,20 @@ tap_repo="$owner/homebrew-amatsubame"
 
 # The zips onto the dev release (replacing those apps' older ones), then the casks.
 publish_mac() {
-  local tap="$work/tap" app zip old
+  local tap="$work/tap" app version zip old
   echo "• Homebrew: $tap_repo dev casks"
   gh repo clone "$tap_repo" "$tap" -- -q
   gh release view dev -R "$tap_repo" >/dev/null 2>&1 \
     || gh release create dev -R "$tap_repo" --prerelease --title "Dev builds" \
       --notes "The Mac apps of the latest Dev build, for the @dev casks: brew install --cask $tap_repo/kiku@dev (or yomu, miru, hiku). Every Dev build replaces them." >/dev/null
   for app in "${mac_apps[@]}"; do
-    zip="$out/$app-$(app_version "$app" <project.yml)-$build.zip"
+    version=$(app_version "$app" <project.yml)
+    zip="$out/$app-$version-$build.zip"
     gh release upload dev "$zip" -R "$tap_repo" --clobber
     for old in $(gh release view dev -R "$tap_repo" --json assets -q '.assets[].name' | grep "^$app-" | grep -vx "$(basename "$zip")" || true); do
       gh release delete-asset dev "$old" -R "$tap_repo" --yes
     done
-    write_dev_cask "$app" "$tap" "$zip"
+    write_dev_cask "$app" "$tap" "$zip" "$version"
   done
   check_casks "$tap"/Casks/*.rb
   git -C "$tap" add Casks

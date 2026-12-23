@@ -1,6 +1,7 @@
 #!/bin/bash
 # Tests scripts/homebrew-casks.sh offline: write_dev_cask copies a one-line and a multi-line zap whole
-# and keeps a pinned backup cask in the conflicts, and check_casks stops on a cask Ruby can't read.
+# and keeps a pinned backup cask in the conflicts, each app's dev cask carries that app's own version
+# (no shared $version: upload-dev.sh sets none), and check_casks stops on a cask Ruby can't read.
 #
 #   scripts/tests/homebrew-casks-test.sh
 set -euo pipefail
@@ -12,7 +13,7 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/homebrew-casks-test.XXXXXX")
 trap 'rm -rf "${work:?}"' EXIT
 tap="$work/tap"
 mkdir -p "$tap/Casks"
-version=1.2.3 build=202601010000 tap_repo=example/homebrew-amatsubame
+build=202601010000 tap_repo=example/homebrew-amatsubame
 printf 'zip' >"$work/App.zip"
 sha=$(shasum -a 256 "$work/App.zip" | cut -d' ' -f1)
 
@@ -52,11 +53,12 @@ release_cask many Many "$many" >"$tap/Casks/many.rb"
 
 for app in One Many; do
   name=$(tr '[:upper:]' '[:lower:]' <<<"$app")
-  write_dev_cask "$app" "$tap" "$work/App.zip"
+  ver=1.2.3; [ $name = many ] && ver=4.5.6
+  write_dev_cask "$app" "$tap" "$work/App.zip" "$ver"
   zap=$one; [ $name = many ] && zap=$many
   expected=$(cat <<EOF
 cask "$name@dev" do
-  version "1.2.3,202601010000"
+  version "$ver,202601010000"
   sha256 "$sha"
 
   url "https://github.com/example/homebrew-amatsubame/releases/download/dev/$app-#{version.csv.first}-#{version.csv.second}.zip"
@@ -83,7 +85,7 @@ EOF
   diff <(echo "$expected") "$tap/Casks/$name@dev.rb" || fail "$name@dev.rb isn't the expected cask"
   grep -q "conflicts_with cask: \"$name@dev\"" "$tap/Casks/$name.rb" || fail "$name.rb doesn't conflict with $name@dev"
   # A second build doesn't add the conflict again.
-  write_dev_cask "$app" "$tap" "$work/App.zip"
+  write_dev_cask "$app" "$tap" "$work/App.zip" "$ver"
   [ "$(grep -c "conflicts_with cask: \"$name@dev\"" "$tap/Casks/$name.rb")" = 1 ] || fail "$name.rb got the conflict twice"
 done
 check_casks "$tap"/Casks/*.rb
@@ -111,7 +113,7 @@ cask "one@mpv" do
 end
 EOF
 for build in 1 2; do
-  write_dev_cask One "$tap" "$work/App.zip"
+  write_dev_cask One "$tap" "$work/App.zip" 1.2.3
   [ "$(grep -c '^  conflicts_with ' "$tap/Casks/one@dev.rb")" = 1 ] \
     && grep -qx '  conflicts_with cask: \["one", "one@mpv"\]' "$tap/Casks/one@dev.rb" \
     || fail "one@dev.rb doesn't conflict with exactly one and one@mpv (build $build)"
