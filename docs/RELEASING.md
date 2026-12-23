@@ -49,7 +49,12 @@ without saying so. Don't release from a `main` checkout while `main` still has t
   `scripts/release.sh --mac-only <App> <build number>` redoes just that part for a released build.
 - Kaku's Docker image (`ghcr.io/<owner>/amatsubame-kaku`, `.github/workflows/kaku-image.yml`) was
   published by the `v<version>` releases. App releases (`<app>-<version>`) don't publish it: Kaku's
-  image changes only when Kaku does, through its own release.
+  image changes only when Kaku does, through its own release:
+  1. A Kaku PR moves `VERSION` in `Server/kaku/kaku/__init__.py`; once it's on `main`,
+  2. `gh release create kaku-<version> --target <that commit> --prerelease --title "Kaku <version>" --notes "…"`
+     (the version must be that `VERSION`, or the image job fails without pushing). The release
+     pushes the image as `kaku-<version>` and `latest` (`.github/scripts/kaku-image-tags.sh`); a
+     run by hand (Actions ▸ Kaku image) pushes the current commit as `edge`.
 - The first feature (a PR labelled `idea` or `enhancement`) touching an app merged after its release
   also moves that app's version on `dev` to the next feature version (0.2.1 → 0.3.0). If that's forgotten, the release script stops and
   says so.

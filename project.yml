@@ -20,7 +20,7 @@ settings:
     # with AMATSUBAME_APP_GROUP = YES (Config/Signing.xcconfig), which needs a paid developer team.
     SWIFT_VERSION: "6.0"
     CODE_SIGN_STYLE: Automatic
-    # Each app has its own version; for now scripts/release.sh releases and moves all four together.
+    # Each app has its own version and is released on its own (docs/RELEASING.md).
     # An app's embedded watch app, widgets and extension take its version: App Store Connect requires it.
     YOMU_VERSION: "0.5.0"
     MIRU_VERSION: "0.5.0"
