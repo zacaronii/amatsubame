@@ -1,8 +1,10 @@
-# Kaku's Docker image on GitHub's container registry (ghcr.io/<owner>/amatsubame-kaku), so a
-# release pins which Kaku goes with which apps (docs/kaku.md ▸ Running it).
-# - A release (scripts/release.sh publishes it) pushes the image tagged with the suite version
-#   (0.4.0), Kaku's own version (kaku/__init__.py, e.g. 1.4.2) and latest. Only for v<version>
-#   releases: another release (a pinned backup like mpv-final-<date>) mustn't move latest.
+# Kaku's Docker image on GitHub's container registry (ghcr.io/<owner>/amatsubame-kaku)
+# (docs/kaku.md ▸ Running it). The tags come from .github/scripts/kaku-image-tags.sh:
+# - Kaku's own release, kaku-<version> (its kaku/__init__.py VERSION, e.g. kaku-1.14.0), pushes the
+#   image as kaku-<version> and latest; a release whose version isn't VERSION fails.
+# - The four apps' v<version> releases (up to 0.4.0) pushed it with the suite version too. App
+#   releases since (<app>-<version>, scripts/release.sh) and any other release (a pinned backup like
+#   mpv-final-<date>) skip it, so the image changes only when Kaku does.
 # - Run by hand (Actions ▸ Kaku image) to push the current commit as edge.
 # - A pull request that touches Kaku only builds it, to catch a broken Dockerfile.
 name: Kaku image
@@ -15,6 +17,7 @@ on:
     paths:
       - Server/kaku/**
       - .github/workflows/kaku-image.yml
+      - .github/scripts/kaku-image-tags*.sh
 
 permissions:
   contents: read
@@ -26,7 +29,10 @@ concurrency:
 
 jobs:
   image:
-    if: github.event_name != 'release' || startsWith(github.event.release.tag_name, 'v')
+    if: >-
+      github.event_name != 'release'
+      || startsWith(github.event.release.tag_name, 'kaku-')
+      || startsWith(github.event.release.tag_name, 'v')
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -37,17 +43,13 @@ jobs:
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h /
 
+      - if: github.event_name == 'pull_request'
+        name: Tag script test
+        run: .github/scripts/kaku-image-tags-test.sh
+
       - name: Tags
         id: tags
-        run: |
-          image="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/amatsubame-kaku"
-          kaku=$(sed -n "s/^VERSION = '\(.*\)'/\1/p" Server/kaku/kaku/__init__.py)
-          case "$GITHUB_EVENT_NAME" in
-            release) tags="$image:${GITHUB_REF_NAME#v},$image:kaku-$kaku,$image:latest" ;;
-            *) tags="$image:edge" ;;
-          esac
-          echo "tags=$tags" >> "$GITHUB_OUTPUT"
-          echo "kaku=$kaku" >> "$GITHUB_OUTPUT"
+        run: .github/scripts/kaku-image-tags.sh "$GITHUB_EVENT_NAME" "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY_OWNER" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v3
 
