@@ -17,9 +17,8 @@
 #
 # All the apps get one build number, the upload time (YYYYMMDDHHMM, UTC): it only ever goes up.
 # As each app's upload goes through, the tag <app>-build-<number> (miru-build-202612231400) is pushed
-# on the commit, so a release can find what that app's build came from; the first one also pushes
-# build-<number>, which scripts/release.sh reads while it releases the four apps together
-# (scripts/build-tags.sh).
+# on the commit, so scripts/release.sh <App> <number> can find what that app's build came from; the
+# first one also pushes build-<number>, which marks the build (scripts/build-tags.sh).
 #
 # Needs, besides a clean checkout:
 # - Config/Signing.local.xcconfig with DEVELOPMENT_TEAM (a paid team) and AMATSUBAME_APP_GROUP = YES. The

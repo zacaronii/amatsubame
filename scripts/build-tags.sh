@@ -6,8 +6,8 @@
 #   tag_app_build <App> <build> <commit>    tags <commit> <app>-build-<build> and pushes it to origin,
 #                                           with build-<build> the first time for this build
 #
-# build-<build> is the one tag per build that scripts/release.sh still reads while it releases all
-# four apps together; the app tags are for releasing one app at a time.
+# scripts/release.sh <App> <build> reads the app's tag (scripts/release-lib.sh); build-<build> marks
+# the build, and is all that builds from before the app tags have.
 
 app_build_tag() { printf '%s-build-%s' "$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')" "$2"; }
 

@@ -45,7 +45,9 @@ SKIP = ["docs/", "site/", "Server/", "Design/", ".github/", "README.md", "CLAUDE
 NOT_BUILD_SCRIPTS = ["scripts/release.sh", "scripts/upload-dev.sh", "scripts/app-version.sh", "scripts/asc-key.sh",
                      "scripts/homebrew-casks.sh", "scripts/mac-developer-id.sh", "scripts/update-hoshidicts.sh",
                      "scripts/check-privacy-manifests.sh", "scripts/readme-gif.py", "scripts/readme-screenshots.sh",
-                     "scripts/analyze-page-turns.swift", "scripts/tests/homebrew-casks-test.sh"]
+                     "scripts/analyze-page-turns.swift", "scripts/tests/homebrew-casks-test.sh",
+                     "scripts/build-tags.sh", "scripts/tests/build-tags-test.sh", "scripts/release-lib.sh",
+                     "scripts/tests/release-lib-test.sh", "scripts/release-status.sh"]
 
 
 class Repo:
