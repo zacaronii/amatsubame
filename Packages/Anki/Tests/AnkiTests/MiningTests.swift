@@ -187,7 +187,7 @@ import Testing
         let id = try await AnkiConnectClient(baseURL: base, http: HTTPClient(transport: stub)).addNote(note)
         #expect(id == 1700000000001)
 
-        let body = try stub.requests[0].jsonBody()
+        let body = try #require(stub.requests.first).jsonBody()
         #expect(body["action"] as? String == "addNote")
         let sent = try #require((body["params"] as? [String: Any])?["note"] as? [String: Any])
         #expect(Set(sent.keys) == ["deckName", "modelName", "fields", "tags", "options"])
@@ -198,7 +198,7 @@ import Testing
         let proxy = StubTransport { _ in (200, Data(#"{"result":null,"error":null}"#.utf8)) }
         let stored = try await AnkiConnectClient(baseURL: base, http: HTTPClient(transport: proxy)).storeMediaFile(Data("hi".utf8), filename: "a.jpg")
         #expect(stored == "a.jpg")
-        #expect(try proxy.requests[0].jsonBody()["params"] as? NSDictionary == ["filename": "a.jpg", "data": "aGk="] as NSDictionary)
+        #expect(try #require(proxy.requests.first).jsonBody()["params"] as? NSDictionary == ["filename": "a.jpg", "data": "aGk="] as NSDictionary)
         let renaming = StubTransport { _ in (200, Data(#"{"result":"a-1.jpg","error":null}"#.utf8)) }
         #expect(try await AnkiConnectClient(baseURL: base, http: HTTPClient(transport: renaming)).storeMediaFile(Data(), filename: "a.jpg") == "a-1.jpg")
     }
@@ -227,7 +227,7 @@ import Testing
         let ids = try await client.findNotes("note:Lapis")
         let notes = try await client.notesInfo(ids)
         #expect(notes.map { $0.fields["Expression"]?.value } == ["必死", "平和"])
-        #expect(try stub.requests[0].jsonBody()["params"] as? NSDictionary == ["modelName": "Lapis"] as NSDictionary)
+        #expect(try #require(stub.requests.first).jsonBody()["params"] as? NSDictionary == ["modelName": "Lapis"] as NSDictionary)
     }
 }
 
@@ -497,7 +497,7 @@ import Testing
         try await waitUntil { await scheduler.lastOutcome != nil }
         try await Task.sleep(for: .milliseconds(250))
         #expect(stub.requests.count == 1)
-        #expect(try stub.requests[0].jsonBody() as NSDictionary == ["action": "sync", "version": 6] as NSDictionary)
+        #expect(try #require(stub.requests.first).jsonBody() as NSDictionary == ["action": "sync", "version": 6] as NSDictionary)
         if case .synced = await scheduler.lastOutcome {} else { Issue.record("expected a sync") }
     }
 
