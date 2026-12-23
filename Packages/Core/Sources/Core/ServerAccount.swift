@@ -75,7 +75,9 @@ public struct AccountStore: Sendable {
     /// `answeredOther`: "Another Server" was the answer (nil: as it was).
     public func save(_ account: ServerAccount, installId: String?, answeredOther: Bool? = nil) throws {
         try database(for: account.kind).writer.write { db in
+            let before = try KikuHiddenLibraries.before(account, db)
             try account.save(db)
+            try KikuHiddenLibraries.follow(account, from: before, db)
             if account.kind != .anki, !account.isDemo {
                 try AccountIdentity.note(account, installId: installId, answeredOther: answeredOther, db)
             }

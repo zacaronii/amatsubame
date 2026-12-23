@@ -10,7 +10,7 @@ public protocol SyncedCollection: Sendable {
     var name: String { get }
     func records(_ db: Database) throws -> [String: Data]
     func apply(id: String, value: Data?, _ db: Database) throws
-    /// A record that says nothing yet (every value empty): not an edit before the first sync.
+    /// A record that says nothing yet (every value empty): not an edit while it was never synced.
     func isBlank(_ value: Data) -> Bool
     /// Whether this device could hold the record now: false for a record of another server
     /// (or of a server this device is signed out of), whose absence here isn't a deletion.
@@ -102,9 +102,9 @@ public struct RecordSync: Sendable {
         try database.writer.write { db in
             let current = try collection.records(db)
             let known = try SyncRecord.filter(Column("collection") == collection.name).fetchAll(db)
-            // Before the first sync, a blank record (an address never set) isn't an edit: stamped
-            // now, it would clear what another device set. Once synced, clearing one is.
-            let first = known.isEmpty
+            // A blank record never synced (an address never set, Kiku's hidden libraries on a
+            // server new to this device) isn't an edit: stamped now, it would clear what another
+            // device set. Once synced, clearing one is.
             var stamp = try Self.stamp(db, now: now())
             func next() -> Int64 { defer { stamp += 1 }; return stamp }
             var seen = Set<String>()
@@ -126,7 +126,7 @@ public struct RecordSync: Sendable {
                     try SyncRecord(collection: collection.name, id: record.id, value: nil, editedAt: next(), deleted: true, device: device).save(db)
                 }
             }
-            for (id, value) in current where !seen.contains(id) && !(first && collection.isBlank(value)) {
+            for (id, value) in current where !seen.contains(id) && !collection.isBlank(value) {
                 try SyncRecord(collection: collection.name, id: id, value: value, editedAt: next(), deleted: false, device: device).save(db)
             }
         }
