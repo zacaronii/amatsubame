@@ -4,7 +4,9 @@ Each app has its own version in `project.yml` (`YOMU_VERSION`, `MIRU_VERSION`, `
 `HIKU_VERSION`; an app's watch app, widgets and extension take its version), 0.x while in beta: the
 middle number goes up for features, the last one for fix-only releases. For now they move together:
 `scripts/release.sh` releases all four at one version. They also share one build number,
-the upload time, which only goes up.
+the upload time, which only goes up. Release with a `scripts/release.sh` that knows the per-app
+versions: one from before them finds no version in the new `project.yml` and skips the version PR
+without saying so. Don't release from a `main` checkout while `main` still has the old script.
 
 - `scripts/upload-dev.sh` builds the current commit (normally `dev`) and tags it `build-<number>`.
   The iPhone and iPad apps go to the TestFlight **Dev** group. The Mac apps don't go to TestFlight:

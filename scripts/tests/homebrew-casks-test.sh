@@ -4,6 +4,9 @@
 # (no shared $version: upload-dev.sh sets none), and check_casks stops on a cask Ruby can't read.
 #
 #   scripts/tests/homebrew-casks-test.sh
+#
+# With Homebrew installed, check_casks also runs `brew style`, which rejects these made-up casks;
+# to test the rest, leave brew off PATH: PATH=/usr/bin:/bin scripts/tests/homebrew-casks-test.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 fail() { echo "error: $*" >&2; exit 1; }
