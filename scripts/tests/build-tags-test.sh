@@ -1,7 +1,7 @@
 #!/bin/bash
 # Tests scripts/build-tags.sh offline, in a throwaway repository with a bare "origin": each app
-# uploaded gets its own <app>-build-<number> tag on the commit, the build-<number> tag that
-# release.sh still reads is made once per build, and both reach origin.
+# uploaded gets its own <app>-build-<number> tag on the commit, the build-<number> tag that marks
+# the build is made once per build, and both reach origin.
 #
 #   scripts/tests/build-tags-test.sh
 set -euo pipefail
