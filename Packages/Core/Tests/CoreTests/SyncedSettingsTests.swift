@@ -307,6 +307,34 @@ import Testing
         #expect(try offset(b) == 1.5)
     }
 
+    /// Picking on b the file a already timed, after a's record came (and couldn't be taken without
+    /// the file), takes a's fix rather than sending 0 over it; set back to 0 later, it's an edit.
+    @Test func pickingTheFileAnotherDeviceTimedTakesItsFix() throws {
+        let collections: [any SyncedCollection] = [SubtitleTimingCollection()]
+        let a = device("aaaa", "miru", collections), b = device("bbbb", "miru", collections)
+        for d in [a, b] { try server(d, "jellyfin", "https://j.example") }
+        func subtitle(_ d: SyncedSettingsTests.Device, offset: Double) throws {
+            try d.database.writer.write { db in
+                try LocalSubtitle(itemId: "ep-1", source: "jimaku", fileName: "ep1.srt", format: "srt", data: Data("1".utf8), offset: offset, savedAt: start).save(db)
+            }
+        }
+        func offset(_ d: SyncedSettingsTests.Device) throws -> Double? {
+            try d.database.reader.read { try Double.fetchOne($0, sql: "SELECT offset FROM localSubtitle WHERE itemId = 'ep-1'") }
+        }
+        try subtitle(a, offset: 1.5)
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        try subtitle(b, offset: 0)
+        try b.sync(folder, at: start.addingTimeInterval(20))
+        try a.sync(folder, at: start.addingTimeInterval(30))
+        #expect(try offset(b) == 1.5, "b takes a's fix for the same file")
+        #expect(try offset(a) == 1.5, "a keeps it")
+        try b.database.writer.write { try $0.execute(sql: "UPDATE localSubtitle SET offset = 0") }
+        try b.sync(folder, at: start.addingTimeInterval(40))
+        try a.sync(folder, at: start.addingTimeInterval(50))
+        #expect(try offset(a) == 0, "set back to 0 on purpose, it goes out")
+    }
+
     /// An address never set on a new device doesn't clear the one set elsewhere; cleared on
     /// purpose later, it is cleared everywhere.
     @Test func kechimochiAddress() throws {
