@@ -4,8 +4,10 @@
     scripts/ci-affected.py --base <ref> [--head <ref>]   the files changed between them (git diff base...head)
     scripts/ci-affected.py --files <file>                 one path per line ("-" for stdin)
 
-Prints `apps=<JSON list>` and `packages=<JSON list>` (for $GITHUB_OUTPUT), and on stderr why each
-file counts. The pull-request checks (.github/workflows/ci.yml) use it, and release notes per app
+Prints `apps=<JSON list>`, `packages=<JSON list>` and `player_media=true|false` (for $GITHUB_OUTPUT),
+and on stderr why each file counts. `player_media` says whether Miru's player UI tests that need local
+media (scripts/make-test-media.sh) should run: when Miru's playback code, its UI tests, the Player
+package or its vendored speech detection changed, or whenever the fail-safe runs everything. The pull-request checks (.github/workflows/ci.yml) use it, and release notes per app
 use the same map (scripts/release.sh).
 
 The map is read from the repository each time, so nobody keeps it by hand:
@@ -39,6 +41,9 @@ EVERYTHING = [".github/workflows/ci.yml", "scripts/ci.sh", "scripts/ci-affected.
 # Nothing the apps are built from.
 SKIP = ["docs/", "site/", "Server/", "Design/", ".github/", "README.md", "CLAUDE.md", "CREDITS.md",
         "THIRD_PARTY_NOTICES.md", "LICENSE", ".gitignore"]
+# What Miru's media-dependent player UI tests cover (player_media).
+PLAYER_MEDIA = ["Miru/Playback/", "Miru/Lines/", "MiruUITests/", "Packages/Player/", "Vendor/libfvad/",
+                "scripts/make-test-media.sh"]
 # Scripts known not to take part in building or testing the apps: releases, uploads, tooling run by
 # hand. Any other script counts as part of the build (a helper ci.sh or a build phase might call).
 # (Scripts that tests name, such as make-test-media.sh, fetch-ocr-models.sh and the parity ones, aren't here.)
@@ -144,12 +149,27 @@ def under(path: str, prefixes: list[str]) -> bool:
 
 
 def affected(repo: Repo, files: list[str]) -> tuple[set[str], set[str], list[str]]:
+    apps, packages, reasons, _ = affected_all(repo, files)
+    return apps, packages, reasons
+
+
+def player_media(repo: Repo, files: list[str]) -> bool:
+    """Whether the media-dependent player UI tests should run: a player path changed, or the
+    fail-safe ran everything."""
+    return any(under(path.strip(), PLAYER_MEDIA) for path in files if path.strip()) or affected_all(repo, files)[3]
+
+
+def affected_all(repo: Repo, files: list[str]) -> tuple[set[str], set[str], list[str], bool]:
+    """affected(), plus whether the fail-safe ran everything."""
     apps: set[str] = set()
     packages: set[str] = set()
     reasons: list[str] = []
     all_packages = {name for name, info in repo.packages.items()}
+    fail_safe = False
 
     def everything(path: str, why: str):
+        nonlocal fail_safe
+        fail_safe = True
         apps.update(APPS)
         packages.update(all_packages)
         reasons.append(f"{path}: {why} → every app and package")
@@ -207,7 +227,7 @@ def affected(repo: Repo, files: list[str]) -> tuple[set[str], set[str], list[str
             everything(path, "a script not known to be outside the build")
             continue
         everything(path, "not in the map")
-    return apps, packages, reasons
+    return apps, packages, reasons, fail_safe
 
 
 def main() -> int:
@@ -235,6 +255,7 @@ def main() -> int:
     tested = sorted(p for p in packages if Repo(root).packages[p]["tests"])
     print("apps=" + json.dumps([a for a in APPS if a in apps]))
     print("packages=" + json.dumps(tested))
+    print("player_media=" + ("true" if files == ["(everything)"] or player_media(Repo(root), files) else "false"))
     return 0
 
 

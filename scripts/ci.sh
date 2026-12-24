@@ -14,6 +14,8 @@
 # build.noindex/ci-spm (the app's package checkouts, kept too) and build.noindex/ci-packages/<Package>
 # (each package's own build).
 # CI_SIMULATOR picks the simulator for `test` (default: iPhone 17 on the newest iOS).
+# CI_PLAYER_MEDIA=<folder> (scripts/make-test-media.sh's output) runs Miru's player UI tests that need
+# local media too; set it when scripts/ci-affected.py says player_media=true.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -96,7 +98,15 @@ case "$step" in
     log="build.noindex/ci-results/$app.log"
     mkdir -p build.noindex/ci-results
     status=0
-    TEST_RUNNER_UITEST_OFFLINE=1 xcodebuild test -scheme "$app" \
+    media=()
+    if [ "$app" = Miru ] && [ -n "${CI_PLAYER_MEDIA:-}" ]; then
+      [ -f "$CI_PLAYER_MEDIA/video.mp4" ] && [ -f "$CI_PLAYER_MEDIA/chapters.mp4" ] && [ -f "$CI_PLAYER_MEDIA/english.srt" ] \
+        || { echo "CI_PLAYER_MEDIA=$CI_PLAYER_MEDIA has no video.mp4, chapters.mp4 and english.srt (scripts/make-test-media.sh)" >&2; exit 2; }
+      media=(TEST_RUNNER_UITEST_PLAYER_VIDEO="$CI_PLAYER_MEDIA/video.mp4" TEST_RUNNER_UITEST_PLAYER_AUDIO_VIDEO="$CI_PLAYER_MEDIA/video.mp4"
+             TEST_RUNNER_UITEST_PLAYER_CHAPTERS_VIDEO="$CI_PLAYER_MEDIA/chapters.mp4" TEST_RUNNER_UITEST_PLAYER_ENGLISH_FILE="$CI_PLAYER_MEDIA/english.srt")
+      echo "Miru's player UI tests use the media in $CI_PLAYER_MEDIA"
+    fi
+    env ${media[@]+"${media[@]}"} TEST_RUNNER_UITEST_OFFLINE=1 xcodebuild test -scheme "$app" \
       -destination "platform=iOS Simulator,name=$simulator,OS=latest" \
       -retry-tests-on-failure -test-iterations 2 \
       -resultBundlePath "$results" "${skip[@]}" "${common[@]}" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=- \
