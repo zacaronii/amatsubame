@@ -80,6 +80,28 @@ blocks_app() {
   grep -qx "$1" <<<"$named"
 }
 
+# Miru's player UI tests that need local media (scripts/make-test-media.sh): the media variables for
+# the folder <dir>, one per line, or an error naming what's missing. Miru's release check always runs
+# them, since the pull-request checks skip them when only shared code (Core, which PlayerKit uses) changed.
+player_media_env() {
+  local dir=$1 file
+  for file in video.mp4 chapters.mp4 english.srt; do
+    [ -f "$dir/$file" ] || { echo "no $file in $dir: run scripts/make-test-media.sh (or set CI_PLAYER_MEDIA)" >&2; return 1; }
+  done
+  printf '%s\n' "TEST_RUNNER_UITEST_PLAYER_VIDEO=$dir/video.mp4" "TEST_RUNNER_UITEST_PLAYER_AUDIO_VIDEO=$dir/video.mp4" \
+    "TEST_RUNNER_UITEST_PLAYER_CHAPTERS_VIDEO=$dir/chapters.mp4" "TEST_RUNNER_UITEST_PLAYER_ENGLISH_FILE=$dir/english.srt"
+}
+
+# Those tests in the tree <tree>: -only-testing:MiruUITests/<Class> for each test file that reads one of
+# the variables, one per line. Fails when none does (the tests moved: update this).
+player_media_tests() {
+  local found
+  found=$(grep -lE 'UITEST_PLAYER_(VIDEO|AUDIO_VIDEO|CHAPTERS_VIDEO|ENGLISH_FILE)"' "$1"/MiruUITests/*.swift 2>/dev/null |
+    sed -E 's|.*/([^/]+)\.swift$|-only-testing:MiruUITests/\1|' | LC_ALL=C sort)
+  [ -n "$found" ] || { echo "no Miru UI test in $1 reads the player media variables" >&2; return 1; }
+  printf '%s\n' "$found"
+}
+
 # The groups and left-out labels of .github/release.yml (the test checks they still match).
 release_notes() {
   awk -F '\t' '

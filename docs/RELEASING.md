@@ -74,7 +74,7 @@ The checklist (the script checks the first, second, fourth and fifth, and asks a
 the last is a script of its own):
 
 - All four apps build for iOS and macOS.
-- The tests pass: the packages, the apps' unit tests and Kaku's.
+- The tests pass: the packages, the apps' unit tests and Kaku's. A Miru release also runs Miru's player UI tests that need local media (the pull-request checks run them only when the player changes): it stops at once unless `build.noindex/test-media` (from `scripts/make-test-media.sh`) or `CI_PLAYER_MEDIA=<folder>` has them.
 - Every pull request since the last release was checked by hand.
 - No open issue labelled "blocks release" is the app's: its title names the app, `All apps`, or no app (a blocker naming other apps stops only theirs).
 - The version fits: the middle number for a release with features, the last for fixes only.

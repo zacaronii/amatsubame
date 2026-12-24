@@ -114,6 +114,18 @@ class FakeRepo(unittest.TestCase):
                                      "scripts/build-tags.sh", "scripts/tests/release-lib-test.sh",
                                      "scripts/tests/build-tags-test.sh"), ([], []))
 
+    def test_player_media_runs_only_for_the_player_or_when_everything_runs(self):
+        for path in ["Miru/Playback/PlayerView.swift", "Miru/Lines/LinesView.swift", "MiruUITests/PlayerOptionsUITests.swift",
+                     "Miru/PlayerRootView.swift", "Miru/PlayerEnvironment.swift", "Miru/PlayerMain.swift",
+                     "Packages/Player/Sources/PlayerKit/A.swift", "Vendor/libfvad/src/fvad.c", "scripts/make-test-media.sh"]:
+            self.assertTrue(ci.player_media(self.repo, [path]), path)
+        for path in ["Miru/Settings/SettingsView.swift", "Miru/Watch/WatchView.swift", "Packages/Core/Sources/A.swift",
+                     "Yomu/View.swift", "docs/miru.md", "scripts/upload-dev.sh"]:
+            self.assertFalse(ci.player_media(self.repo, [path]), path)
+        # The fail-safe (the checks themselves, an unknown script, a path not in the map) runs them too.
+        for path in [".github/workflows/ci.yml", "scripts/new-helper.sh", "somewhere/new.txt"]:
+            self.assertTrue(ci.player_media(self.repo, [path]), path)
+
     def test_a_script_not_known_to_be_outside_the_build_runs_everything(self):
         self.assertEqual(self.run_on("scripts/new-helper.sh"), (sorted(ci.APPS), ["Core", "Lonely", "Odd", "Reader"]))
 
