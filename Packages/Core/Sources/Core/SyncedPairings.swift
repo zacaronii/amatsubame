@@ -100,6 +100,15 @@ public struct SubtitleTimingCollection: SyncedCollection {
         (try? JSONDecoder().decode(Value.self, from: value))?.offset == 0
     }
 
+    /// Another file picked (at offset 0) in place of the one last synced isn't an edit either: the
+    /// record last synced may be another device's for a file this device didn't have, and its
+    /// fix for the new file is taken rather than replaced by 0.
+    public func isEdit(_ value: Data, over old: Data) -> Bool {
+        guard let new = try? JSONDecoder().decode(Value.self, from: value),
+              let old = try? JSONDecoder().decode(Value.self, from: old) else { return true }
+        return !(new.offset == 0 && (new.fileName != old.fileName || new.source != old.source))
+    }
+
     public func apply(id: String, value: Data?, _ db: Database) throws {
         guard let itemId = try SyncServerKey.key(id, .jellyfin, db), let value,
               let new = try? JSONDecoder().decode(Value.self, from: value) else { return }

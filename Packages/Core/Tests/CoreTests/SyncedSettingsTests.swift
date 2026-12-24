@@ -335,6 +335,36 @@ import Testing
         #expect(try offset(a) == 0, "set back to 0 on purpose, it goes out")
     }
 
+    /// b had another file for the episode when a's timing came (remembered with b's file); picking
+    /// a's file later, at offset 0, takes a's fix rather than sending 0 over it.
+    @Test func pickingTheTimedFileOverAnotherOneTakesItsFix() throws {
+        let collections: [any SyncedCollection] = [SubtitleTimingCollection()]
+        let a = device("aaaa", "miru", collections), b = device("bbbb", "miru", collections)
+        for d in [a, b] { try server(d, "jellyfin", "https://j.example") }
+        func subtitle(_ d: SyncedSettingsTests.Device, file: String, offset: Double) throws {
+            try d.database.writer.write { db in
+                try LocalSubtitle(itemId: "ep-1", source: "jimaku", fileName: file, format: "srt", data: Data("1".utf8), offset: offset, savedAt: start).save(db)
+            }
+        }
+        func offset(_ d: SyncedSettingsTests.Device) throws -> Double? {
+            try d.database.reader.read { try Double.fetchOne($0, sql: "SELECT offset FROM localSubtitle WHERE itemId = 'ep-1'") }
+        }
+        try subtitle(a, file: "ep1.srt", offset: 1.5)
+        try a.sync(folder, at: start)
+        try subtitle(b, file: "other.srt", offset: 0)
+        try b.sync(folder, at: start.addingTimeInterval(10))
+        try subtitle(b, file: "ep1.srt", offset: 0)
+        try b.sync(folder, at: start.addingTimeInterval(20))
+        try a.sync(folder, at: start.addingTimeInterval(30))
+        #expect(try offset(b) == 1.5, "b takes a's fix for the file it picked")
+        #expect(try offset(a) == 1.5, "a keeps it")
+        // A fix b sets for that file afterwards is an edit like any other.
+        try b.database.writer.write { try $0.execute(sql: "UPDATE localSubtitle SET offset = 2") }
+        try b.sync(folder, at: start.addingTimeInterval(40))
+        try a.sync(folder, at: start.addingTimeInterval(50))
+        #expect(try offset(a) == 2)
+    }
+
     /// An address never set on a new device doesn't clear the one set elsewhere; cleared on
     /// purpose later, it is cleared everywhere.
     @Test func kechimochiAddress() throws {
