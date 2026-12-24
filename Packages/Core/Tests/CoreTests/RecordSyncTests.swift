@@ -183,6 +183,53 @@ import Testing
     }
 
     /// Another app's files (Miru's, Kiku's) are never read into this one.
+    /// Levels a build knows: a newer build's level is left alone (the record stays as it was
+    /// here), like a daily goal with a measure added later.
+    final class Known: @unchecked Sendable {
+        var levels: Set<String>
+        init(_ levels: Set<String>) { self.levels = levels }
+    }
+
+    struct Levels: SyncedCollection {
+        let name = "levels"
+        let known: Known
+        func records(_ db: Database) throws -> [String: Data] {
+            var result: [String: Data] = [:]
+            for row in try Row.fetchAll(db, sql: "SELECT id, text FROM testNote") { result[row["id"]] = Data(#"{"level":"\#(row["text"] as String)"}"#.utf8) }
+            return result
+        }
+        func apply(id: String, value: Data?, _ db: Database) throws {
+            guard let value else { return try db.execute(sql: "DELETE FROM testNote WHERE id = ?", arguments: [id]) }
+            guard let level = (try JSONSerialization.jsonObject(with: value) as? [String: String])?["level"], known.levels.contains(level) else { return }
+            try db.execute(sql: "INSERT OR REPLACE INTO testNote (id, text) VALUES (?, ?)", arguments: [id, level])
+        }
+    }
+
+    /// A record an older build couldn't read, over a record it had, is taken once an update
+    /// can read it: it isn't remembered as applied under the newer device's stamp.
+    @Test func aRecordAnOlderBuildCouldntReadIsTakenAfterItsUpdate() throws {
+        let start = Date(timeIntervalSince1970: 1_795_651_200)
+        let old = Known(["low", "high"]), new = Known(["low", "high", "ultra"])
+        let a = try Device("aaaa", at: start), z = try Device("zzzz", at: start)
+        func sync(_ d: Device, _ known: Known, at date: Date) throws -> Bool {
+            d.clock.now = date
+            return try RecordSync(database: d.database, app: "yomu", collections: [Levels(known: known)], now: { [clock = d.clock] in clock.now })
+                .sync(root: folder, device: d.id)
+        }
+        try a.set("music", "low")
+        try sync(a, old, at: start)
+        try sync(z, new, at: start.addingTimeInterval(10))
+        try z.set("music", "ultra")
+        try sync(z, new, at: start.addingTimeInterval(20))
+        try sync(a, old, at: start.addingTimeInterval(30))
+        #expect(try a.notes()["music"] == "low", "an older build leaves it as it was")
+        #expect(try !sync(a, old, at: start.addingTimeInterval(40)), "and finds nothing new on the next pass")
+        #expect(try a.notes()["music"] == "low")
+        #expect(try sync(a, new, at: start.addingTimeInterval(86_400)), "updated, it takes the record")
+        #expect(try a.notes()["music"] == "ultra")
+        #expect(try !sync(a, new, at: start.addingTimeInterval(86_460)), "once")
+    }
+
     @Test func otherAppsFilesAreIgnored() throws {
         let a = try Device("aaaa", at: start)
         let notes = folder.appending(path: "notes")

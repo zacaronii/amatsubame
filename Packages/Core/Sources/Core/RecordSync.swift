@@ -167,7 +167,7 @@ public struct RecordSync: Sendable {
     /// The edit time for a new edit: now, or just after the newest edit seen if that's later
     /// (another device's clock ahead of this one's).
     static func stamp(_ db: Database, now: Date) throws -> Int64 {
-        let newest = try Int64.fetchOne(db, sql: "SELECT MAX(editedAt) FROM syncRecord") ?? 0
+        let newest = try Int64.fetchOne(db, sql: "SELECT MAX(ABS(editedAt)) FROM syncRecord") ?? 0
         return max(Int64(now.timeIntervalSince1970 * 1000), newest + 1)
     }
 
@@ -216,15 +216,28 @@ public struct RecordSync: Sendable {
                                               editedAt: record.editedAt, deleted: record.deleted, device: file.device)
                     let here = try SyncRecord.fetchOne(db, key: ["collection": collection.name, "id": record.id])
                     guard here.map({ Self.isNewer(incoming, than: $0) }) ?? true else { continue }
-                    try collection.apply(id: record.id, value: record.deleted ? nil : incoming.value, db)
-                    // Kept as the collection now writes it, so the next look for local edits finds none.
-                    var kept = incoming
-                    if !record.deleted {
-                        // A record this device doesn't take (a series of another server) is left
-                        // out: remembered, it would read as deleted here and go out as a deletion.
-                        guard let value = try collection.records(db)[record.id] else { continue }
-                        kept.value = value
+                    var kept: SyncRecord?
+                    try db.inSavepoint {
+                        try collection.apply(id: record.id, value: record.deleted ? nil : incoming.value, db)
+                        // Kept as the collection now writes it, so the next look for local edits finds none.
+                        var keep = incoming
+                        if !record.deleted {
+                            // A record this device doesn't take (a series of another server) is left
+                            // out: remembered, it would read as deleted here and go out as a deletion.
+                            guard let value = try collection.records(db)[record.id] else { return .commit }
+                            keep.value = value
+                            // Only partly taken (a column or a value from a newer build): remembered
+                            // as partly applied, so the record is taken again after an update. Taken
+                            // again with nothing more to take, nothing changed.
+                            if let sent = incoming.value, !Self.covers(value, sent) {
+                                keep.editedAt = -incoming.editedAt
+                                if here == keep { return .rollback }
+                            }
+                        }
+                        kept = keep
+                        return .commit
                     }
+                    guard let kept else { continue }
                     try kept.save(db)
                     applied = true
                 }
@@ -236,8 +249,23 @@ public struct RecordSync: Sendable {
         }
     }
 
+    /// A record remembered as partly applied (`editedAt` negated: a newer build's record this one
+    /// couldn't take whole) loses to that same record too, so it's taken again after an update.
     static func isNewer(_ a: SyncRecord, than b: SyncRecord) -> Bool {
-        a.editedAt != b.editedAt ? a.editedAt > b.editedAt : a.device > b.device
+        if b.editedAt < 0 {
+            let stamp = -b.editedAt
+            return a.editedAt != stamp ? a.editedAt > stamp : a.device >= b.device
+        }
+        return a.editedAt != b.editedAt ? a.editedAt > b.editedAt : a.device > b.device
+    }
+
+    /// Whether `taken` (the record as this device now writes it) holds everything `sent` said:
+    /// every key of a JSON object with the same value, or the same bytes otherwise.
+    static func covers(_ taken: Data, _ sent: Data) -> Bool {
+        guard taken != sent else { return true }
+        guard let taken = try? JSONSerialization.jsonObject(with: taken) as? [String: Any],
+              let sent = try? JSONSerialization.jsonObject(with: sent) as? [String: Any] else { return false }
+        return sent.allSatisfy { key, value in taken[key].map { NSDictionary(dictionary: [key: $0]).isEqual(to: [key: value]) } ?? false }
     }
 
     /// Writes this device's file: the records whose newest edit was made here (another

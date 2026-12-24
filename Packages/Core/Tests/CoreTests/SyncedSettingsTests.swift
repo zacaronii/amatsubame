@@ -500,6 +500,40 @@ import Testing
         #expect(try b.database.reader.read { try String.fetchOne($0, sql: "SELECT theme FROM testSetting") } == "dark")
     }
 
+    /// A row from a newer build, with a column this build doesn't have yet, is applied again
+    /// once an update adds the column: the newer device's value lands, and a later edit here
+    /// doesn't send the column's default back over it. Until then, passes change nothing.
+    @Test func aRowAnOlderBuildOnlyPartlyTookIsTakenAgainAfterItsUpdate() throws {
+        let table = TableCollection(name: "testSettings", table: "testSetting", keyColumn: "id")
+        let mac = device("aaaa", "kiku", [table]), phone = device("bbbb", "kiku", [table])
+        try mac.database.writer.write {
+            try $0.execute(sql: "CREATE TABLE testSetting (id INTEGER PRIMARY KEY, speed INTEGER NOT NULL DEFAULT 1, theme TEXT NOT NULL DEFAULT 'plain')")
+            try $0.execute(sql: "INSERT INTO testSetting (id) VALUES (1)")
+        }
+        try phone.database.writer.write {
+            try $0.execute(sql: "CREATE TABLE testSetting (id INTEGER PRIMARY KEY, speed INTEGER NOT NULL DEFAULT 1)")
+            try $0.execute(sql: "INSERT INTO testSetting (id) VALUES (1)")
+        }
+        try mac.sync(folder, at: start)
+        try phone.sync(folder, at: start.addingTimeInterval(10))
+        // The newer build on the Mac sets its new column; the phone, still older, takes the row.
+        try mac.database.writer.write { try $0.execute(sql: "UPDATE testSetting SET theme = 'dark'") }
+        try mac.sync(folder, at: start.addingTimeInterval(20))
+        try phone.sync(folder, at: start.addingTimeInterval(30))
+        #expect(try !phone.sync(folder, at: start.addingTimeInterval(40)), "nothing more to take while it can't")
+        // The phone updates: the column is added at its default, and the next pass takes the Mac's value.
+        try phone.database.writer.write { try $0.execute(sql: "ALTER TABLE testSetting ADD COLUMN theme TEXT NOT NULL DEFAULT 'plain'") }
+        try phone.sync(folder, at: start.addingTimeInterval(86_400))
+        let theme = { (d: SyncedSettingsTests.Device) in try d.database.reader.read { try String.fetchOne($0, sql: "SELECT theme FROM testSetting") } }
+        #expect(try theme(phone) == "dark", "the phone takes the Mac's value once it has the column")
+        // A later edit on the phone sends the whole row, with the Mac's value, not the default.
+        try phone.database.writer.write { try $0.execute(sql: "UPDATE testSetting SET speed = 2") }
+        try phone.sync(folder, at: start.addingTimeInterval(86_500))
+        try mac.sync(folder, at: start.addingTimeInterval(86_510))
+        #expect(try theme(mac) == "dark", "the Mac keeps its value")
+        #expect(try mac.database.reader.read { try Int.fetchOne($0, sql: "SELECT speed FROM testSetting") } == 2)
+    }
+
     /// A first value in an empty column is an edit, not an added column: an empty column is
     /// remembered as null, so the key was there already.
     @Test func aFirstValueInAnEmptyColumnIsAnEdit() throws {
