@@ -106,4 +106,19 @@ blocks_app Kiku "Bug: All apps – data loss" || fail "blocks_app: an All apps b
 blocks_app Kiku "Something is broken" || fail "blocks_app: a blocker naming no app didn't stop Kiku"
 blocks_app Kiku "Bug: Kaku – transcripts" && fail "blocks_app: a Kaku-only blocker stopped Kiku"
 
+# player_media_env: all three files, or an error; player_media_tests: the classes reading the variables.
+media="$work/media"; mkdir -p "$media"; touch "$media/video.mp4" "$media/chapters.mp4"
+player_media_env "$media" >/dev/null 2>&1 && fail "player_media_env passed without english.srt"
+touch "$media/english.srt"
+[ "$(player_media_env "$media" | wc -l | tr -d ' ')" = 4 ] || fail "player_media_env didn't give the four variables"
+player_media_env "$media" | grep -qx "TEST_RUNNER_UITEST_PLAYER_ENGLISH_FILE=$media/english.srt" ||
+  fail "player_media_env: wrong English file"
+fake="$work/tree"; mkdir -p "$fake/MiruUITests"
+echo 'let v = environment["UITEST_PLAYER_VIDEO"]' > "$fake/MiruUITests/AUITests.swift"
+echo 'let v = environment["UITEST_KIKU"]' > "$fake/MiruUITests/BUITests.swift"
+[ "$(player_media_tests "$fake")" = "-only-testing:MiruUITests/AUITests" ] || fail "player_media_tests: $(player_media_tests "$fake")"
+player_media_tests "$work/repo" >/dev/null 2>&1 && fail "player_media_tests passed with no Miru UI tests"
+player_media_tests "$repo" | grep -qx -- "-only-testing:MiruUITests/PlayerOptionsUITests" ||
+  fail "player_media_tests left out PlayerOptionsUITests"
+
 echo "release-lib: all passed"

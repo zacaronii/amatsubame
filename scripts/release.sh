@@ -25,7 +25,9 @@
 # The checklist (README ▸ Releasing): on the build's commit, in a separate worktree,
 # - all four apps build for iOS and macOS,
 # - the package tests, the apps' unit tests (on an iPhone simulator; RELEASE_SIMULATOR=<udid> picks
-#   one, never the Amatsubame ones or an iPhone Duo) and Kaku's tests pass,
+#   one, never the Amatsubame ones or an iPhone Duo) and Kaku's tests pass, and for Miru its player UI
+#   tests that need local media (scripts/make-test-media.sh's folder, or CI_PLAYER_MEDIA=<folder>;
+#   the check stops at once if it's missing),
 # - no open issue labelled "blocks release" is the app's (its title names the app, all apps or none),
 # - the version fits what's in it: a release with features (PRs touching the app labelled idea or
 #   enhancement) moves the middle number (0.3.0), a fix-only one the last (0.2.1),
@@ -59,6 +61,16 @@ step() { echo "• $*"; }
 git fetch -q --tags origin main dev
 . scripts/build-tags.sh
 . scripts/release-lib.sh
+
+# Miru's player UI tests that need local media run in every Miru release check (the pull-request
+# checks skip them when only shared code changed): stop now, before anything else, if the media is missing.
+if [ "$app" = Miru ] && [ $mac_only = 0 ]; then
+  media_dir=${CI_PLAYER_MEDIA:-$root/build.noindex/test-media}
+  media_lines=$(player_media_env "$media_dir") || exit 1
+  media_env=()
+  while IFS= read -r line; do media_env+=("$line"); done <<<"$media_lines"
+fi
+
 commit=$(build_commit "$app" "$build")
 git merge-base --is-ancestor "$commit" origin/main \
   || fail "build $build (${commit:0:7}) isn't on main. Releases come from main: bring dev over first (README ▸ Branches)."
@@ -274,6 +286,19 @@ else
       echo "  ${checked}Tests: FAILED ($log)"; failures+=("${checked}Tests")
     fi
   done
+  if [ "$app" = Miru ]; then
+    # Signed ad hoc and offline, as in scripts/ci.sh; a failed test gets one more try there too.
+    log="$logs/test-MiruUITests-player-media.log"
+    only=()
+    while IFS= read -r line; do only+=("$line"); done < <(player_media_tests "$tree") || true
+    if [ ${#only[@]} -gt 0 ] && (cd "$tree" && env "${media_env[@]}" TEST_RUNNER_UITEST_OFFLINE=1 xcodebuild test \
+          -project Amatsubame.xcodeproj -scheme Miru -destination "id=$simulator" -derivedDataPath "$derived-tests" \
+          -retry-tests-on-failure -test-iterations 2 "${only[@]}" CODE_SIGNING_ALLOWED=YES CODE_SIGN_IDENTITY=-) >"$log" 2>&1; then
+      echo "  Miru's player media tests: ok"
+    else
+      echo "  Miru's player media tests: FAILED ($log)"; failures+=("Miru's player media tests")
+    fi
+  fi
 fi
 
 step "Kaku tests"

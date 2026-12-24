@@ -6,9 +6,10 @@
 
 Prints `apps=<JSON list>`, `packages=<JSON list>` and `player_media=true|false` (for $GITHUB_OUTPUT),
 and on stderr why each file counts. `player_media` says whether Miru's player UI tests that need local
-media (scripts/make-test-media.sh) should run: when Miru's playback code, its UI tests, the Player
-package or its vendored speech detection changed, or whenever the fail-safe runs everything. The pull-request checks (.github/workflows/ci.yml) use it, and release notes per app
-use the same map (scripts/release.sh).
+media (scripts/make-test-media.sh) should run: when Miru's playback code (with the player files at
+Miru's root), its UI tests, the Player package or its vendored speech detection changed, or whenever
+the fail-safe runs everything. The pull-request checks (.github/workflows/ci.yml) use it, and release
+notes per app use the same map (scripts/release.sh).
 
 The map is read from the repository each time, so nobody keeps it by hand:
 - each target's own folders (its `sources` and other `path:` entries in project.yml and the files it
@@ -42,7 +43,11 @@ EVERYTHING = [".github/workflows/ci.yml", "scripts/ci.sh", "scripts/ci-affected.
 SKIP = ["docs/", "site/", "Server/", "Design/", ".github/", "README.md", "CLAUDE.md", "CREDITS.md",
         "THIRD_PARTY_NOTICES.md", "LICENSE", ".gitignore"]
 # What Miru's media-dependent player UI tests cover (player_media).
-PLAYER_MEDIA = ["Miru/Playback/", "Miru/Lines/", "MiruUITests/", "Packages/Player/", "Vendor/libfvad/",
+# The player screen's own files at Miru's root count too: the tests open the player through them.
+# (Core, which PlayerKit uses, doesn't: it would run them on most changes. Miru's release check
+# always runs them instead: scripts/release.sh.)
+PLAYER_MEDIA = ["Miru/Playback/", "Miru/Lines/", "Miru/PlayerEnvironment.swift", "Miru/PlayerMain.swift",
+                "Miru/PlayerRootView.swift", "MiruUITests/", "Packages/Player/", "Vendor/libfvad/",
                 "scripts/make-test-media.sh"]
 # Scripts known not to take part in building or testing the apps: releases, uploads, tooling run by
 # hand. Any other script counts as part of the build (a helper ci.sh or a build phase might call).

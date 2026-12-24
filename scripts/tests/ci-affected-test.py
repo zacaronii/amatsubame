@@ -116,6 +116,7 @@ class FakeRepo(unittest.TestCase):
 
     def test_player_media_runs_only_for_the_player_or_when_everything_runs(self):
         for path in ["Miru/Playback/PlayerView.swift", "Miru/Lines/LinesView.swift", "MiruUITests/PlayerOptionsUITests.swift",
+                     "Miru/PlayerRootView.swift", "Miru/PlayerEnvironment.swift", "Miru/PlayerMain.swift",
                      "Packages/Player/Sources/PlayerKit/A.swift", "Vendor/libfvad/src/fvad.c", "scripts/make-test-media.sh"]:
             self.assertTrue(ci.player_media(self.repo, [path]), path)
         for path in ["Miru/Settings/SettingsView.swift", "Miru/Watch/WatchView.swift", "Packages/Core/Sources/A.swift",
