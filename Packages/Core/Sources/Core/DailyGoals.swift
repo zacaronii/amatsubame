@@ -12,17 +12,31 @@ public struct DailyGoal: Codable, Equatable, Sendable, FetchableRecord, MutableP
     public var measure: StatsSummary.Measure
     /// Characters, pages, or minutes for `time`; 0 is no goal.
     public var target: Int
-    /// The day it holds from (the start of that day).
+    /// The day it holds from (the start of that day, where it was set).
     public var since: Date
+    /// That day as written where it was set ("2026-11-23"): the same day wherever the device goes
+    /// later (`since` read in another time zone can fall on the day before or after). Nil on a goal
+    /// an older build added; `since` gives its day then.
+    public var day: String?
 
-    public init(kind: ActivitySession.Kind, measure: StatsSummary.Measure, target: Int, since: Date) {
+    public init(kind: ActivitySession.Kind, measure: StatsSummary.Measure, target: Int, since: Date, day: String? = nil) {
         self.kind = kind
         self.measure = measure
         self.target = target
         self.since = since
+        self.day = day
     }
 
     public var isOn: Bool { target > 0 }
+
+    /// The goal's day: `day`, or `since`'s day in `calendar` for a goal without one.
+    public func dayKey(_ calendar: Calendar) -> String { day ?? Self.dayKey(since, calendar) }
+
+    /// A date's day in `calendar`, as "2026-11-23".
+    public static func dayKey(_ date: Date, _ calendar: Calendar) -> String {
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
+        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+    }
 
     public mutating func didInsert(_ inserted: InsertionSuccess) { id = inserted.rowID }
 }
@@ -37,14 +51,15 @@ public struct DailyGoals: Equatable, Sendable {
     public let calendar: Calendar
 
     public init(history: [DailyGoal], calendar: Calendar = .current) {
-        self.history = history.sorted { $0.since < $1.since }
+        self.history = history.sorted { ($0.dayKey(calendar), $0.since) < ($1.dayKey(calendar), $1.since) }
         self.calendar = calendar
     }
 
-    /// The goal a day had (nil: none, or turned off).
+    /// The goal a day had (nil: none, or turned off). Days compare as written ("2026-11-23"), so a
+    /// goal keeps its day in another time zone.
     public func goal(on day: Date) -> DailyGoal? {
-        let start = calendar.startOfDay(for: day)
-        let goal = history.last { $0.since <= start }
+        let key = DailyGoal.dayKey(day, calendar)
+        let goal = history.last { $0.dayKey(calendar) <= key }
         return goal?.isOn == true ? goal : nil
     }
 
@@ -99,10 +114,10 @@ public struct DailyGoalStore: Sendable {
     /// Sets today's goal (and on): a change today replaces today's row, so the history keeps
     /// one goal a day. A target of 0 turns it off.
     public func set(kind: ActivitySession.Kind, measure: StatsSummary.Measure, target: Int, now: Date = .now, calendar: Calendar = .current) throws {
-        let today = calendar.startOfDay(for: now)
+        let today = calendar.startOfDay(for: now), key = DailyGoal.dayKey(now, calendar)
         try database.writer.write { db in
-            try DailyGoal.filter(Column("kind") == kind && Column("since") == today).deleteAll(db)
-            var goal = DailyGoal(kind: kind, measure: measure, target: max(target, 0), since: today)
+            try DailyGoal.filter(Column("kind") == kind && (Column("day") == key || (Column("day") == nil && Column("since") == today))).deleteAll(db)
+            var goal = DailyGoal(kind: kind, measure: measure, target: max(target, 0), since: today, day: key)
             try goal.insert(db)
         }
     }
@@ -123,7 +138,8 @@ public struct DailyGoalStore: Sendable {
 
 /// Daily goals with Sync with iCloud: one record per kind and day ("reading/2026-11-23"), so
 /// two devices' goals merge by day and each day keeps the goal it had. The days are calendar
-/// days where the goal was set. The once-a-day "reached" note stays per device.
+/// days where the goal was set (`DailyGoal.day`), whatever time zone the device is in later.
+/// The once-a-day "reached" note stays per device.
 public struct DailyGoalCollection: SyncedCollection {
     public let name = "dailyGoals"
     let calendar: Calendar
@@ -139,10 +155,7 @@ public struct DailyGoalCollection: SyncedCollection {
         var day: String
     }
 
-    func day(_ date: Date) -> String {
-        let parts = calendar.dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
-    }
+    func day(_ date: Date) -> String { DailyGoal.dayKey(date, calendar) }
 
     func date(_ day: String) -> Date? {
         let parts = day.split(separator: "-").compactMap { Int($0) }
@@ -155,7 +168,7 @@ public struct DailyGoalCollection: SyncedCollection {
         encoder.outputFormatting = .sortedKeys
         var result: [String: Data] = [:]
         for goal in try DailyGoal.order(Column("since"), Column("id")).fetchAll(db) {
-            let value = Value(kind: goal.kind, measure: goal.measure, target: goal.target, day: day(goal.since))
+            let value = Value(kind: goal.kind, measure: goal.measure, target: goal.target, day: goal.dayKey(calendar))
             result["\(goal.kind.rawValue)/\(value.day)"] = try encoder.encode(value)
         }
         return result
@@ -173,9 +186,10 @@ public struct DailyGoalCollection: SyncedCollection {
             guard let read = try? JSONDecoder().decode(Value.self, from: value), read.kind == kind else { return }
             decoded = read
         }
-        try DailyGoal.filter(Column("kind") == kind && Column("since") >= start && Column("since") < end).deleteAll(db)
+        try DailyGoal.filter(Column("kind") == kind && (Column("day") == parts[1]
+            || (Column("day") == nil && Column("since") >= start && Column("since") < end))).deleteAll(db)
         guard let decoded else { return }
-        var goal = DailyGoal(kind: kind, measure: decoded.measure, target: decoded.target, since: start)
+        var goal = DailyGoal(kind: kind, measure: decoded.measure, target: decoded.target, since: start, day: parts[1])
         try goal.insert(db)
     }
 }

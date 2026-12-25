@@ -42,6 +42,37 @@ import Testing
         }
     }
 
+    /// v81 gives each daily goal its day as written where it was set, from `since` in the
+    /// calendar of the update; a goal an older build adds afterwards (it doesn't know the column)
+    /// still reads, and still has its day from `since`.
+    @Test func dailyGoalsGetTheirDay() throws {
+        let queue = try DatabaseQueue()
+        try AppDatabase.migrator.migrate(queue, upTo: "v80_up_next_agreed")
+        let calendar = Calendar.current
+        let since = calendar.startOfDay(for: try #require(calendar.date(from: DateComponents(year: 2026, month: 11, day: 23, hour: 12))))
+        try queue.write { try $0.execute(sql: "INSERT INTO dailyGoal (kind, measure, target, since) VALUES ('reading', 'characters', 5000, ?)", arguments: [since]) }
+        try AppDatabase.migrator.migrate(queue)
+        #expect(try queue.read { try String.fetchOne($0, sql: "SELECT day FROM dailyGoal") } == "2026-11-23")
+
+        // An older build: its own record type, without the column.
+        struct OlderGoal: Codable, FetchableRecord, MutablePersistableRecord {
+            static let databaseTableName = "dailyGoal"
+            var id: Int64?
+            var kind: String
+            var measure: String
+            var target: Int
+            var since: Date
+        }
+        let next = try #require(calendar.date(byAdding: .day, value: 1, to: since))
+        try queue.write { db in
+            #expect(try OlderGoal.fetchAll(db).map(\.target) == [5000], "an older build reads the goals")
+            var goal = OlderGoal(kind: "reading", measure: "pages", target: 10, since: next)
+            try goal.insert(db)
+        }
+        let ids = try queue.read { try DailyGoalCollection(calendar: calendar).records($0).keys.sorted() }
+        #expect(ids == ["reading/2026-11-23", "reading/2026-11-24"])
+    }
+
     /// One made-up row in every ordinary table (not the search indexes' own tables), with a value
     /// of each column's type; tables whose parent wasn't there yet get a second try.
     private static func seed(_ db: Database) throws -> [String] {

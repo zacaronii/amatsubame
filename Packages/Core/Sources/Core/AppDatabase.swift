@@ -1293,6 +1293,20 @@ public final class AppDatabase: Sendable {
             }
         }
 
+        migrator.registerMigration("v81_daily_goal_day") { db in
+            // A daily goal's day as written where it was set ("2026-11-23"), so it stays that day
+            // in another time zone: filled in from `since` in the calendar of the update. An older
+            // build leaves it out (its goals read their day from `since`, as before).
+            try db.alter(table: "dailyGoal") { t in
+                t.add(column: "day", .text)
+            }
+            let calendar = Calendar.current
+            for row in try Row.fetchAll(db, sql: "SELECT id, since FROM dailyGoal") {
+                try db.execute(sql: "UPDATE dailyGoal SET day = ? WHERE id = ?",
+                               arguments: [DailyGoal.dayKey(row["since"] as Date, calendar), row["id"] as Int64])
+            }
+        }
+
         return migrator
     }
 }
