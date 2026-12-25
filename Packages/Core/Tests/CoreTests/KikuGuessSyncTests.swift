@@ -84,4 +84,17 @@ import Testing
         try b.sync(folder, at: start.addingTimeInterval(120))
         #expect(ListenSettings.load(b.database).hiddenLibraries == ["guessed", "chosen"])
     }
+
+    /// A pass that brought only the other device's playback settings (its list was never set)
+    /// creates the row here with an empty list: that isn't a list for the server, so the guess
+    /// is still written.
+    @Test func theGuessIsWrittenAfterAPassThatOnlyBroughtPlaybackSettings() throws {
+        let a = try kiku("aaaa"), b = try kiku("bbbb")
+        try ListenSettings(skipBackward: 10, speed: 1.5).save(a.database)
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(86_400))
+        #expect(ListenSettings.load(b.database).speed == 1.5, "the pass brought a's playback settings")
+        #expect(try ListenSettings.saveLibraryGuess(hidden: ["english"], b.database))
+        #expect(ListenSettings.load(b.database).hiddenLibraries == ["english"])
+    }
 }
