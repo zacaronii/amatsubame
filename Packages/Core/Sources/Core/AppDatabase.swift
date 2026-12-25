@@ -1300,6 +1300,8 @@ public final class AppDatabase: Sendable {
             try db.alter(table: "dailyGoal") { t in
                 t.add(column: "day", .text)
             }
+            // The time zone at the update is the best there is: a device updated while travelling
+            // keeps its older goals on that zone's days (no worse than reading `since` before).
             let calendar = Calendar.current
             for row in try Row.fetchAll(db, sql: "SELECT id, since FROM dailyGoal") {
                 try db.execute(sql: "UPDATE dailyGoal SET day = ? WHERE id = ?",
