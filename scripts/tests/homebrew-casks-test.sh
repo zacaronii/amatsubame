@@ -2,7 +2,8 @@
 # Tests scripts/homebrew-casks.sh offline: write_dev_cask copies a one-line and a multi-line zap whole
 # and keeps a pinned backup cask in the conflicts (lists of casks one per line, as brew style wants;
 # an older one-line list is replaced whole), each app's dev cask carries that app's own version
-# (no shared $version: upload-dev.sh sets none), and check_casks stops on a cask Ruby can't read.
+# (no shared $version: upload-dev.sh sets none), check_dev_cask_build stops a build older than the
+# tap's dev cask, and check_casks stops on a cask Ruby can't read.
 #
 #   scripts/tests/homebrew-casks-test.sh
 #
@@ -134,6 +135,23 @@ for build in 1 2; do
 done
 grep -qx '  conflicts_with cask: "many@dev"' "$tap/Casks/many.rb" || fail "many.rb picked up one's backup"
 check_casks "$tap"/Casks/*.rb
+
+# --homebrew-only never rolls a dev cask back: a newer build there stops it, and so does a cask whose
+# build can't be read; the same or an older one (or no cask yet) doesn't.
+dev_cask() { printf 'cask "one@dev" do\n  version "1.2.3,%s"\n  sha256 "0000"\nend\n' "$1"; }
+refusal=$( (check_dev_cask_build one 202612251207 < <(dev_cask 202612251300)) 2>&1) \
+  && fail "check_dev_cask_build let build 202612251207 replace the newer 202612251300"
+grep -q 'roll it back' <<<"$refusal" || fail "check_dev_cask_build didn't say why it stopped: $refusal"
+for current in 202612251207 202612240036; do
+  (check_dev_cask_build one 202612251207 < <(dev_cask $current)) \
+    || fail "check_dev_cask_build stopped build 202612251207 over $current"
+done
+(check_dev_cask_build one 202612251207 </dev/null) || fail "check_dev_cask_build stopped with no dev cask yet"
+# A cask whose build can't be read stops it too, rather than letting any build through.
+refusal=$( (check_dev_cask_build one 202612251207 <<<'cask "one@dev" do
+  version  "1.2.3,202612251300"
+end') 2>&1) && fail "check_dev_cask_build let a build through over a cask whose build it couldn't read"
+grep -q "can't read" <<<"$refusal" || fail "check_dev_cask_build didn't say why it stopped: $refusal"
 
 # The cask the old grep wrote: the list's first line only.
 release_cask broken Broken '  zap trash: [' >"$tap/Casks/broken.rb"

@@ -78,6 +78,20 @@ write_dev_cask() {
   [ ${#backup[@]} = 0 ] || set_conflicts "$tap/Casks/$name@mpv.rb" "$name" "$name@dev"
 }
 
+# check_dev_cask_build <name> <build> reads the tap's <name>@dev cask on stdin (nothing if there's
+# none yet) and stops if it already has a newer build than <build>: publishing an older build's zips
+# (upload-dev.sh --homebrew-only) would roll the dev cask back. The same build can go up again. A
+# cask whose build can't be read stops it too, so a format change doesn't let any build through.
+check_dev_cask_build() {
+  local cask current
+  cask=$(cat)
+  [ -n "$cask" ] || return 0
+  current=$(sed -nE 's/^  version "[^,"]*,([0-9]{12})"$/\1/p' <<<"$cask" | head -1)
+  [ -n "$current" ] || fail "can't read the build in $1@dev in the tap (no version \"<version>,<build>\" line); not publishing over it."
+  [ "$current" -le "$2" ] \
+    || fail "$1@dev in the tap is already build $current, newer than $2: publishing $2 would roll it back."
+}
+
 # tap_git <tap folder> <git args ...> runs git in the tap clone as the app repo's committer, so the
 # tap's history gets the same (public) identity as this repo's, not a global one with the Mac's
 # host name in it.
