@@ -31,7 +31,8 @@ struct MediaSource: Sendable {
 
 /// Serves `dictmedia://media/<path>?dictionary=<title>` from the dictionaries.
 final class DictionaryMediaHandler: NSObject, WKURLSchemeHandler {
-    let media: MediaSource
+    /// Set again each time a kept web view is reused (its configuration's handler can't be swapped).
+    var media: MediaSource
     /// Tasks WebKit stopped while their file was being read (the popup moved on or closed):
     /// answering one raises an exception that ends the app. Main thread only, as WebKit calls.
     nonisolated(unsafe) private var stopped = Set<ObjectIdentifier>()
@@ -100,18 +101,35 @@ struct LookupWebView {
     /// A lookup count recorded after the page was built (a search left on screen): written into
     /// the first result's chip without a reload.
     var lookupCount: Int?
+    /// The popup's page: take the kept web view (LookupWebViewPool) instead of making one, which costs seconds in an
+    /// app. Hidden until its own first page has loaded, so the last popup's page never shows.
+    var pooled = false
+    /// The kept web view hasn't shown its page in 2 s: the caller makes a fresh one instead.
+    var onStall: (() -> Void)?
     let onEvent: (LookupWebEvent) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onEvent: onEvent) }
 
     func makeWebView(context: Context) -> WKWebView {
+        if pooled, let webView = LookupWebViewPool.shared.take(media: media, coordinator: context.coordinator) {
+            context.coordinator.pooled = true
+            context.coordinator.hiddenUntilLoaded = true
+            context.coordinator.onStall = onStall
+            webView.isHidden = true
+            return webView
+        }
         let configuration = WKWebViewConfiguration()
         configuration.setURLSchemeHandler(DictionaryMediaHandler(media: media), forURLScheme: StructuredContentRenderer.mediaScheme)
         // Through a weak proxy: the content controller keeps its handlers, and a coordinator kept
         // there kept every popup's results and page alive after the popup closed.
         configuration.userContentController.add(WeakScriptMessageHandler(context.coordinator), name: "lookup")
-        let webView = WKWebView(frame: .zero, configuration: configuration)
+        let webView = Self.styled(WKWebView(frame: .zero, configuration: configuration))
         webView.navigationDelegate = context.coordinator
+        return webView
+    }
+
+    /// The look every lookup web view has: see-through, inspectable.
+    static func styled(_ webView: WKWebView) -> WKWebView {
         #if os(iOS)
         webView.isOpaque = false
         webView.backgroundColor = .clear
@@ -131,7 +149,9 @@ struct LookupWebView {
             context.coordinator.loadedHTML = html
             context.coordinator.markedMined = []
             context.coordinator.lookupCount = nil
-            webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+            context.coordinator.html = html
+            context.coordinator.pending = webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+            context.coordinator.watchForStall(webView)
         }
         if let lookupCount, lookupCount != context.coordinator.lookupCount {
             context.coordinator.lookupCount = lookupCount
@@ -151,6 +171,19 @@ struct LookupWebView {
         var loadedHTML: String?
         var markedMined: Set<Int> = []
         var lookupCount: Int?
+        /// The page shown, for loading it again if WebKit's process ends.
+        var html: String?
+        /// From the kept web view (handed back on dismantle, not torn down).
+        var pooled = false
+        /// Hidden until `pending` (this popup's own first page) has loaded.
+        var hiddenUntilLoaded = false
+        var pending: WKNavigation?
+        var onStall: (() -> Void)?
+        private var stallWatch: Task<Void, Never>?
+        /// How long the kept view may stay hidden before a fresh one takes its place.
+        static var stallAfter: Duration = .seconds(2)
+        /// Times this popup's page was shown (once per take; for tests).
+        private(set) var reveals = 0
 
         init(onEvent: @escaping (LookupWebEvent) -> Void) {
             self.onEvent = onEvent
@@ -184,7 +217,38 @@ struct LookupWebView {
         }
 
         func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            // A page this popup didn't load (the blank one the last popup left, or a page replaced by a newer
+            // one) never shows it.
+            if hiddenUntilLoaded, let pending, navigation === pending {
+                hiddenUntilLoaded = false
+                self.pending = nil
+                stallWatch?.cancel()
+                webView.isHidden = false
+                reveals += 1
+            }
             showLookupCount(in: webView)
+        }
+
+        /// Once per take: if the kept view is still hidden after 2 s, the caller swaps in a fresh one.
+        func watchForStall(_ webView: WKWebView) {
+            guard hiddenUntilLoaded, stallWatch == nil else { return }
+            stallWatch = Task { [weak self, weak webView] in
+                try? await Task.sleep(for: Self.stallAfter)
+                guard !Task.isCancelled, let self, self.hiddenUntilLoaded, let webView else { return }
+                LookupWebViewPool.shared.discard(webView)
+                self.onStall?()
+            }
+        }
+
+        func stopWatching() {
+            stallWatch?.cancel()
+            stallWatch = nil
+        }
+
+        /// WebKit's process for this view ended: the view isn't kept, and its page loads again.
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            if pooled { LookupWebViewPool.shared.discard(webView) }
+            if let html { pending = webView.loadHTMLString(html, baseURL: URL(string: "about:blank")) }
         }
 
         /// External glossary links open in the system browser, never inside the popup.
@@ -201,7 +265,13 @@ struct LookupWebView {
 }
 
 extension LookupWebView {
-    /// The popup closed: nothing of it stays reachable from WebKit.
+    /// The popup closed: the kept web view goes back, emptied; any other is torn down.
+    static func dismantle(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.stopWatching()
+        if coordinator.pooled { LookupWebViewPool.shared.giveBack(webView) } else { dismantle(webView) }
+    }
+
+    /// Nothing of the popup stays reachable from WebKit.
     static func dismantle(_ webView: WKWebView) {
         webView.stopLoading()
         webView.navigationDelegate = nil
@@ -213,6 +283,11 @@ extension LookupWebView {
 /// handlers strongly).
 final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
     weak var target: WKScriptMessageHandler?
+
+    /// For the kept web view: pointed at each popup's coordinator in turn.
+    override init() {
+        super.init()
+    }
 
     init(_ target: WKScriptMessageHandler) {
         self.target = target
@@ -227,12 +302,12 @@ final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 extension LookupWebView: UIViewRepresentable {
     func makeUIView(context: Context) -> WKWebView { makeWebView(context: context) }
     func updateUIView(_ webView: WKWebView, context: Context) { update(webView, context: context) }
-    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) { dismantle(webView) }
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) { dismantle(webView, coordinator: coordinator) }
 }
 #else
 extension LookupWebView: NSViewRepresentable {
     func makeNSView(context: Context) -> WKWebView { makeWebView(context: context) }
     func updateNSView(_ webView: WKWebView, context: Context) { update(webView, context: context) }
-    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) { dismantle(webView) }
+    static func dismantleNSView(_ webView: WKWebView, coordinator: Coordinator) { dismantle(webView, coordinator: coordinator) }
 }
 #endif
