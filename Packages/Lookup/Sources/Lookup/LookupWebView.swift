@@ -111,7 +111,8 @@ struct LookupWebView {
     func makeCoordinator() -> Coordinator { Coordinator(onEvent: onEvent) }
 
     func makeWebView(context: Context) -> WKWebView {
-        if pooled, let (webView, reused) = LookupWebViewPool.shared.take(media: media, coordinator: context.coordinator) {
+        if pooled {
+            let (webView, reused) = LookupWebViewPool.shared.take(media: media, coordinator: context.coordinator)
             context.coordinator.pooled = true
             // Only a view that showed another popup's page waits hidden (a new one has nothing to hide, and its first
             // page takes as long as any new view's).
@@ -127,6 +128,24 @@ struct LookupWebView {
         let webView = Self.styled(WKWebView(frame: .zero, configuration: configuration))
         webView.navigationDelegate = context.coordinator
         return webView
+    }
+
+    /// A kept view waiting for its page is see-through (and takes no touches) rather than hidden, so WebKit still
+    /// paints it.
+    static func setShown(_ webView: WKWebView, _ shown: Bool) {
+        #if os(iOS)
+        webView.alpha = shown ? 1 : 0
+        #else
+        webView.alphaValue = shown ? 1 : 0
+        #endif
+    }
+
+    static func isShown(_ webView: WKWebView) -> Bool {
+        #if os(iOS)
+        webView.alpha > 0
+        #else
+        webView.alphaValue > 0
+        #endif
     }
 
     /// The look every lookup web view has: see-through, inspectable.
@@ -145,22 +164,27 @@ struct LookupWebView {
     }
 
     func update(_ webView: WKWebView, context: Context) {
-        context.coordinator.onEvent = onEvent
-        if context.coordinator.loadedHTML != html {
-            context.coordinator.loadedHTML = html
-            context.coordinator.markedMined = []
-            context.coordinator.lookupCount = nil
-            context.coordinator.html = html
-            context.coordinator.pending = webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
-            context.coordinator.watchForStall(webView)
+        apply(to: webView, coordinator: context.coordinator)
+    }
+
+    /// Shows this page and its marks: on each update, and again from the latest state if WebKit's process ends.
+    func apply(to webView: WKWebView, coordinator: Coordinator) {
+        coordinator.onEvent = onEvent
+        coordinator.latest = self
+        if coordinator.loadedHTML != html {
+            coordinator.loadedHTML = html
+            coordinator.markedMined = []
+            coordinator.lookupCount = nil
+            coordinator.pending = webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
+            coordinator.watchForStall(webView)
         }
-        if let lookupCount, lookupCount != context.coordinator.lookupCount {
-            context.coordinator.lookupCount = lookupCount
-            context.coordinator.showLookupCount(in: webView)
+        if let lookupCount, lookupCount != coordinator.lookupCount {
+            coordinator.lookupCount = lookupCount
+            coordinator.showLookupCount(in: webView)
         }
-        let newlyMined = minedIndices.subtracting(context.coordinator.markedMined)
+        let newlyMined = minedIndices.subtracting(coordinator.markedMined)
         guard !newlyMined.isEmpty else { return }
-        context.coordinator.markedMined.formUnion(newlyMined)
+        coordinator.markedMined.formUnion(newlyMined)
         // Before the page finishes loading this is a no-op, but the HTML already has the marks then.
         let selectors = newlyMined.map { ".mine-button[data-index=\"\($0)\"]" }.joined(separator: ",")
         webView.evaluateJavaScript("document.querySelectorAll('\(selectors)').forEach(b => b.classList.add('mined'))")
@@ -172,8 +196,8 @@ struct LookupWebView {
         var loadedHTML: String?
         var markedMined: Set<Int> = []
         var lookupCount: Int?
-        /// The page shown, for loading it again if WebKit's process ends.
-        var html: String?
+        /// The popup's latest page and marks, shown again if WebKit's process ends.
+        var latest: LookupWebView?
         /// From the kept web view (handed back on dismantle, not torn down).
         var pooled = false
         /// Hidden until `pending` (this popup's own first page) has loaded.
@@ -185,6 +209,10 @@ struct LookupWebView {
         static var stallAfter: Duration = .seconds(2)
         /// Times this popup's page was shown (once per take; for tests).
         private(set) var reveals = 0
+        /// Paint waits started, one per own page finished while waiting (for tests).
+        private(set) var paintWaits = 0
+        /// The stall fallback ran (for tests).
+        private(set) var stalled = false
 
         init(onEvent: @escaping (LookupWebEvent) -> Void) {
             self.onEvent = onEvent
@@ -221,13 +249,28 @@ struct LookupWebView {
             // A page this popup didn't load (the blank one the last popup left, or a page replaced by a newer
             // one) never shows it.
             if hiddenUntilLoaded, let pending, navigation === pending {
-                hiddenUntilLoaded = false
-                self.pending = nil
-                stallWatch?.cancel()
-                webView.isHidden = false
-                reveals += 1
+                paintWaits += 1
+                // Loaded isn't painted: shown after the page's second animation frame, if it's still this page. (The
+                // view waits see-through, not hidden: WebKit paints and runs animation frames only for a view it
+                // counts as visible, and a hidden one could keep the last popup's tiles until it shows.)
+                webView.callAsyncJavaScript(Self.afterPaint, arguments: [:], in: nil, in: .page) { [weak self, weak webView] _ in
+                    guard let self, let webView, self.hiddenUntilLoaded, self.pending === pending else { return }
+                    self.reveal(webView)
+                }
             }
             showLookupCount(in: webView)
+        }
+
+        /// Answers once the page has been painted (two animation frames). Tests without a display (no animation
+        /// frames run) answer at once.
+        static var afterPaint = "await new Promise(done => requestAnimationFrame(() => requestAnimationFrame(done))); return true"
+
+        private func reveal(_ webView: WKWebView) {
+            hiddenUntilLoaded = false
+            pending = nil
+            stallWatch?.cancel()
+            LookupWebView.setShown(webView, true)
+            reveals += 1
         }
 
         /// Once per take: if the kept view is still hidden after 2 s, the caller swaps in a fresh one.
@@ -236,6 +279,10 @@ struct LookupWebView {
             stallWatch = Task { [weak self, weak webView] in
                 try? await Task.sleep(for: Self.stallAfter)
                 guard !Task.isCancelled, let self, self.hiddenUntilLoaded, let webView else { return }
+                // Nothing late shows this view any more: a fresh one takes its place.
+                self.hiddenUntilLoaded = false
+                self.pending = nil
+                self.stalled = true
                 LookupWebViewPool.shared.discard(webView)
                 self.onStall?()
             }
@@ -246,14 +293,15 @@ struct LookupWebView {
             stallWatch = nil
         }
 
-        /// WebKit's process for this view ended: the view isn't kept, and its page loads again.
+        /// WebKit's process for this view ended: the view isn't kept, and its page loads again from the popup's
+        /// latest state (its marks included).
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
             if pooled { LookupWebViewPool.shared.discard(webView) }
-            if let html { pending = webView.loadHTMLString(html, baseURL: URL(string: "about:blank")) }
+            loadedHTML = nil
+            latest?.apply(to: webView, coordinator: self)
         }
 
         /// External glossary links open in the system browser, never inside the popup.
-
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard action.navigationType == .linkActivated, let url = action.request.url else { return .allow }
             #if os(iOS)

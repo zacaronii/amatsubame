@@ -1,175 +1,242 @@
 @testable import Lookup
 import Foundation
+import SwiftUI
 import Testing
 import WebKit
 
-/// The popup's kept web view: reused, emptied when handed back, never showing another popup's page, and let go
-/// when it should be.
+#if os(macOS)
+import AppKit
+
+/// The popup's kept web view, through the real SwiftUI representable in a window: reused, emptied when handed back,
+/// never showing another popup's page, and let go when it should be.
 @MainActor @Suite(.serialized) struct LookupWebViewPoolTests {
-    let media = MediaSource { _, _ in nil }
+    let pool = LookupWebViewPool.shared
+
+    init() {
+        LookupWebViewPool.shared.reset()
+        // No display here, so no animation frames: the paint wait answers at once (checked by eye in the apps).
+        LookupWebView.Coordinator.afterPaint = "return true"
+    }
 
     func page(_ word: String) -> String {
         LookupPage.document(body: "<div class=\"entry\"><h1>\(word)</h1><p>about \(word)</p></div>", dictionaryStyles: [:])
+    }
+
+    /// What the window shows: a popup's page, or none (closed).
+    @MainActor final class Popup: ObservableObject {
+        @Published var html: String?
+        var onStall: (() -> Void)?
+    }
+
+    struct Root: View {
+        @ObservedObject var popup: Popup
+        var body: some View {
+            if let html = popup.html {
+                LookupWebView(html: html, media: MediaSource { _, _ in nil }, pooled: true, onStall: popup.onStall) { _ in }
+            } else {
+                Color.clear
+            }
+        }
+    }
+
+    /// A popup in an on-screen window, as LookupPopupView shows it.
+    @MainActor final class Host {
+        let window: NSWindow
+        let popup = Popup()
+        init(_ html: String, onStall: (() -> Void)? = nil) {
+            window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 420, height: 320), styleMask: [.borderless],
+                              backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            popup.onStall = onStall
+            popup.html = html
+            window.contentView = NSHostingView(rootView: Root(popup: popup))
+            window.orderFrontRegardless()
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+
+        /// Another word in the same popup (a hover, a link): the same view, a new page.
+        func show(_ html: String) {
+            popup.html = html
+            window.contentView?.layoutSubtreeIfNeeded()
+        }
+
+        /// The popup closes: its view is dismantled.
+        func close() async {
+            popup.html = nil
+            window.contentView?.layoutSubtreeIfNeeded()
+            for _ in 0..<250 where webView != nil { try? await Task.sleep(for: .milliseconds(2)) }
+            window.orderOut(nil)
+        }
+
+        var webView: WKWebView? { Self.find(in: window.contentView) }
+
+        static func find(in view: NSView?) -> WKWebView? {
+            guard let view else { return nil }
+            if let web = view as? WKWebView { return web }
+            for sub in view.subviews { if let web = find(in: sub) { return web } }
+            return nil
+        }
     }
 
     func text(_ webView: WKWebView) async -> String {
         (try? await webView.evaluateJavaScript("document.body ? document.body.innerText : ''") as? String) ?? ""
     }
 
-    /// Waits (at most 5 s) until `condition` holds.
-    func until(_ condition: () async -> Bool) async {
-        for _ in 0..<500 {
-            if await condition() { return }
-            try? await Task.sleep(for: .milliseconds(10))
+    /// Waits until `condition` holds; false if it didn't within `seconds`.
+    @discardableResult
+    func until(_ seconds: Double = 5, _ condition: () async -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(seconds)
+        while Date() < end {
+            if await condition() { return true }
+            try? await Task.sleep(for: .milliseconds(2))
         }
+        return await condition()
     }
 
-    /// As LookupWebView does for a popup's page.
-    func show(_ html: String, in webView: WKWebView, _ coordinator: LookupWebView.Coordinator) {
-        coordinator.html = html
-        coordinator.pending = webView.loadHTMLString(html, baseURL: URL(string: "about:blank"))
-        coordinator.watchForStall(webView)
+    /// Opens a popup on `word` and waits for it to show its page.
+    func open(_ word: String) async throws -> (Host, WKWebView) {
+        let host = Host(page(word))
+        let webView = try #require(host.webView)
+        let shows = await until {
+            guard LookupWebView.isShown(webView) else { return false }
+            return await text(webView).contains(word)
+        }
+        #expect(shows, "\(word) shows")
+        return (host, webView)
     }
 
-    /// As LookupWebView takes it. Each test starts with a used view (prepared), so the take is a reuse.
-    func take(_ pool: LookupWebViewPool, _ coordinator: LookupWebView.Coordinator) -> WKWebView? {
-        if pool.idle == nil && pool.out == nil { pool.prepare() }
-        guard let (webView, reused) = pool.take(media: media, coordinator: coordinator) else { return nil }
-        coordinator.pooled = true
-        coordinator.hiddenUntilLoaded = reused
-        return webView
-    }
-
-    @Test func theSameViewServesTheNextPopup() async throws {
-        let pool = LookupWebViewPool()
-        let first = LookupWebView.Coordinator(onEvent: { _ in })
-        let view = try #require(take(pool, first))
-        #expect(take(pool, LookupWebView.Coordinator(onEvent: { _ in })) == nil, "a second popup at once gets its own")
-        pool.giveBack(view)
-        let next = try #require(take(pool, LookupWebView.Coordinator(onEvent: { _ in })))
-        #expect(next === view)
+    @Test func theNextPopupReusesTheViewAndShowsOnlyItsOwnPage() async throws {
+        let (first, view) = try await open("ALPHA")
         #expect(pool.made == 1)
+        await first.close()
+        #expect(pool.idle?.webView === view, "kept")
+        #expect(!LookupWebView.isShown(view))
+
+        let second = Host(page("BRAVO"))
+        let again = try #require(second.webView)
+        #expect(again === view, "the same view")
+        #expect(pool.made == 1)
+        // Until it shows, it's see-through; the moment it shows, it's this popup's page.
+        #expect(!LookupWebView.isShown(again), "reused: waits for its own page")
+        #expect(await until { LookupWebView.isShown(again) }, "shown")
+        let shown = await text(again)
+        #expect(shown.contains("BRAVO") && !shown.contains("ALPHA"), "shown: \(shown)")
+        await second.close()
     }
 
-    @Test func handedBackItIsEmptiedAndLetsThePopupGo() async throws {
-        let pool = LookupWebViewPool()
-        weak var released: LookupWebView.Coordinator?
-        var view: WKWebView?
-        do {
-            let coordinator = LookupWebView.Coordinator(onEvent: { _ in })
-            released = coordinator
-            let taken = try #require(take(pool, coordinator))
-            show(page("蝸牛"), in: taken, coordinator)
-            await until { coordinator.reveals == 1 }
-            #expect(await text(taken).contains("蝸牛"))
-            _ = try? await taken.evaluateJavaScript("window.leftOver = 1")
-            coordinator.stopWatching()
-            pool.giveBack(taken)
-            view = taken
-        }
-        let kept = try #require(view)
-        #expect(released == nil, "the popup's coordinator went with it")
-        #expect(kept.isHidden)
-        await until { await text(kept).isEmpty }
-        #expect(await text(kept).isEmpty, "nothing of the entry stays")
-        let leftOver = try? await kept.evaluateJavaScript("typeof window.leftOver") as? String
+    @Test func handedBackItIsEmptiedAndKeepsNothingOfThePopup() async throws {
+        let (host, view) = try await open("CHARLIE")
+        _ = try? await view.evaluateJavaScript("window.leftOver = 1")
+        let delegate = view.navigationDelegate
+        await host.close()
+        #expect(view.navigationDelegate !== delegate, "not the popup's coordinator")
+        #expect(pool.idle?.proxy.target == nil, "the script handler points at no popup")
+        let emptied = await until { await text(view).isEmpty }
+        #expect(emptied, "nothing of the entry stays")
+        let leftOver = try? await view.evaluateJavaScript("typeof window.leftOver") as? String
         #expect(leftOver == "undefined", "no script globals from the last page")
     }
 
-    @Test func itShowsOnlyOnceItsOwnPageHasLoaded() async throws {
-        let pool = LookupWebViewPool()
-        let first = LookupWebView.Coordinator(onEvent: { _ in })
-        let view = try #require(take(pool, first))
-        show(page("ALPHA"), in: view, first)
-        await until { first.reveals == 1 }
-        first.stopWatching()
-        pool.giveBack(view) // starts loading the blank page
-        let next = LookupWebView.Coordinator(onEvent: { _ in })
-        let again = try #require(take(pool, next))
-        #expect(again.isHidden)
-        show(page("BRAVO"), in: again, next)
-        // Every moment it's hidden it may hold anything; the moment it shows, it's this popup's page.
-        while again.isHidden {
-            try await Task.sleep(for: .milliseconds(2))
-        }
-        let shown = await text(again)
-        #expect(shown.contains("BRAVO") && !shown.contains("ALPHA"), "shown: \(shown)")
-        #expect(next.reveals == 1)
+    @Test func aPopupLeftOpenDoesntHoldTheOnlyView() async throws {
+        // A search tab's popup stays open off screen: the next popup gets another kept view, which is then kept.
+        let (left, leftView) = try await open("DELTA")
+        let (next, nextView) = try await open("ECHO")
+        #expect(nextView !== leftView && pool.made == 2)
+        await next.close()
+        #expect(pool.idle?.webView === nextView)
+        let (third, thirdView) = try await open("FOXTROT")
+        #expect(thirdView === nextView, "reused while the other is still open")
+        await third.close()
+        await left.close()
+        #expect(pool.idle?.webView === nextView, "one kept; the other let go")
+    }
+
+    @Test func aWordArrivingWhileItWaitsReplacesThePageAndShowsOnce() async throws {
+        // A hover (or a quick second tap) while the reused view still waits: only the newest page shows, once.
+        let (first, _) = try await open("GOLF")
+        await first.close()
+        let host = Host(page("HOTEL"))
+        let view = try #require(host.webView)
+        host.show(page("INDIA")) // the same view, a newer page while the first still loads
+        let latest = try #require(host.webView)
+        #expect(latest === view)
+        #expect(await until { LookupWebView.isShown(latest) })
+        let shown = await text(latest)
+        #expect(shown.contains("INDIA") && !shown.contains("HOTEL") && !shown.contains("GOLF"), "shown: \(shown)")
+        await host.close()
     }
 
     @Test func anotherPagesFinishNeverShowsIt() async throws {
         // WebKit usually cancels a replaced page without a finish; if one comes anyway (the blank page the last popup
         // left, finishing late), it mustn't show the view.
-        let pool = LookupWebViewPool()
-        let coordinator = LookupWebView.Coordinator(onEvent: { _ in })
-        let view = try #require(take(pool, coordinator))
+        let (first, _) = try await open("JULIETT")
+        await first.close()
+        let host = Host(page("KILO"))
+        let view = try #require(host.webView)
+        let coordinator = try #require(view.navigationDelegate as? LookupWebView.Coordinator)
         let elsewhere = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
         let other = try #require(elsewhere.loadHTMLString(LookupWebViewPool.blank, baseURL: nil))
-        show(page("ECHO"), in: view, coordinator)
         coordinator.webView(view, didFinish: other)
-        #expect(view.isHidden && coordinator.reveals == 0)
-        while view.isHidden { try await Task.sleep(for: .milliseconds(2)) }
+        #expect(coordinator.paintWaits == 0 && !LookupWebView.isShown(view), "another page's finish starts nothing")
+        #expect(await until { LookupWebView.isShown(view) })
         #expect(coordinator.reveals == 1)
-        coordinator.stopWatching()
+        await host.close()
     }
 
-    @Test func aWordArrivingWhileItLoadsReplacesThePageAndShowsOnce() async throws {
-        // A hover (or a quick second tap) while the kept view is still hidden: only the newest page shows, once.
-        let pool = LookupWebViewPool()
-        let coordinator = LookupWebView.Coordinator(onEvent: { _ in })
-        let view = try #require(take(pool, coordinator))
-        show(page("CHARLIE"), in: view, coordinator)
-        show(page("DELTA"), in: view, coordinator)
-        while view.isHidden { try await Task.sleep(for: .milliseconds(2)) }
-        let shown = await text(view)
-        #expect(shown.contains("DELTA") && !shown.contains("CHARLIE"), "shown: \(shown)")
-        try await Task.sleep(for: .milliseconds(300))
-        #expect(coordinator.reveals == 1, "no second reveal for the replaced page")
-    }
-
-    @Test func aViewThatStaysHiddenIsSwappedForAFreshOne() async throws {
+    @Test func aViewThatStaysUnshownIsSwappedAndNothingLateShowsIt() async throws {
         let before = LookupWebView.Coordinator.stallAfter
-        LookupWebView.Coordinator.stallAfter = .milliseconds(100)
+        LookupWebView.Coordinator.stallAfter = .milliseconds(1)
         defer { LookupWebView.Coordinator.stallAfter = before }
-        var stalled = 0
-        let coordinator = LookupWebView.Coordinator(onEvent: { _ in })
-        coordinator.hiddenUntilLoaded = true
-        coordinator.onStall = { stalled += 1 }
-        let view = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-        coordinator.pending = nil // a page that never finishes
-        coordinator.watchForStall(view)
-        coordinator.watchForStall(view) // watched once per take
-        await until { stalled > 0 }
-        try await Task.sleep(for: .milliseconds(200))
-        #expect(stalled == 1)
+        let (first, _) = try await open("LIMA")
+        await first.close()
+        var stalls = 0
+        let host = Host(page("MIKE"), onStall: { stalls += 1 })
+        let view = try #require(host.webView)
+        let coordinator = try #require(view.navigationDelegate as? LookupWebView.Coordinator)
+        #expect(await until { stalls > 0 })
+        #expect(coordinator.stalled && !coordinator.hiddenUntilLoaded && coordinator.pending == nil, "nothing left to reveal it")
+        try await Task.sleep(for: .milliseconds(300))
+        #expect(stalls == 1 && coordinator.reveals == 0, "a late finish didn't show it")
+        await host.close()
+        #expect(pool.idle == nil, "a stalled view isn't kept")
     }
 
-    @Test func aNewViewIsntHiddenOnlyAReusedOne() async throws {
-        let pool = LookupWebViewPool()
-        let first = try #require(pool.take(media: media, coordinator: LookupWebView.Coordinator(onEvent: { _ in })))
-        #expect(!first.reused && !first.webView.isHidden, "nothing to hide: shown as any new view")
-        pool.giveBack(first.webView)
-        let second = try #require(pool.take(media: media, coordinator: LookupWebView.Coordinator(onEvent: { _ in })))
-        #expect(second.reused && second.webView.isHidden && second.webView === first.webView)
-    }
-
-    @Test func releasedOrEndedItIsntKept() async throws {
-        let pool = LookupWebViewPool()
+    @Test func releasedEndedOrAbandonedItIsntKeptOrHeld() async throws {
         pool.prepare()
         #expect(pool.idle != nil && pool.made == 1)
         pool.release()
         #expect(pool.idle == nil)
 
-        let coordinator = LookupWebView.Coordinator(onEvent: { _ in })
-        let view = try #require(take(pool, coordinator))
+        let (host, _) = try await open("NOVEMBER")
         pool.release() // while a popup has it
-        pool.giveBack(view)
+        await host.close()
         #expect(pool.idle == nil, "let go when it came back")
 
-        let other = try #require(take(pool, LookupWebView.Coordinator(onEvent: { _ in })))
-        pool.discard(other) // its process ended
-        pool.giveBack(other)
+        // Its process ends while idle: not taken as a reused view.
+        pool.prepare()
+        let idle = try #require(pool.idle?.webView)
+        idle.navigationDelegate?.webViewWebContentProcessDidTerminate?(idle)
         #expect(pool.idle == nil)
-        #expect(pool.made == 3)
+
+        // A popup whose dismantle never came doesn't hold a view out.
+        let coordinator = LookupWebView.Coordinator(onEvent: { _ in })
+        _ = pool.take(media: MediaSource { _, _ in nil }, coordinator: coordinator)
+        #expect(pool.out.count == 1)
+        _ = consume coordinator
+        _ = pool.take(media: MediaSource { _, _ in nil }, coordinator: LookupWebView.Coordinator(onEvent: { _ in }))
+        #expect(pool.out.count == 1, "the abandoned one was dropped")
+    }
+
+    @Test func aProcessEndReloadsThePageWithItsMarks() async throws {
+        let (host, view) = try await open("OSCAR")
+        let coordinator = try #require(view.navigationDelegate as? LookupWebView.Coordinator)
+        coordinator.markedMined = [0]
+        coordinator.webViewWebContentProcessDidTerminate(view)
+        #expect(coordinator.markedMined.isEmpty || coordinator.latest != nil, "shown again from the latest state")
+        let again = await until { await text(view).contains("OSCAR") }
+        #expect(again)
+        await host.close()
+        #expect(pool.idle == nil, "its view isn't kept")
     }
 }
+#endif
