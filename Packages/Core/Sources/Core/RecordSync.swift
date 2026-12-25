@@ -91,10 +91,13 @@ public struct RecordSync: Sendable {
 
     /// Remembers the collection's records not yet synced (but those in `except`) as never
     /// edited: any other device's record wins over them, and they're not sent. For rows nobody
-    /// chose, like a fresh install's first-install popup settings.
+    /// chose, like a fresh install's first-install popup settings. A blank record (Kiku's empty
+    /// hidden-library list in a settings row another collection just applied) isn't remembered,
+    /// as `noteLocalEdits` doesn't stamp one: remembered, it would read as a list for the server
+    /// that synced, and Kiku Setup's guess would skip it.
     static func markUnedited(_ collection: any SyncedCollection, except: Set<String>, _ db: Database) throws {
         let known = Set(try String.fetchAll(db, sql: "SELECT id FROM syncRecord WHERE collection = ?", arguments: [collection.name]))
-        for (id, value) in try collection.records(db) where !known.contains(id) && !except.contains(id) {
+        for (id, value) in try collection.records(db) where !known.contains(id) && !except.contains(id) && !collection.isBlank(value) {
             try SyncRecord(collection: collection.name, id: id, value: value, editedAt: 0, deleted: false, device: "").save(db)
         }
     }
