@@ -1,25 +1,35 @@
 # Sourced by upload-dev.sh, release.sh and scripts/tests/homebrew-casks-test.sh: the casks in the
 # Homebrew tap (github.com/<owner>/homebrew-amatsubame). Needs fail().
 
-# cask_list <cask ...> is a conflicts_with value: "a" for one cask, ["a", "b"] for more.
+# cask_list <cask ...> is a conflicts_with value: "a" for one cask; for more, a list with each cask
+# on its own line, as brew style wants (Cask/ArrayAlphabetization):
+#   [
+#     "a",
+#     "b",
+#   ]
 cask_list() {
   if [ $# = 1 ]; then
     echo "\"$1\""
   else
-    local list="" cask
-    for cask in "$@"; do list+="${list:+, }\"$cask\""; done
-    echo "[$list]"
+    local cask
+    echo "["
+    for cask in "$@"; do echo "    \"$cask\","; done
+    echo "  ]"
   fi
 }
 
 # set_conflicts <cask.rb> <cask ...> makes the cask's conflicts_with list exactly those casks,
-# replacing the line it has or adding one above the first depends_on.
+# replacing the one it has (a line, or a list over several lines up to its "  ]") or adding one
+# above the first depends_on.
 set_conflicts() {
   local cask=$1 line
   shift
   line="  conflicts_with cask: $(cask_list "$@")"
   if grep -q '^  conflicts_with cask: ' "$cask"; then
-    LINE=$line awk '/^  conflicts_with cask: /{print ENVIRON["LINE"]; next} {print}' "$cask" >"$cask.new"
+    LINE=$line awk '
+      skip { if ($0 == "  ]") skip = 0; next }
+      /^  conflicts_with cask: / { print ENVIRON["LINE"]; if ($0 ~ /\[$/) skip = 1; next }
+      { print }' "$cask" >"$cask.new"
   else
     LINE=$line awk '!done && /^  depends_on /{print ENVIRON["LINE"]; done=1} {print}' "$cask" >"$cask.new"
   fi
@@ -64,6 +74,8 @@ write_dev_cask() {
     echo "end"
   } >"$cask"
   set_conflicts "$release" "$name@dev" ${backup[@]+"${backup[@]}"}
+  # The backup isn't rewritten, but its list is kept in the same form.
+  [ ${#backup[@]} = 0 ] || set_conflicts "$tap/Casks/$name@mpv.rb" "$name" "$name@dev"
 }
 
 # tap_git <tap folder> <git args ...> runs git in the tap clone as the app repo's committer, so the

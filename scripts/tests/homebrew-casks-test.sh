@@ -1,12 +1,14 @@
 #!/bin/bash
 # Tests scripts/homebrew-casks.sh offline: write_dev_cask copies a one-line and a multi-line zap whole
-# and keeps a pinned backup cask in the conflicts, each app's dev cask carries that app's own version
+# and keeps a pinned backup cask in the conflicts (lists of casks one per line, as brew style wants;
+# an older one-line list is replaced whole), each app's dev cask carries that app's own version
 # (no shared $version: upload-dev.sh sets none), and check_casks stops on a cask Ruby can't read.
 #
 #   scripts/tests/homebrew-casks-test.sh
 #
-# With Homebrew installed, check_casks also runs `brew style`, which rejects these made-up casks;
-# to test the rest, leave brew off PATH: PATH=/usr/bin:/bin scripts/tests/homebrew-casks-test.sh
+# With Homebrew installed, check_casks also runs `brew style` on these casks, which catches what a
+# newer Homebrew rejects (a list of casks on one line, Cask/ArrayAlphabetization). To test the rest
+# without Homebrew, leave brew off PATH: PATH=/usr/bin:/bin scripts/tests/homebrew-casks-test.sh
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 fail() { echo "error: $*" >&2; exit 1; }
@@ -115,14 +117,20 @@ cask "one@mpv" do
   app "One.app"
 end
 EOF
+# conflicts <cask.rb>: its conflicts_with stanza, however many lines it takes.
+conflicts() {
+  awk 'list { print; if ($0 == "  ]") exit; next }
+       /^  conflicts_with / { print; if ($0 ~ /\[$/) list = 1; else exit }' "$1"
+}
+list() { printf '  conflicts_with cask: [\n'; printf '    "%s",\n' "$@"; printf '  ]\n'; }
 for build in 1 2; do
   write_dev_cask One "$tap" "$work/App.zip" 1.2.3
-  [ "$(grep -c '^  conflicts_with ' "$tap/Casks/one@dev.rb")" = 1 ] \
-    && grep -qx '  conflicts_with cask: \["one", "one@mpv"\]' "$tap/Casks/one@dev.rb" \
-    || fail "one@dev.rb doesn't conflict with exactly one and one@mpv (build $build)"
-  [ "$(grep -c '^  conflicts_with ' "$tap/Casks/one.rb")" = 1 ] \
-    && grep -qx '  conflicts_with cask: \["one@dev", "one@mpv"\]' "$tap/Casks/one.rb" \
-    || fail "one.rb doesn't conflict with exactly one@dev and one@mpv (build $build)"
+  [ "$(conflicts "$tap/Casks/one@dev.rb")" = "$(list one one@mpv)" ] \
+    || fail "one@dev.rb doesn't conflict with exactly one and one@mpv (build $build): $(conflicts "$tap/Casks/one@dev.rb")"
+  [ "$(conflicts "$tap/Casks/one.rb")" = "$(list one@dev one@mpv)" ] \
+    || fail "one.rb doesn't conflict with exactly one@dev and one@mpv (build $build): $(conflicts "$tap/Casks/one.rb")"
+  [ "$(conflicts "$tap/Casks/one@mpv.rb")" = "$(list one one@dev)" ] \
+    || fail "one@mpv.rb doesn't conflict with exactly one and one@dev (build $build): $(conflicts "$tap/Casks/one@mpv.rb")"
 done
 grep -qx '  conflicts_with cask: "many@dev"' "$tap/Casks/many.rb" || fail "many.rb picked up one's backup"
 check_casks "$tap"/Casks/*.rb
