@@ -267,6 +267,65 @@ import Testing
         #expect(try ActivityLog(database: pad).sessions(kind: .reading).map(\.characters).sorted() == [300, 700])
     }
 
+    /// A backup: a copy of `from`'s stats as they are now.
+    func backup(of from: AppDatabase) throws -> AppDatabase {
+        let copy = try AppDatabase.inMemory()
+        try from.writer.read { source in try copy.writer.write { to in
+            for table in ["activitySession", "lookupEvent", "statsState", "statsSyncFile"] {
+                for row in try Row.fetchAll(source, sql: "SELECT * FROM \(table)") {
+                    let columns = row.columnNames.map { $0.quotedDatabaseIdentifier }.joined(separator: ", ")
+                    let marks = Array(repeating: "?", count: row.count).joined(separator: ", ")
+                    try to.execute(sql: "INSERT OR REPLACE INTO \(table) (\(columns)) VALUES (\(marks))",
+                                   arguments: StatementArguments(row.databaseValues))
+                }
+            }
+        } }
+        return copy
+    }
+
+    /// The backup caught a session the old phone went on with afterwards (and sent longer): the
+    /// restored copy is that same session, counted once, at its longer length.
+    @Test func aSessionTheOldDeviceExtendedAfterTheBackupIsCountedOnce() throws {
+        let folder = try folder()
+        let old = try AppDatabase.inMemory()
+        // The old phone has synced before (an earlier sitting).
+        try ActivityLog(database: old).record(book, at: day(11, 1), characters: 50)
+        try StatsSync(database: old).sync(with: folder, hardware: "old-phone")
+        try ActivityLog(database: old).record(book, at: day(11, 2), characters: 300)
+        let new = try backup(of: old)
+        try ActivityLog(database: old).record(book, at: day(11, 2).addingTimeInterval(60), characters: 100)
+        Thread.sleep(forTimeInterval: 0.05)
+        try StatsSync(database: old).sync(with: folder, hardware: "old-phone")
+        try StatsSync(database: new).sync(with: folder, hardware: "new-phone")
+        try StatsSync(database: new).sync(with: folder, hardware: "new-phone")
+        #expect(try ActivityLog(database: new).sessions(kind: .reading).map(\.characters).sorted() == [50, 400])
+        let pad = try AppDatabase.inMemory()
+        try StatsSync(database: pad).sync(with: folder)
+        #expect(try ActivityLog(database: pad).sessions(kind: .reading).map(\.characters).sorted() == [50, 400], "another device counts it once")
+    }
+
+    /// The backup holds a session longer than the old phone sent: only the part never sent is
+    /// the new phone's; sent later by the old phone after all, it's counted once.
+    @Test func aSessionLongerInTheBackupThanItWasSentKeepsOnlyTheUnsentPart() throws {
+        let folder = try folder()
+        let old = try AppDatabase.inMemory()
+        try ActivityLog(database: old).record(book, at: day(11, 2), characters: 300)
+        try StatsSync(database: old).sync(with: folder, hardware: "old-phone")
+        try ActivityLog(database: old).record(book, at: day(11, 2).addingTimeInterval(60), characters: 100)
+        let new = try backup(of: old)
+        try StatsSync(database: new).sync(with: folder, hardware: "new-phone")
+        try StatsSync(database: new).sync(with: folder, hardware: "new-phone")
+        #expect(try ActivityLog(database: new).sessions(kind: .reading).map(\.characters).sorted() == [100, 300])
+        let pad = try AppDatabase.inMemory()
+        try StatsSync(database: pad).sync(with: folder)
+        #expect(try ActivityLog(database: pad).sessions(kind: .reading).map(\.characters).reduce(0, +) == 400)
+        // The old phone, opened once more, sends the whole session.
+        Thread.sleep(forTimeInterval: 0.05)
+        try StatsSync(database: old).sync(with: folder, hardware: "old-phone")
+        try StatsSync(database: new).sync(with: folder, hardware: "new-phone")
+        #expect(try ActivityLog(database: new).sessions(kind: .reading).map(\.characters).reduce(0, +) == 400)
+    }
+
     @Test func otherFilesInTheFolderAreLeftAlone() throws {
         let folder = try folder()
         try folder.write(Data("hello".utf8), to: "notes.txt")

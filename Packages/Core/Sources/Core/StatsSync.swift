@@ -269,20 +269,35 @@ public struct StatsSync: Sendable {
         return imported
     }
 
-    /// Makes the rows of `file`'s device in its month that `file` doesn't hold this device's.
+    /// A session as the device that logs it knows it: kind, item and start. A session grows in place
+    /// (`ActivityLog.record`), so the same session sent at two lengths shares these.
+    struct SessionKey: Hashable {
+        var kind: ActivitySession.Kind
+        var itemKey: String
+        var start: Double
+    }
+
+    /// Makes the rows of `file`'s device in its month that `file` doesn't hold this device's. A row
+    /// the file holds at the same or a greater length (sent later, the old device having gone on
+    /// with it) stays that device's; one longer than the file's keeps only the part never sent.
     static func keepUnsent(of file: StatsSyncFile, in range: (start: Date, end: Date), _ db: Database) throws {
-        var sent: [StatsSyncFile.Session: Int] = [:]
-        for session in file.sessions { sent[session, default: 0] += 1 }
+        var sent: [SessionKey: [StatsSyncFile.Session]] = [:]
+        for session in file.sessions { sent[SessionKey(kind: session.kind, itemKey: session.itemKey, start: session.start), default: []].append(session) }
         let rows = try ActivitySession.filter(Column("device") == file.device && Column("start") >= range.start && Column("start") < range.end).fetchAll(db)
         for row in rows {
-            let session = StatsSyncFile.Session(kind: row.kind, seriesKey: row.seriesKey, seriesTitle: row.seriesTitle, itemKey: row.itemKey,
-                                                start: seconds(row.start), end: seconds(row.end), characters: row.characters,
-                                                pages: row.pages, seconds: row.seconds)
-            if let count = sent[session], count > 0 {
-                sent[session] = count - 1
-            } else if let id = row.id {
+            guard let id = row.id else { continue }
+            let key = SessionKey(kind: row.kind, itemKey: row.itemKey, start: seconds(row.start))
+            guard var matches = sent[key], !matches.isEmpty else {
                 try db.execute(sql: "UPDATE activitySession SET device = NULL WHERE id = ?", arguments: [id])
+                continue
             }
+            let match = matches.removeFirst()
+            sent[key] = matches
+            guard seconds(row.end) > match.end else { continue }
+            try db.execute(sql: """
+                UPDATE activitySession SET device = NULL, start = ?, characters = MAX(characters - ?, 0), pages = MAX(pages - ?, 0),
+                seconds = MAX(seconds - ?, 0) WHERE id = ?
+                """, arguments: [Date(timeIntervalSince1970: match.end), match.characters, match.pages, match.seconds, id])
         }
         var lookups: [Int: Int] = [:]
         for lookup in file.lookups { lookups[lookup, default: 0] += 1 }
@@ -298,18 +313,15 @@ public struct StatsSync: Sendable {
         }
     }
 
-    /// Removes this device's rows in `file`'s month that `file` holds exactly (rows `keepUnsent`
-    /// took that the device sent later).
+    /// Removes this device's rows in `file`'s month that a session of the file covers (the same
+    /// kind and item, from no later and to no earlier): rows `keepUnsent` took that the device
+    /// sent later, whole or as part of the session it went on with.
     static func dropResent(of file: StatsSyncFile, in range: (start: Date, end: Date), _ db: Database) throws {
-        var sent: [StatsSyncFile.Session: Int] = [:]
-        for session in file.sessions { sent[session, default: 0] += 1 }
         let rows = try ActivitySession.filter(Column("device") == nil && Column("start") >= range.start && Column("start") < range.end).fetchAll(db)
         for row in rows {
-            let session = StatsSyncFile.Session(kind: row.kind, seriesKey: row.seriesKey, seriesTitle: row.seriesTitle, itemKey: row.itemKey,
-                                                start: seconds(row.start), end: seconds(row.end), characters: row.characters,
-                                                pages: row.pages, seconds: row.seconds)
-            guard let count = sent[session], count > 0, let id = row.id else { continue }
-            sent[session] = count - 1
+            guard let id = row.id, file.sessions.contains(where: {
+                $0.kind == row.kind && $0.itemKey == row.itemKey && $0.start <= seconds(row.start) && seconds(row.end) <= $0.end
+            }) else { continue }
             try db.execute(sql: "DELETE FROM activitySession WHERE id = ?", arguments: [id])
         }
         var lookups: [Int: Int] = [:]
