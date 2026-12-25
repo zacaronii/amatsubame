@@ -18,7 +18,8 @@
 # --homebrew-only <build> builds nothing: it publishes an uploaded build's Mac apps from the zips kept
 # in build.noindex/testflight/<build>/ (when the tap step stopped). Each app needs its tag
 # <app>-build-<build>; its zip must hold that app at its version in project.yml at the build's commit
-# and that build number, notarized and stapled, or nothing goes to the tap. With --no-upload it only
+# and that build number, notarized and stapled, or nothing goes to the tap; an app whose @dev cask
+# already has a newer build stops it too (it would roll the cask back). With --no-upload it only
 # checks them.
 #
 # All the apps get one build number, the upload time (YYYYMMDDHHMM, UTC): it only ever goes up.
@@ -125,6 +126,10 @@ if [ -n "$homebrew_only" ]; then
   for app in "${apps[@]}"; do
     git rev-parse -q --verify "refs/tags/$(app_build_tag "$app" "$build")" >/dev/null \
       || fail "$app wasn't in build $build (no tag $(app_build_tag "$app" "$build")); name the apps that were."
+    name=$(tr '[:upper:]' '[:lower:]' <<<"$app")
+    dev_cask=$(gh api -H 'Accept: application/vnd.github.raw' "repos/$tap_repo/contents/Casks/$name@dev.rb" 2>&1) \
+      || { grep -q 'HTTP 404' <<<"$dev_cask" || fail "couldn't read $name@dev.rb in $tap_repo: $dev_cask"; dev_cask=""; }
+    check_dev_cask_build "$name" "$build" <<<"$dev_cask"
     version=$(mac_version "$app")
     [ -n "$version" ] || fail "no version for $app in project.yml at ${commit:0:7}."
     zip="$out/$app-$version-$build.zip"
