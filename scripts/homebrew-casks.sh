@@ -80,11 +80,15 @@ write_dev_cask() {
 
 # check_dev_cask_build <name> <build> reads the tap's <name>@dev cask on stdin (nothing if there's
 # none yet) and stops if it already has a newer build than <build>: publishing an older build's zips
-# (upload-dev.sh --homebrew-only) would roll the dev cask back. The same build can go up again.
+# (upload-dev.sh --homebrew-only) would roll the dev cask back. The same build can go up again. A
+# cask whose build can't be read stops it too, so a format change doesn't let any build through.
 check_dev_cask_build() {
-  local current
-  current=$(sed -nE 's/^  version "[^,"]*,([0-9]{12})"$/\1/p' | head -1)
-  [ -z "$current" ] || [ "$current" -le "$2" ] \
+  local cask current
+  cask=$(cat)
+  [ -n "$cask" ] || return 0
+  current=$(sed -nE 's/^  version "[^,"]*,([0-9]{12})"$/\1/p' <<<"$cask" | head -1)
+  [ -n "$current" ] || fail "can't read the build in $1@dev in the tap (no version \"<version>,<build>\" line); not publishing over it."
+  [ "$current" -le "$2" ] \
     || fail "$1@dev in the tap is already build $current, newer than $2: publishing $2 would roll it back."
 }
 
