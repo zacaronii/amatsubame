@@ -31,11 +31,12 @@ import WebKit
         coordinator.watchForStall(webView)
     }
 
+    /// As LookupWebView takes it. Each test starts with a used view (prepared), so the take is a reuse.
     func take(_ pool: LookupWebViewPool, _ coordinator: LookupWebView.Coordinator) -> WKWebView? {
-        guard let webView = pool.take(media: media, coordinator: coordinator) else { return nil }
+        if pool.idle == nil && pool.out == nil { pool.prepare() }
+        guard let (webView, reused) = pool.take(media: media, coordinator: coordinator) else { return nil }
         coordinator.pooled = true
-        coordinator.hiddenUntilLoaded = true
-        webView.isHidden = true
+        coordinator.hiddenUntilLoaded = reused
         return webView
     }
 
@@ -141,6 +142,15 @@ import WebKit
         await until { stalled > 0 }
         try await Task.sleep(for: .milliseconds(200))
         #expect(stalled == 1)
+    }
+
+    @Test func aNewViewIsntHiddenOnlyAReusedOne() async throws {
+        let pool = LookupWebViewPool()
+        let first = try #require(pool.take(media: media, coordinator: LookupWebView.Coordinator(onEvent: { _ in })))
+        #expect(!first.reused && !first.webView.isHidden, "nothing to hide: shown as any new view")
+        pool.giveBack(first.webView)
+        let second = try #require(pool.take(media: media, coordinator: LookupWebView.Coordinator(onEvent: { _ in })))
+        #expect(second.reused && second.webView.isHidden && second.webView === first.webView)
     }
 
     @Test func releasedOrEndedItIsntKept() async throws {

@@ -58,9 +58,11 @@ public final class LookupWebViewPool {
         out?.discard = true
     }
 
-    /// The kept view for a popup, pointed at its coordinator and media; nil when another popup has it.
-    func take(media: MediaSource, coordinator: LookupWebView.Coordinator) -> WKWebView? {
+    /// The kept view for a popup, pointed at its coordinator and media, and whether it showed another popup's page
+    /// before (a new one has nothing to hide); nil when another popup has it.
+    func take(media: MediaSource, coordinator: LookupWebView.Coordinator) -> (webView: WKWebView, reused: Bool)? {
         guard out == nil else { return nil }
+        let reused = idle != nil
         let entry = idle ?? make()
         idle = nil
         entry.media.media = media
@@ -68,7 +70,8 @@ public final class LookupWebViewPool {
         entry.webView.configuration.userContentController.add(entry.proxy, name: "lookup")
         entry.webView.navigationDelegate = coordinator
         out = entry
-        return entry.webView
+        entry.webView.isHidden = reused
+        return (entry.webView, reused)
     }
 
     /// The popup closed: its view is emptied, hidden and kept (unless it was let go meanwhile).
@@ -98,7 +101,6 @@ public final class LookupWebViewPool {
         let media = DictionaryMediaHandler(media: MediaSource { _, _ in nil })
         configuration.setURLSchemeHandler(media, forURLScheme: StructuredContentRenderer.mediaScheme)
         let webView = LookupWebView.styled(WKWebView(frame: .zero, configuration: configuration))
-        webView.isHidden = true
         return Entry(webView: webView, media: media, proxy: WeakScriptMessageHandler())
     }
 }

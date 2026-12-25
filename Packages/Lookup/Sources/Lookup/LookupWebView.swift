@@ -102,20 +102,21 @@ struct LookupWebView {
     /// the first result's chip without a reload.
     var lookupCount: Int?
     /// The popup's page: take the kept web view (LookupWebViewPool) instead of making one, which costs seconds in an
-    /// app. Hidden until its own first page has loaded, so the last popup's page never shows.
+    /// app. Reused, it's hidden until its own first page has loaded, so the last popup's page never shows.
     var pooled = false
-    /// The kept web view hasn't shown its page in 2 s: the caller makes a fresh one instead.
+    /// The reused web view hasn't shown its page in 2 s: the caller makes a fresh one instead.
     var onStall: (() -> Void)?
     let onEvent: (LookupWebEvent) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator(onEvent: onEvent) }
 
     func makeWebView(context: Context) -> WKWebView {
-        if pooled, let webView = LookupWebViewPool.shared.take(media: media, coordinator: context.coordinator) {
+        if pooled, let (webView, reused) = LookupWebViewPool.shared.take(media: media, coordinator: context.coordinator) {
             context.coordinator.pooled = true
-            context.coordinator.hiddenUntilLoaded = true
+            // Only a view that showed another popup's page waits hidden (a new one has nothing to hide, and its first
+            // page takes as long as any new view's).
+            context.coordinator.hiddenUntilLoaded = reused
             context.coordinator.onStall = onStall
-            webView.isHidden = true
             return webView
         }
         let configuration = WKWebViewConfiguration()
@@ -252,6 +253,7 @@ struct LookupWebView {
         }
 
         /// External glossary links open in the system browser, never inside the popup.
+
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
             guard action.navigationType == .linkActivated, let url = action.request.url else { return .allow }
             #if os(iOS)
