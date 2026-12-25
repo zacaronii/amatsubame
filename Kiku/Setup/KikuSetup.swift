@@ -150,9 +150,10 @@ struct KikuLibrariesStep: View {
                 flow.guessLibrariesOnce {
                     for item in all { guess[item.id] = LibraryGuess.isJapanese(item.name) }
                 }
-                for (id, japanese) in guess { await library.setHidden(id, !japanese) }
-                // A guess, not a choice: another device's list (Sync with iCloud) wins over it.
-                if !guess.isEmpty { try? RecordSync.markUnedited(TableCollection.kikuHiddenLibraries, in: environment.common.database) }
+                // A guess, not a choice: written only over an empty list no sync pass has filled,
+                // and another device's list (Sync with iCloud) wins over it.
+                let hidden = all.map(\.id).filter { guess[$0] == false }
+                if (try? ListenSettings.saveLibraryGuess(hidden: hidden, environment.common.database)) == true { await library.refresh() }
                 loaded = true
             }
     }

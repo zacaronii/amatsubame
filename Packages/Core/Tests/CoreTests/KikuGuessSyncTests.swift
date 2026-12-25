@@ -2,7 +2,8 @@
 import Foundation
 import Testing
 
-/// Kiku Setup's guess at the hidden libraries is marked unedited (`RecordSync.markUnedited`).
+/// Kiku Setup's guess at the hidden libraries (`ListenSettings.saveLibraryGuess`): marked unedited,
+/// and never written over a list a sync pass applied.
 @Suite struct KikuGuessSyncTests {
     let folder = FileManager.default.temporaryDirectory.appending(path: "KikuGuess-\(UUID().uuidString)")
     let start = Date(timeIntervalSince1970: 1_795_651_200)
@@ -15,10 +16,7 @@ import Testing
         return device
     }
     func guess(_ device: Device, _ ids: [String]) throws {
-        var settings = ListenSettings.load(device.database)
-        settings.hiddenLibraries = ids
-        try settings.save(device.database)
-        try RecordSync.markUnedited(TableCollection.kikuHiddenLibraries, in: device.database)
+        try ListenSettings.saveLibraryGuess(hidden: ids, device.database)
     }
 
     /// A new device's guess doesn't replace the list chosen on the first one.
@@ -33,6 +31,45 @@ import Testing
         try a.sync(folder, at: start.addingTimeInterval(86_460))
         #expect(ListenSettings.load(a.database).hiddenLibraries == ["picked"])
         #expect(ListenSettings.load(b.database).hiddenLibraries == ["picked"])
+    }
+
+    /// A pass that applied the other device's list while Setup was open (the app put away and
+    /// back) comes first: the guess doesn't overwrite it, and nothing goes out.
+    @Test func theGuessAfterAPassAppliedTheChosenListLeavesIt() throws {
+        let a = try kiku("aaaa"), b = try kiku("bbbb")
+        var settings = ListenSettings.load(a.database)
+        settings.hiddenLibraries = ["picked"]
+        try settings.save(a.database)
+        try a.sync(folder, at: start)
+        try b.sync(folder, at: start.addingTimeInterval(86_400))
+        #expect(ListenSettings.load(b.database).hiddenLibraries == ["picked"], "the pass applied a's list")
+        #expect(try !ListenSettings.saveLibraryGuess(hidden: ["guessed"], b.database), "the guess isn't written")
+        try b.sync(folder, at: start.addingTimeInterval(86_460))
+        try a.sync(folder, at: start.addingTimeInterval(86_520))
+        #expect(ListenSettings.load(a.database).hiddenLibraries == ["picked"])
+        #expect(ListenSettings.load(b.database).hiddenLibraries == ["picked"])
+    }
+
+    /// A list cleared on the other device is a choice too: the guess doesn't fill it.
+    @Test func theGuessDoesntFillAListClearedElsewhere() throws {
+        let a = try kiku("aaaa"), b = try kiku("bbbb")
+        var settings = ListenSettings.load(a.database)
+        settings.hiddenLibraries = ["picked"]
+        try settings.save(a.database)
+        try a.sync(folder, at: start)
+        settings.hiddenLibraries = []
+        try settings.save(a.database)
+        try a.sync(folder, at: start.addingTimeInterval(60))
+        try b.sync(folder, at: start.addingTimeInterval(86_400))
+        #expect(try !ListenSettings.saveLibraryGuess(hidden: ["guessed"], b.database))
+        #expect(ListenSettings.load(b.database).hiddenLibraries.isEmpty)
+    }
+
+    /// With nothing synced yet, the guess is written (and still not sent: the first test).
+    @Test func theGuessIsWrittenWhenNothingSynced() throws {
+        let b = try kiku("bbbb")
+        #expect(try ListenSettings.saveLibraryGuess(hidden: ["guessed"], b.database))
+        #expect(ListenSettings.load(b.database).hiddenLibraries == ["guessed"])
     }
 
     /// Changed by hand after the guess, the list is an edit and goes out.

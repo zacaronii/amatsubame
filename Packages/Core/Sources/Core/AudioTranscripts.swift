@@ -246,6 +246,27 @@ public struct ListenSettings: Codable, Equatable, Sendable, FetchableRecord, Per
     public func save(_ database: AppDatabase) throws {
         try database.writer.write { try self.save($0) }
     }
+
+    /// Kiku Setup's guess at the hidden libraries (Japanese-sounding names shown, the rest hidden):
+    /// written only while the list is empty and no list for this server has synced here (another
+    /// device's list, applied by a pass while Setup was open, or a list cleared there), and marked
+    /// unedited in the same write, so the list chosen on another device wins over it and the guess
+    /// isn't sent. Returns whether it was written.
+    @discardableResult
+    public static func saveLibraryGuess(hidden: [String], _ database: AppDatabase) throws -> Bool {
+        guard !hidden.isEmpty else { return false }
+        return try database.writer.write { db in
+            var settings = try ListenSettings.fetchOne(db, key: 1) ?? ListenSettings()
+            guard settings.hiddenLibraries.isEmpty else { return false }
+            let collection = TableCollection.kikuHiddenLibraries
+            if let key = try SyncServerKey.server(.audiobookshelf, db),
+               try SyncRecord.fetchOne(db, key: ["collection": collection.name, "id": "1@\(key)"]) != nil { return false }
+            settings.hiddenLibraries = hidden
+            try settings.save(db)
+            try RecordSync.markUnedited(collection, except: [], db)
+            return true
+        }
+    }
 }
 
 /// One show's (or book's) own playback settings in Kiku: its speed, and seconds to skip at the
