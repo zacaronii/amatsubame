@@ -18,12 +18,18 @@ public protocol SyncedCollection: Sendable {
     /// Whether this device could hold the record now: false for a record of another server
     /// (or of a server this device is signed out of), whose absence here isn't a deletion.
     func holds(id: String, _ db: Database) throws -> Bool
+    /// Whether `value`, which differs from the record last synced here (`old`), is an edit. Not
+    /// when it only replaces what `old` was about without saying anything yet (Miru's timing
+    /// fix: another file picked, at offset 0): the remembered record is forgotten instead, so
+    /// another device's record for the new value is taken on the next look.
+    func isEdit(_ value: Data, over old: Data) -> Bool
 }
 
 public extension SyncedCollection {
     func isBlank(_ value: Data) -> Bool { false }
     func isDefault(id: String, value: Data, _ db: Database) throws -> Bool { false }
     func holds(id: String, _ db: Database) throws -> Bool { true }
+    func isEdit(_ value: Data, over old: Data) -> Bool { true }
 }
 
 /// One device's records of one collection, as kept in the sync folder (iCloud): like Stats, a
@@ -132,6 +138,10 @@ public struct RecordSync: Sendable {
                         var kept = record
                         kept.value = value
                         try kept.save(db)
+                        continue
+                    }
+                    if !record.deleted, let old = record.value, !collection.isEdit(value, over: old) {
+                        try record.delete(db)
                         continue
                     }
                     try SyncRecord(collection: collection.name, id: record.id, value: value, editedAt: next(), deleted: false, device: device).save(db)
