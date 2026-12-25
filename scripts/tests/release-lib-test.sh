@@ -17,6 +17,13 @@ for label in $(sed -nE 's/^[[:space:]]*- ([a-z-]+)$/\1/p' .github/release.yml); 
   grep -q "\"[^\"]*\\b$label\\b" scripts/release-lib.sh || fail "release_notes doesn't know .github/release.yml's label $label"
 done
 
+# release.sh sets the app's name, build, commit and tag once, before the checks, and uses them
+# afterwards (the tap's cask, the notes, the version branch): no later loop may reuse those names.
+for var in app build name commit tag; do
+  count=$(grep -cE "^[[:space:]]*$var=" scripts/release.sh)
+  [ "$count" = 1 ] || fail "release.sh assigns \$$var $count times; a later assignment replaces the app's"
+done
+
 work=$(mktemp -d "${TMPDIR:-/tmp}/release-lib-test.XXXXXX")
 trap 'rm -rf "${work:?}"' EXIT
 git init -q "$work/repo"

@@ -254,12 +254,12 @@ done
 step "Package tests"
 for package in "$tree"/Packages/*; do
   [ -d "$package/Tests" ] || continue
-  name=$(basename "$package")
-  log="$logs/test-$name.log"
-  if (cd "$package" && swift test --scratch-path "$root/build.noindex/release-packages/$name") >"$log" 2>&1; then
-    echo "  $name: ok"
+  package_name=$(basename "$package")
+  log="$logs/test-$package_name.log"
+  if (cd "$package" && swift test --scratch-path "$root/build.noindex/release-packages/$package_name") >"$log" 2>&1; then
+    echo "  $package_name: ok"
   else
-    echo "  $name: FAILED ($log)"; failures+=("$name's tests")
+    echo "  $package_name: FAILED ($log)"; failures+=("$package_name's tests")
   fi
 done
 
