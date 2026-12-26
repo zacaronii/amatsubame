@@ -80,6 +80,8 @@ public struct LookupPopupView: View {
     var showsBackBar = true
     var drawsBackground = true
     @State private var toast: Toast?
+    /// The kept web view didn't show its page in time: this popup uses a fresh one.
+    @State private var poolStalled = false
     @State private var duplicate: (page: LookupResultPage, index: Int)?
 
     struct Toast: Equatable {
@@ -118,9 +120,12 @@ public struct LookupPopupView: View {
             if let page = model.current {
                 LookupWebView(html: model.document(for: page, service: service), media: .service(service),
                               minedIndices: model.minedIndices[page.id] ?? [],
-                              lookupCount: model.lookupCounts[page.id]) { event in
+                              lookupCount: model.lookupCounts[page.id],
+                              pooled: !poolStalled, onStall: { poolStalled = true }) { event in
                     handle(event, page: page)
                 }
+                // The kept web view stalled: a fresh one in its place.
+                .id(poolStalled)
                 .accessibilityIdentifier("lookup.results")
             } else {
                 ContentUnavailableView("Look Up a Word", systemImage: "character.book.closed.ja",
